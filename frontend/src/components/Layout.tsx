@@ -809,7 +809,7 @@ export function Layout() {
           <div className="tsp-sidebar-brand">
             <Logo size={24} />
           </div>
-          {!railMode && <span className="tsp-sidebar-name">Tick Stock Panel</span>}
+          {!railMode && <span className="tsp-sidebar-name">Binance US</span>}
           {isDesktop ? (
             <button
               type="button"

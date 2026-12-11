@@ -110,7 +110,7 @@ export function Onboarding() {
             className="shrink-0"
             style={{ color: BRAND }}
           />
-          <span className="text-sm font-semibold tracking-tight">Tick Stock Panel</span>
+          <span className="text-sm font-semibold tracking-tight">Binance US Stocks Workbench</span>
         </div>
         <ol aria-label="初始设置进度" className="order-last flex w-full items-center gap-2 md:order-none md:w-auto md:gap-3">
           {STEPS.map((label, i) => (
@@ -163,10 +163,10 @@ function DisclaimerStep({ onNext }: { onNext: () => void }) {
       <div className="grid gap-6 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)] md:gap-12 lg:gap-16">
         <section aria-labelledby="onboarding-intro-title" className="flex flex-col items-start">
           <h1 id="onboarding-intro-title" className="text-3xl font-semibold leading-snug tracking-tight text-foreground sm:text-4xl sm:leading-snug">
-            TSP · 智能量化<br /><span className="text-violet-700 dark:text-violet-300">工作台引擎</span>
+            Binance US · 美股量化<br /><span className="text-accent">与期权实盘工作台</span>
           </h1>
           <p className="mt-5 max-w-md text-sm leading-7 text-secondary">
-            接入行情与扩展数据，回测自己的策略，盘后复核结果。
+            直连币安美股与美股期权 SAPI，结合 yfinance 历史行情，一体化完成选股、回测与实盘交易。
           </p>
 
           <ol aria-label="研究流程" className="mt-6 grid w-full grid-cols-3 gap-3 md:mt-10 md:block md:space-y-6">
@@ -271,11 +271,10 @@ function WelcomeStep({ onNext, onSkip }: { onNext: () => void; onSkip: () => voi
       </motion.div>
 
       <h1 className="mt-6 text-3xl font-bold text-foreground tracking-tight">
-        欢迎使用 TSP
+        欢迎使用 Binance US Workbench
       </h1>
       <p className="mt-3 text-sm text-secondary leading-relaxed max-w-md mx-auto">
-        一个本地化的 A 股量化分析面板 —— 行情、策略、回测、监控、财务一体化。
-        花一分钟配置,即可开始使用。
+        本地化的美股与美股期权量化工作台 —— 币安实盘、T型期权链、策略回测、实时监控一体化。
       </p>
 
       {/* 特性卡片 —— 3×3 网格,横向布局压缩高度 */}
@@ -923,9 +922,9 @@ function FinishStep({ onNext, onBack, pending }: { onNext: () => void; onBack: (
           <Database className="h-4 w-4 text-accent" />
         </div>
         <div className="min-w-0">
-          <div className="text-sm font-medium text-foreground">下一步:获取行情数据</div>
+          <div className="text-sm font-medium text-foreground">下一步：进入美股看板与币安实盘</div>
           <p className="mt-1 text-xs text-secondary leading-relaxed">
-            进入面板后,看板会自动引导你拉取近 1 年全 A 股日K(约 5500 只,预计 1-3 分钟)。同步期间可浏览其他页面。
+            进入工作台后即可直接查看美股四大宽基 ETF 与热门股行情；在「币安美股」页配置 SAPI Key 后可解锁 7,000+ 美股/ETF 与期权实盘交易。
           </p>
         </div>
       </motion.div>
