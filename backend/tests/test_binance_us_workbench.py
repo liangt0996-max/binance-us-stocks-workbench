@@ -1,0 +1,250 @@
+"""美股市场规则、币安美股/期权 SAPI 客户端与 /api/binance/* 路由全面测试。"""
+from __future__ import annotations
+
+import json
+from datetime import date, datetime
+from urllib.parse import parse_qs, urlparse
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from tivelo_market_us.calendar import is_us_trading_day, latest_us_trading_day
+from tivelo_market_us.market_time import (
+    US_TZ,
+    current_us_session,
+    in_continuous_session,
+    trading_minutes_elapsed_from_dt,
+)
+from tivelo_market_us.rules import (
+    is_cn_symbol,
+    is_occ_option_symbol,
+    is_us_equity_symbol,
+    validate_binance_equity_order,
+    validate_binance_option_order,
+)
+
+from app import price_limits
+from app.api.binance_trade import router as binance_router
+from app.binance_equity.client import BinanceAPIError, BinanceEquityClient
+from app.services.index_const import CORE_INDEX_NAMES, CORE_INDEX_SYMBOLS
+from app.strategy import paper as paper_mod
+
+
+# ================================================================
+# 1. 美股时钟、交易日历与市场规则测试
+# ================================================================
+
+def test_us_market_sessions_and_minutes():
+    # 周三 10:30 ET -> RTH，已交易 60 分钟
+    rth_dt = datetime(2026, 7, 15, 10, 30, tzinfo=US_TZ)
+    assert current_us_session(rth_dt) == "RTH"
+    assert in_continuous_session(rth_dt) is True
+    assert trading_minutes_elapsed_from_dt(rth_dt) == pytest.approx(60.0)
+
+    # 周三 08:00 ET -> PRE_MARKET
+    pre_dt = datetime(2026, 7, 15, 8, 0, tzinfo=US_TZ)
+    assert current_us_session(pre_dt) == "PRE_MARKET"
+    assert trading_minutes_elapsed_from_dt(pre_dt) == 0.0
+
+    # 周三 17:30 ET -> AFTER_HOURS
+    ah_dt = datetime(2026, 7, 15, 17, 30, tzinfo=US_TZ)
+    assert current_us_session(ah_dt) == "AFTER_HOURS"
+    assert trading_minutes_elapsed_from_dt(ah_dt) == 390.0
+
+    # 周三 22:00 ET -> OVERNIGHT (币安 24×5 夜盘)
+    on_dt = datetime(2026, 7, 15, 22, 0, tzinfo=US_TZ)
+    assert current_us_session(on_dt) == "OVERNIGHT"
+
+    # 周六 -> CLOSED
+    sat_dt = datetime(2026, 7, 18, 12, 0, tzinfo=US_TZ)
+    assert current_us_session(sat_dt) == "CLOSED"
+
+    # 周日 20:30 ET -> OVERNIGHT 开盘
+    sun_on_dt = datetime(2026, 7, 19, 20, 30, tzinfo=US_TZ)
+    assert current_us_session(sun_on_dt) == "OVERNIGHT"
+
+
+def test_us_calendar_and_symbols():
+    assert is_us_trading_day(date(2026, 7, 3)) is False  # Independence Day observed
+    assert is_us_trading_day(date(2026, 7, 6)) is True
+    assert latest_us_trading_day(date(2026, 7, 4)) == date(2026, 7, 2)
+
+    assert is_us_equity_symbol("NVDA") is True
+    assert is_us_equity_symbol("BRK.B") is True
+    assert is_us_equity_symbol("SPY") is True
+    assert is_cn_symbol("600519.SH") is True
+    assert is_cn_symbol("AAPL") is False
+    assert is_occ_option_symbol("NVDA260930C00100000") is True
+    assert is_occ_option_symbol("NVDA") is False
+
+    # 美股无涨跌停，核心指数为美股四大 ETF
+    assert price_limits.board_limit_pct("NVDA") == 0.0
+    assert price_limits.price_limit_pct("AAPL", date(2026, 7, 15)) == 0.0
+    assert CORE_INDEX_SYMBOLS == ("SPY", "QQQ", "DIA", "IWM")
+    assert CORE_INDEX_NAMES["SPY"] == "标普500"
+
+
+def test_paper_trading_us_t0_and_zero_fees():
+    assert paper_mod.DEFAULT_COMMISSION_PCT == 0.0
+    assert paper_mod.DEFAULT_STAMP_TAX_PCT == 0.0
+    assert paper_mod.LOT_SIZE == 1
+    # 当日买入的持仓在 T+0 下立即可卖
+    pos = {"lots": [{"date": "2026-12-10", "qty": 10}]}
+    assert paper_mod._available_of(pos, "2026-12-10") == 10
+
+
+# ================================================================
+# 2. 币安美股与期权下单参数矩阵校验测试
+# ================================================================
+
+def test_binance_equity_order_validation_matrix():
+    # BUY LIMIT 合法
+    p = validate_binance_equity_order(
+        symbol="aapl", side="BUY", order_type="LIMIT",
+        price="180.50", quantity="1.5", time_in_force="GTC", trading_session="EXTENDED",
+    )
+    assert p["symbol"] == "AAPL"
+    assert p["tradingSession"] == "EXTENDED"
+
+    # 碎股 GTC + RTH 必须拒绝
+    with pytest.raises(ValueError, match="碎股 GTC"):
+        validate_binance_equity_order(
+            symbol="AAPL", side="BUY", order_type="LIMIT",
+            price="180.50", quantity="0.5", time_in_force="GTC", trading_session="RTH",
+        )
+
+    # BUY MARKET 必填 notional，禁传 quantity
+    p_mkt = validate_binance_equity_order(
+        symbol="NVDA", side="BUY", order_type="MARKET", notional="500",
+    )
+    assert p_mkt["notional"] == "500"
+    assert "quantity" not in p_mkt
+
+    with pytest.raises(ValueError, match="notional"):
+        validate_binance_equity_order(
+            symbol="NVDA", side="BUY", order_type="MARKET", quantity="2",
+        )
+
+    # SELL MARKET 必填 quantity，禁传 notional
+    p_sell = validate_binance_equity_order(
+        symbol="NVDA", side="SELL", order_type="MARKET", quantity="2.5",
+    )
+    assert p_sell["quantity"] == "2.5"
+
+
+def test_binance_option_order_validation():
+    p = validate_binance_option_order(
+        symbol="NVDA260930C00100000",
+        side="BUY",
+        quantity=2,
+        price="3.25",
+        position_intent="BUY_TO_OPEN",
+    )
+    assert p["quantity"] == "2"
+    assert p["timeInForce"] == "DAY"
+    assert p["quoteAsset"] == "USDC"
+
+    # positionIntent 与 side 不匹配
+    with pytest.raises(ValueError, match="positionIntent"):
+        validate_binance_option_order(
+            symbol="NVDA260930C00100000",
+            side="BUY",
+            quantity=1,
+            price="1.00",
+            position_intent="SELL_TO_OPEN",
+        )
+
+    # 卖出 PUT 限价高于行权价
+    with pytest.raises(ValueError, match="高于行权价"):
+        validate_binance_option_order(
+            symbol="NVDA260930P00100000",
+            side="SELL",
+            quantity=1,
+            price="105.00",
+            position_intent="SELL_TO_OPEN",
+            strike_price="100",
+            contract_type="PUT",
+        )
+
+
+# ================================================================
+# 3. BinanceEquityClient SAPI 签名与请求测试 (Mock Transport)
+# ================================================================
+
+def test_binance_client_hmac_signing_and_endpoints():
+    captured: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        path = request.url.path
+        if path == "/sapi/v1/equity/market/exchangeInfo":
+            return httpx.Response(200, json={"timezone": "UTC", "symbols": [{"symbol": "AAPL", "tradability": "BUY_SELL"}]})
+        if path == "/sapi/v1/equity/order/place":
+            return httpx.Response(200, json={"status": "S", "orderId": "ord-123", "clientOrderId": "cid-123"})
+        if path == "/sapi/v1/equity/option/order/place":
+            return httpx.Response(200, json={"status": "S", "orderId": "opt-456", "clientOrderId": "cid-456"})
+        return httpx.Response(400, json={"code": -1121, "msg": "Invalid symbol."})
+
+    transport = httpx.MockTransport(handler)
+    http_client = httpx.Client(transport=transport)
+    client = BinanceEquityClient(
+        api_key="test-key",
+        api_secret="test-secret",
+        key_type="HMAC",
+        http_client=http_client,
+    )
+
+    # 1) Market data endpoint: X-MBX-APIKEY present, no signature
+    info = client.get_exchange_info(symbol="AAPL")
+    assert info["symbols"][0]["symbol"] == "AAPL"
+    assert captured[-1].headers["X-MBX-APIKEY"] == "test-key"
+    assert "signature" not in str(captured[-1].url)
+
+    # 2) Signed equity order placement
+    res = client.place_equity_order(
+        symbol="AAPL", side="BUY", order_type="LIMIT",
+        price="180.50", quantity="2", trading_session="RTH",
+    )
+    assert res["orderId"] == "ord-123"
+    qs = parse_qs(urlparse(str(captured[-1].url)).query)
+    assert qs["symbol"] == ["AAPL"]
+    assert qs["side"] == ["BUY"]
+    assert "signature" in qs and len(qs["signature"][0]) == 64
+
+    # 3) Signed option order placement
+    opt_res = client.place_option_order(
+        symbol="NVDA260930C00100000", side="BUY", quantity=1,
+        price="2.50", position_intent="BUY_TO_OPEN",
+    )
+    assert opt_res["orderId"] == "opt-456"
+
+    # 4) Error handling
+    with pytest.raises(BinanceAPIError) as exc_info:
+        client._request("GET", "/sapi/v1/equity/unknown")
+    assert exc_info.value.code == -1121
+
+
+# ================================================================
+# 4. FastAPI /api/binance/* 路由集成测试
+# ================================================================
+
+def test_binance_api_routes_status_and_symbols():
+    app = FastAPI()
+    app.include_router(binance_router)
+    tc = TestClient(app)
+
+    resp = tc.get("/api/binance/market/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["timezone"] == "America/New_York"
+    assert body["session"] in ("PRE_MARKET", "RTH", "AFTER_HOURS", "OVERNIGHT", "CLOSED")
+
+    resp2 = tc.get("/api/binance/market/symbols?q=NVDA")
+    assert resp2.status_code == 200
+    syms = resp2.json()["symbols"]
+    assert any(s["symbol"] == "NVDA" for s in syms)
+
+    resp3 = tc.get("/api/binance/config")
+    assert resp3.status_code == 200
+    assert "key_type" in resp3.json()

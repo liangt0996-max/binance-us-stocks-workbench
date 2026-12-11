@@ -1,0 +1,275 @@
+// 币安美股正股/ETF & 美股期权实盘交易 API 客户端 (/api/binance/*)
+
+async function binanceFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  })
+  const text = await res.text()
+  let data: unknown = null
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = text
+    }
+  }
+  if (!res.ok) {
+    const detail =
+      typeof data === 'object' && data !== null && 'detail' in data
+        ? String((data as { detail: unknown }).detail)
+        : `HTTP ${res.status}`
+    throw new Error(detail)
+  }
+  return data as T
+}
+
+export interface BinanceConfig {
+  configured: boolean
+  trade_ready: boolean
+  api_key_masked: string
+  has_secret: boolean
+  key_type: 'HMAC' | 'ED25519'
+  base_url: string
+}
+
+export interface USMarketStatus {
+  timezone: string
+  eastern_time: string
+  trade_date: string
+  is_trading_day: boolean
+  session: 'PRE_MARKET' | 'RTH' | 'AFTER_HOURS' | 'OVERNIGHT' | 'CLOSED'
+  session_label: string
+  binance_configured: boolean
+  binance_trade_ready: boolean
+}
+
+export interface USSymbolItem {
+  symbol: string
+  name: string
+  asset_type?: string
+  tradability?: string
+  fractionable?: boolean
+  fractionableEh?: boolean
+  overnightSupported?: boolean
+  extendedSession?: boolean
+  minNotional?: string
+  maxNotional?: string
+  stepSize?: string
+}
+
+export interface USQuote {
+  symbol: string
+  last_price: number | null
+  close: number | null
+  prev_close: number | null
+  open: number | null
+  high: number | null
+  low: number | null
+  volume: number
+  change_pct: number | null
+  bid_price: number | null
+  ask_price: number | null
+  bid_size: number | null
+  ask_size: number | null
+  timestamp: number
+  source: string
+}
+
+export interface EquityOrderRow {
+  orderId: string
+  symbol: string
+  quote: string
+  side: 'BUY' | 'SELL'
+  orderType: string
+  limitPrice: string | null
+  avgFilledPrice: string | null
+  qty: string | null
+  notional: string | null
+  filledQty: string
+  filledTotal: string | null
+  fee: string
+  session: string | null
+  status: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface EquityTradeRow {
+  executionId: string
+  orderId: string
+  symbol: string
+  quote: string
+  side: 'BUY' | 'SELL'
+  orderType: string
+  price: string
+  qty: string
+  total: string
+  executionAt: number
+}
+
+export interface OptionContractItem {
+  symbol: string
+  contractType: 'CALL' | 'PUT'
+  strikePrice: string
+  multiplier: string
+  contractSize: number
+  expirationDate: string
+  status?: string
+  lastPrice?: number | null
+  bid?: number | null
+  ask?: number | null
+  volume?: number
+  openInterest?: number
+  impliedVolatility?: number | null
+  inTheMoney?: boolean
+}
+
+export interface OptionChainRow {
+  strike: number
+  call: OptionContractItem | null
+  put: OptionContractItem | null
+}
+
+export interface OptionOrderRow {
+  orderId: string
+  symbol: string
+  underlyingSymbol?: string
+  contractType?: string
+  strikePrice?: string
+  side: 'BUY' | 'SELL'
+  positionIntent?: string
+  limitPrice?: string | null
+  avgFilledPrice?: string | null
+  qty: string
+  filledQty: string
+  status: string
+  createdAt: number
+}
+
+export interface OptionPositionRow {
+  symbol: string
+  underlyingSymbol?: string
+  contractType?: string
+  strikePrice?: string
+  expirationDate?: string | number
+  quantity?: string
+  availableQty?: string
+  avgPrice?: string
+  marketValue?: string
+  unrealizedPnl?: string
+}
+
+export interface WalletBalances {
+  configured: boolean
+  funding: Record<string, { free: string; locked: string; freeze?: string }>
+  spot: Record<string, { free: string; locked: string }>
+  errors?: string[]
+}
+
+export const binanceApi = {
+  getConfig: () => binanceFetch<BinanceConfig>('/api/binance/config'),
+  saveConfig: (body: { api_key?: string; api_secret?: string; key_type?: string; base_url?: string }) =>
+    binanceFetch<BinanceConfig & { status: string }>('/api/binance/config', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  testConfig: () =>
+    binanceFetch<{ ok: boolean; message: string; trade_ready?: boolean }>('/api/binance/config/test', {
+      method: 'POST',
+    }),
+  signDisclaimer: () =>
+    binanceFetch<{ status: string; result: unknown }>('/api/binance/account/disclaimer', {
+      method: 'POST',
+    }),
+  getMarketStatus: () => binanceFetch<USMarketStatus>('/api/binance/market/status'),
+  getBalances: () => binanceFetch<WalletBalances>('/api/binance/account/balances'),
+  searchSymbols: (q = '', limit = 50) =>
+    binanceFetch<{ source: string; total: number; symbols: USSymbolItem[] }>(
+      `/api/binance/market/symbols?q=${encodeURIComponent(q)}&limit=${limit}`,
+    ),
+  getQuote: (symbol: string) =>
+    binanceFetch<{ quote: USQuote; rules: USSymbolItem | null }>(
+      `/api/binance/market/quote/${encodeURIComponent(symbol)}`,
+    ),
+  placeEquityOrder: (body: {
+    symbol: string
+    side: 'BUY' | 'SELL'
+    order_type: 'LIMIT' | 'MARKET'
+    price?: string
+    quantity?: string
+    notional?: string
+    quote_asset?: string
+    time_in_force?: 'DAY' | 'GTC'
+    trading_session?: 'RTH' | 'EXTENDED' | '24H'
+    wallet_type?: 'CARD' | 'MAIN'
+    tokenize?: boolean
+  }) =>
+    binanceFetch<{ status: string; orderId: string; clientOrderId: string }>('/api/binance/equity/order', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelEquityOrder: (order_id: string) =>
+    binanceFetch<{ orderId: string; status: string }>('/api/binance/equity/order/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ order_id }),
+    }),
+  cancelAllEquityOrders: () =>
+    binanceFetch<{ success: boolean }>('/api/binance/equity/order/cancel-all', { method: 'POST' }),
+  getOpenEquityOrders: () =>
+    binanceFetch<{ orders: EquityOrderRow[]; configured: boolean }>('/api/binance/equity/orders/open'),
+  getEquityOrderHistory: (days = 30) =>
+    binanceFetch<{ total: number; rows: EquityOrderRow[]; configured: boolean }>(
+      `/api/binance/equity/orders/history?days=${days}`,
+    ),
+  getEquityTrades: (days = 30) =>
+    binanceFetch<{ total: number; rows: EquityTradeRow[]; configured: boolean }>(
+      `/api/binance/equity/trades?days=${days}`,
+    ),
+  getOptionExpirations: (symbol: string) =>
+    binanceFetch<{ symbol: string; source: string; expirations: Array<{ expirationDate: string; rootSymbol: string }> }>(
+      `/api/binance/options/expirations/${encodeURIComponent(symbol)}`,
+    ),
+  getOptionChain: (symbol: string, expiration: string) =>
+    binanceFetch<{ symbol: string; expiration: string; source: string; count: number; chain: OptionChainRow[] }>(
+      `/api/binance/options/chain/${encodeURIComponent(symbol)}?expiration=${encodeURIComponent(expiration)}`,
+    ),
+  placeOptionOrder: (body: {
+    symbol: string
+    side: 'BUY' | 'SELL'
+    quantity: number
+    price: string
+    position_intent?: 'BUY_TO_OPEN' | 'SELL_TO_CLOSE' | 'SELL_TO_OPEN' | 'BUY_TO_CLOSE'
+    wallet_type?: 'CARD' | 'MAIN'
+    strike_price?: string
+    contract_type?: 'CALL' | 'PUT'
+  }) =>
+    binanceFetch<{ status: string; orderId?: string; clientOrderId: string }>('/api/binance/options/order', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  cancelOptionOrder: (order_id: string) =>
+    binanceFetch<{ orderId: string; status: string }>('/api/binance/options/order/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ order_id }),
+    }),
+  exerciseOption: (symbol: string, quantity: number) =>
+    binanceFetch<{ status: string }>('/api/binance/options/exercise', {
+      method: 'POST',
+      body: JSON.stringify({ symbol, quantity }),
+    }),
+  getOptionPositions: () =>
+    binanceFetch<{ positions: OptionPositionRow[]; configured: boolean }>('/api/binance/options/positions'),
+  getExercisableOptions: () =>
+    binanceFetch<{ positions: OptionPositionRow[]; configured: boolean }>('/api/binance/options/exercisable'),
+  getOpenOptionOrders: () =>
+    binanceFetch<{ orders: OptionOrderRow[]; configured: boolean }>('/api/binance/options/orders/open'),
+  getOptionOrderHistory: (days = 30) =>
+    binanceFetch<{ total: number; rows: OptionOrderRow[]; configured: boolean }>(
+      `/api/binance/options/orders/history?days=${days}`,
+    ),
+}
