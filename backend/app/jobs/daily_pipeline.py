@@ -1445,10 +1445,69 @@ def start_scheduler(repo: KlineRepository, capset: CapabilitySet) -> AsyncIOSche
         logger.info("scheduled_review enabled @%02d:%02d mon-fri",
                     review_sched["hour"], review_sched["minute"])
 
+    # 美股美东盘后自动同步 (16:15 ET Mon-Fri): 自动同步美股精选池日 K、维表与指标到本地仓库
+    def _us_post_close_sync():
+        from app.services.us_sync import sync_us_universe_to_repo
+
+        try:
+            res = sync_us_universe_to_repo(repo, days=365)
+            logger.info("US post-close sync done: %s", res.get("status"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("US post-close sync failed: %s", exc)
+
+    scheduler.add_job(
+        _us_post_close_sync,
+        trigger=CronTrigger(day_of_week="mon-fri", hour=16, minute=15, timezone="America/New_York"),
+        id="us_equity_post_close_sync",
+        misfire_grace_time=3600,
+        replace_existing=True,
+    )
+
+    # 美股实时行情与监控轮询 (每 2 分钟, 覆盖盘前/常规盘/盘后/24×5夜盘)
+    def _us_realtime_poll():
+        from tivelo_market_us.market_time import current_us_session
+        from tivelo_market_us.rules import US_CORE_INDEX_SYMBOLS
+
+        from app.data_providers.us_market_provider import USMarketProvider
+
+        if current_us_session() == "CLOSED":
+            return
+        app_state = _get_app_state()
+        if app_state is None:
+            return
+        try:
+            provider = USMarketProvider()
+            watch_syms = list(US_CORE_INDEX_SYMBOLS)
+            # 并入用户自选美股标的
+            try:
+                wl = repo.get_watchlist() if hasattr(repo, "get_watchlist") else []
+                for item in wl or []:
+                    sym = str(item.get("symbol", "") if isinstance(item, dict) else item).upper()
+                    if sym and sym not in watch_syms and not sym.endswith((".SH", ".SZ", ".BJ")):
+                        watch_syms.append(sym)
+            except Exception:  # noqa: BLE001
+                pass
+            rows = provider.get_realtime(watch_syms[:50])
+            monitor_engine = getattr(app_state, "monitor_engine", None)
+            if monitor_engine is not None and rows:
+                df = pl.DataFrame(rows)
+                monitor_engine.evaluate(df, asset_type="stock")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("US realtime poll skipped: %s", exc)
+
+    scheduler.add_job(
+        _us_realtime_poll,
+        trigger=IntervalTrigger(minutes=2),
+        id="us_equity_realtime_poll",
+        misfire_grace_time=120,
+        replace_existing=True,
+    )
+
     scheduler.start()
-    logger.info("scheduler started; instruments@%02d:%02d, pipeline@%02d:%02d, depth@%02d:%02d mon-fri",
-                inst_sched["hour"], inst_sched["minute"], sched["hour"], sched["minute"],
-                depth_sched["hour"], depth_sched["minute"])
+    logger.info(
+        "scheduler started; US post-close@16:15 ET, US realtime poll@2m, legacy pipeline@%02d:%02d",
+        sched["hour"], sched["minute"],
+    )
     return scheduler
 
 

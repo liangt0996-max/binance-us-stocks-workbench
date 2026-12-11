@@ -20,6 +20,7 @@ import {
 } from '@/lib/binanceApi'
 import { toggleColorScheme, useColorScheme } from '@/lib/colorScheme'
 import { AutoTradePanel } from '@/components/binance/AutoTradePanel'
+import { USFinancialsCard } from '@/components/binance/USFinancialsCard'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 
@@ -592,6 +593,9 @@ export function BinanceTrade() {
                 <div><span className="text-muted">最小金额: </span><span className="font-mono">${rules?.minNotional || '1.00'}</span></div>
               </div>
             </div>
+
+            {/* 美股基本面与季报财务折叠卡片 */}
+            <USFinancialsCard symbol={selectedSymbol} />
 
             {/* 下单表单 */}
             <div className="rounded-xl border border-border bg-surface p-4">

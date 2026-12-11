@@ -365,3 +365,43 @@ def test_auto_trade_risk_limits_idempotency_and_live_execution(tmp_path):
     assert r_live["order_id"] == "live-999"
     assert len(get_auto_trade_logs(data_dir=tmp_path)) >= 5
 
+
+def test_us_signal_seeds_and_monitor_auto_trade_bridge(tmp_path):
+    from app.binance_equity.auto_executor import get_auto_trade_logs, update_auto_trade_config
+    from app.strategy.monitor import MonitorRuleEngine
+    from app.strategy.signal_seeds import SEED_SIGNALS
+
+    # 1. 默认信号种子全部为纯美股通用信号，不含涨跌停字段
+    assert len(SEED_SIGNALS) >= 10
+    for sig in SEED_SIGNALS:
+        for cond in sig["conditions"]:
+            assert "limit_up_price" not in str(cond.get("right", ""))
+            assert "limit_down_price" not in str(cond.get("right", ""))
+
+    # 2. 监控命中美股标的自动触发 Binance auto_executor (Dry-Run)
+    update_auto_trade_config(
+        {"enabled": True, "dry_run": True, "max_order_notional_usd": 500.0},
+        data_dir=tmp_path,
+    )
+    engine = MonitorRuleEngine()
+    engine._data_dir = tmp_path
+    engine._dispatch_binance_auto_trade([
+        {
+            "symbol": "NVDA",
+            "rule_name": "US_Breakout_Rule",
+            "event_type": "pool_entry",
+            "summary": "NVDA 突破 20 日新高",
+        },
+        {
+            "symbol": "600519.SH",  # A 股代码应自动忽略
+            "rule_name": "Legacy_CN_Rule",
+            "event_type": "pool_entry",
+        },
+    ])
+    logs = get_auto_trade_logs(data_dir=tmp_path)
+    assert len(logs) == 1
+    assert logs[0]["symbol"] == "NVDA"
+    assert logs[0]["side"] == "BUY"
+    assert logs[0]["status"] == "DRY_RUN_OK"
+
+

@@ -738,7 +738,44 @@ class MonitorRuleEngine:
         self._latest_strategy_results = self._building_strategy_results
         self._active_matrix_snapshots.pop(asset_type, None)
 
+        if events:
+            self._dispatch_binance_auto_trade(events)
+
         return events
+
+    def _dispatch_binance_auto_trade(self, events: list[dict]) -> None:
+        """监控规则命中后自动桥接到币安美股跟单引擎 (受风控总开关与幂等防重保护)。"""
+        try:
+            from tivelo_market_us.rules import is_us_equity_symbol
+
+            from app.binance_equity.auto_executor import (
+                AutoTradeSignalRequest,
+                execute_strategy_signal,
+                get_auto_trade_config,
+            )
+
+            cfg = get_auto_trade_config(self._data_dir)
+            if not cfg.get("enabled"):
+                return
+            for ev in events:
+                sym = str(ev.get("symbol") or "").strip().upper()
+                if not sym or not is_us_equity_symbol(sym):
+                    continue
+                ev_type = str(ev.get("event_type") or ev.get("type") or "").lower()
+                side = "SELL" if any(k in ev_type for k in ("exit", "sell", "stop", "drop")) else "BUY"
+                strategy_name = str(ev.get("rule_name") or ev.get("rule_id") or "monitor_rule")
+                reason = str(ev.get("summary") or ev.get("detail") or f"监控命中 {ev_type}")
+                execute_strategy_signal(
+                    AutoTradeSignalRequest(
+                        strategy_name=strategy_name,
+                        symbol=sym,
+                        side=side,
+                        reason=reason,
+                    ),
+                    data_dir=self._data_dir,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Binance auto-trade monitor dispatch skipped: %s", exc)
 
     def evaluate_date_rules(self, now: float | None = None) -> list[dict]:
         """纯日历评估 date 规则: 窗口命中 + 每天最多一次, 无行情条件。
