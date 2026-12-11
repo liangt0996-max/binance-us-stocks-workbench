@@ -44,6 +44,7 @@ import { CAP_LABELS, TIER_RANK, tierRank, tierStyle, TierTag } from '@/lib/capab
 import { DEFAULT_ROUTING, buildProviderRouting } from '@/lib/provider-routing'
 import { toast } from '@/components/Toast'
 import { PluginMetadata } from '@/components/data/PluginMetadata'
+import { USPrimaryDataSourceCard } from '@/components/binance/USPrimaryDataSourceCard'
 import { DataSourceEditor } from './DataSourceEditor'
 import { TickFlowKeySection, TierHelpPopover, useInvalidateTierRelated } from './Keys'
 
@@ -709,7 +710,10 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
 
   return (
     <div className="space-y-5 max-w-5xl">
-      {/* ===== 上区: 能力路由 (能力为主视图, 点标签切换提供方) ===== */}
+      {/* ===== 顶区: Binance + yfinance 默认美股主数据源 ===== */}
+      <USPrimaryDataSourceCard />
+
+      {/* ===== 上区: 扩展能力路由 (第三方插件/自定义源可选覆盖) ===== */}
       <CapabilityRoutingSection />
 
       {/* ===== 下区: 数据源 (源为主视图, 配置/接入) ===== */}

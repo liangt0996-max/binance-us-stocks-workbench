@@ -167,11 +167,16 @@ export function StockDailyKChart({
 
   const rows = useMemo(() => toOHLC(kline.data?.rows ?? []), [kline.data?.rows])
   const stockInfo = kline.data?.stock_info
-  const limitMarkers = useMemo(() => buildLimitMarkers(kline.data?.rows ?? [], renderer === 'lightweight'), [kline.data?.rows, renderer])
+  const isCnEquity = /\.(SH|SZ|BJ)$/i.test(symbol)
+  const effectiveShowLimitMarkers = showLimitMarkers && isCnEquity
+  const limitMarkers = useMemo(
+    () => (effectiveShowLimitMarkers ? buildLimitMarkers(kline.data?.rows ?? [], renderer === 'lightweight') : []),
+    [kline.data?.rows, renderer, effectiveShowLimitMarkers],
+  )
   const allMarkers = useMemo(() => [
     ...(markers ?? []),
-    ...(showLimitMarkers ? limitMarkers : []),
-  ], [limitMarkers, markers, showLimitMarkers])
+    ...(effectiveShowLimitMarkers ? limitMarkers : []),
+  ], [limitMarkers, markers, effectiveShowLimitMarkers])
 
   const toggleIndicator = useCallback((key: string) => {
     setActiveIndicators(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
@@ -258,7 +263,7 @@ export function StockDailyKChart({
           )}
           {/* 两个标注开关统一右对齐 */}
           <div className="ml-auto flex items-center gap-1.5">
-            {showMarkerToggle && showLimitMarkers && (
+            {showMarkerToggle && effectiveShowLimitMarkers && (
               <div className="flex items-center gap-1">
                 <ChartPill
                   active={showMarkers}

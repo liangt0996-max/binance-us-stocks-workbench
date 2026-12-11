@@ -1,9 +1,9 @@
 import { useState, useCallback, useEffect, createContext, useContext } from 'react'
+import { Link } from 'react-router-dom'
 import { useQueryClient, useMutation, useQuery } from '@tanstack/react-query'
 import {
   Activity,
   Wifi,
-  Flame,
   Zap,
   Webhook,
   ChevronDown,
@@ -19,7 +19,6 @@ import { api, type EmailSmtpConfig } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { useCardFlash, cardFlashCls } from '@/lib/useCardFlash'
 import { toast } from '@/components/Toast'
-import { DepthConfigContent } from '@/components/data/DepthConfigCard'
 
 // 卡片定位锚点: highlight=<anchor> 时该卡片滚动到视口中央并闪烁高亮。
 // 其他页面用 /settings?tab=monitoring&highlight=<anchor> 精确引导用户到某张卡片。
@@ -68,8 +67,6 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
     refetchInterval: 15000,
   })
   const refreshPages = prefs?.sse_refresh_pages ?? {}
-  const limitLadderMonitor = prefs?.limit_ladder_monitor_enabled ?? false
-  const hasDepth = !!caps?.capabilities?.['depth5.batch']
   // 全量分钟 = intraday.universe 能力 (TickFlow Expert 专有): 标的池单请求拉全市场当日分钟,
   // 修复轮的 intraday.batch 与其同档, 见后端 minute_refresh 服务
   const hasFullMinuteCap = !!caps?.capabilities?.['intraday.universe']
@@ -163,11 +160,6 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
     qc.invalidateQueries({ queryKey: QK.preferences })
     qc.invalidateQueries({ queryKey: QK.quoteStatus })
   }, [toggleQuote, qc])
-
-  const toggleLimitLadderMonitor = useCallback(async (enabled: boolean) => {
-    await api.updateLimitLadderMonitor(enabled)
-    qc.invalidateQueries({ queryKey: QK.preferences })
-  }, [qc])
 
   // 勾选/取消勾选某个默认推送渠道。
   const toggleDefaultChannel = useCallback(async (ch: string, enabled: boolean) => {
@@ -315,16 +307,6 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
       })
       qc.invalidateQueries({ queryKey: QK.preferences })
     },
-  })
-
-  const runFix = useMutation({
-    mutationFn: () => api.runLimitLadderFix(),
-    onSuccess: (data) => {
-      toast(data.msg, data.ok ? 'success' : 'error')
-      // 修正后连板梯队数据变了, 刷新相关缓存
-      qc.invalidateQueries({ queryKey: ['limit-ladder'] })
-    },
-    onError: () => toast('修正请求失败', 'error'),
   })
 
   useEffect(() => {
@@ -526,47 +508,27 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
           </div>
         </Card>
 
-        {/* 连板梯队降级修正 */}
+        {/* 美股盘中轮询与币安自动跟单 */}
         <Card
-          icon={Flame}
-          title="连板梯队降级修正"
+          icon={Zap}
+          title="美股盘中轮询与币安自动跟单"
           anchor="depth-fix"
-          badge={!hasDepth ? '五档盘口不可用' : undefined}
-          right={hasDepth ? (
-            <button
-              onClick={() => runFix.mutate()}
-              disabled={runFix.isPending}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px]
-                         bg-accent/15 text-accent hover:bg-accent/25 transition-colors
-                         disabled:opacity-50 disabled:cursor-not-allowed"
+          badge="美股 24×5 调度已启用"
+          right={(
+            <Link
+              to="/binance-trade"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px]
+                         bg-accent/15 text-accent hover:bg-accent/25 transition-colors"
             >
-              <Zap className="h-3 w-3" />
-              {runFix.isPending ? '修正中…' : '立即修正'}
-            </button>
-          ) : undefined}
-        >
-          {hasDepth ? (
-            <>
-              <p className="text-xs text-secondary mb-4">
-                通过五档盘口实时修正真假涨停/跌停。真封板显示封单量,假涨停(收盘价=涨停价但卖一有量)归入炸板。
-                盘中按设定间隔轮询,收盘后自动定版。
-              </p>
-              <ToggleRow
-                label="启用真假板修正"
-                desc="开启后盘中自动拉取五档盘口修正真假板"
-                checked={limitLadderMonitor}
-                onChange={toggleLimitLadderMonitor}
-              />
-              <div className="mt-4 pt-3 border-t border-border">
-                <div className="text-[10px] uppercase tracking-widest text-muted mb-3">
-                  五档盘口配置
-                </div>
-                <DepthConfigContent disabled={!limitLadderMonitor} />
-              </div>
-            </>
-          ) : (
-            <DepthConfigContent disabled />
+              前往风控与自动跟单 →
+            </Link>
           )}
+        >
+          <p className="text-xs text-secondary leading-relaxed">
+            美股交易时段（盘前 / 常规 / 盘后 / 夜盘）系统每 2 分钟自动轮询核心宽基与自选美股，并驱动监控规则评估；
+            美东时间每个交易日 <span className="font-mono text-foreground">16:15 ET</span> 自动执行盘后日线与指标同步。
+            若需在监控命中后自动通过币安美股 API 下单，可在币安交易页的「策略自动跟单 (风控)」标签中开启并配置单笔/单日限额与演练模式。
+          </p>
         </Card>
 
         {/* 推送通知 — 监控告警的外部推送渠道 (全局配置)。

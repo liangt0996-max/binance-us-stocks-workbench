@@ -75,15 +75,15 @@ const TARGET_OPTIONS: Record<DatasetKey, string[]> = {
 
 // 内部字段的中文说明 (下拉选项展示用)
 const FIELD_LABELS: Record<string, string> = {
-  symbol: '股票代码 (如 000001.SZ / 600000.SH)',
+  symbol: '股票代码 (如 NVDA / AAPL / SPY)',
   date: '交易日期 (YYYY-MM-DD)',
   datetime: '时间戳 (YYYY-MM-DD HH:MM:SS)',
   open: '开盘价',
   high: '最高价',
   low: '最低价',
   close: '收盘价',
-  volume: '成交量 (手)',
-  amount: '成交额 (元)',
+  volume: '成交量 (股)',
+  amount: '成交额 (USD)',
   trade_date: '除权日期 (YYYY-MM-DD)',
   ex_factor: '复权因子',
   event_status: '除权事件状态（event / no_events）',
@@ -458,7 +458,7 @@ function DatasetDetail({
   onToggle: (v: boolean) => void
 }) {
   const enabled = !!cfg
-  const [testSymbols, setTestSymbols] = useState('000001.SZ,600000.SH')
+  const [testSymbols, setTestSymbols] = useState('NVDA,AAPL')
   const [showParams, setShowParams] = useState(false)
   // realtime 为全市场快照不注入任何参数; depth5/financial 逐批注入代码参数但无起止时间
   const showSymbolsParam = datasetKey !== 'realtime'
