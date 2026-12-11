@@ -75,6 +75,7 @@ const queryClient = new QueryClient({
     queries: {
       staleTime: 5_000,           // 5s 内复用,与 §4.2 Repository 不变量一致
       refetchOnWindowFocus: false,
+      retry: (failureCount, error) => !_isAuthRedirectError(error) && failureCount < 2,
       retryDelay: (attempt, error) => retryDelay(attempt, error instanceof ApiError ? error.retryAfterMs : undefined),
     },
     mutations: {
