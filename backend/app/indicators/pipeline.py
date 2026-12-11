@@ -1117,6 +1117,7 @@ DEVIATION_WINDOWS: tuple[int, ...] = (3, 10, 30)
 # - 创业板:   创业板综合指数 → 深证A指 (深交所投教口径)
 # - 北交所:   北证50 → 上证指数 (北交所《交易规则》5.4.4)
 _BENCHMARK_PREFERENCE: dict[str, list[str]] = {
+    "US": ["SPY", "QQQ"],
     "SH": ["000002.SH", "000001.SH"],
     "STAR": ["000688.SH", "000002.SH"],
     "SZ": ["399107.SZ", "399001.SZ"],
@@ -1212,20 +1213,19 @@ def load_benchmark_momentum(data_dir: Path) -> pl.DataFrame | None:
 
 
 def _bench_key_expr() -> pl.Expr:
-    """symbol → 板块基准键 (SH/STAR/SZ/GEM/BJ), 无法识别时 null。
+    """symbol → 板块基准键 (US/SH/STAR/SZ/GEM/BJ)。
 
-    北交所按后缀; 沪市按 68 前缀区分科创板; 深市按 30 前缀区分创业板。
-    与 abnormal_moves.board_of 的板块判定同口径。
+    美股标的 (无 .SH/.SZ/.BJ 后缀) 默认映射至 US (基准 SPY/QQQ)。
     """
     code = pl.col("symbol").str.slice(0, 6)
-    suffix = pl.col("symbol").str.slice(-2).str.to_uppercase()
+    suffix = pl.col("symbol").str.slice(-3).str.to_uppercase()
     return (
-        pl.when(suffix == "BJ").then(pl.lit("BJ"))
-        .when((suffix == "SH") & code.str.starts_with("68")).then(pl.lit("STAR"))
-        .when(suffix == "SH").then(pl.lit("SH"))
-        .when((suffix == "SZ") & code.str.starts_with("30")).then(pl.lit("GEM"))
-        .when(suffix == "SZ").then(pl.lit("SZ"))
-        .otherwise(pl.lit(None, dtype=pl.Utf8))
+        pl.when(suffix == ".BJ").then(pl.lit("BJ"))
+        .when((suffix == ".SH") & code.str.starts_with("68")).then(pl.lit("STAR"))
+        .when(suffix == ".SH").then(pl.lit("SH"))
+        .when((suffix == ".SZ") & code.str.starts_with("30")).then(pl.lit("GEM"))
+        .when(suffix == ".SZ").then(pl.lit("SZ"))
+        .otherwise(pl.lit("US"))
     )
 
 

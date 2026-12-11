@@ -628,6 +628,35 @@ def get_us_regime(request: Request, history_days: int = Query(45, ge=10, le=250)
     return get_us_market_regime(repo=repo, history_days=history_days)
 
 
+@router.get("/market/recap")
+def get_us_recap(request: Request) -> dict[str, Any]:
+    """美股结构化盘后/实时复盘摘要与 Markdown 简报。"""
+    from app.services.us_scanner import build_us_market_recap
+    repo = getattr(request.app.state, "repo", None)
+    return build_us_market_recap(repo=repo)
+
+
+@router.get("/scanner/movers")
+def get_us_movers(
+    preset: str = Query("core"),
+    sort_by: str = Query("gainers"),
+    limit: int = Query(30, ge=5, le=100),
+) -> dict[str, Any]:
+    """美股盘前/盘中异动与跳空扫描 (gainers/losers/gap_up/gap_down/active)。"""
+    from app.services.us_scanner import scan_us_movers
+    return scan_us_movers(preset=preset, sort_by=sort_by, limit=limit)
+
+
+@router.get("/scanner/options/{symbol}")
+def get_us_options_radar(
+    symbol: str,
+    expiration: str | None = Query(None),
+) -> dict[str, Any]:
+    """美股期权异动雷达 (Max Pain / Put-Call Ratio / ATM IV / Expected Move / Unusual Contracts)。"""
+    from app.services.us_scanner import analyze_us_options_activity
+    return analyze_us_options_activity(symbol, expiration=expiration)
+
+
 @router.get("/financials/{symbol}")
 def get_us_financials(symbol: str) -> dict[str, Any]:
     """美股核心估值指标与近 4 期季报三表摘要。"""
@@ -635,8 +664,16 @@ def get_us_financials(symbol: str) -> dict[str, Any]:
     return provider.get_financials(symbol)
 
 
+@router.get("/data/presets")
+def get_us_data_presets() -> dict[str, Any]:
+    """可选美股分层标的池清单 (core / nasdaq100 / sp500_top)。"""
+    from app.data_providers.us_universes import list_us_presets
+    return {"presets": list_us_presets()}
+
+
 class USSyncRequest(BaseModel):
     symbols: list[str] | None = None
+    preset: str = Field(default="core")
     days: int = Field(default=365, ge=30, le=3650)
     include_minute: bool = True
     minute_freq: str = Field(default="5m")
@@ -644,7 +681,7 @@ class USSyncRequest(BaseModel):
 
 @router.post("/data/sync")
 def trigger_us_sync(request: Request, req: USSyncRequest | None = None) -> dict[str, Any]:
-    """一键同步美股精选池/指定标的日 K、复权因子、分钟线、维表与技术指标到本地 Parquet 仓库。"""
+    """一键同步美股分层标的池/指定标的日 K、复权因子、分钟线、维表与技术指标到本地 Parquet 仓库。"""
     repo = getattr(request.app.state, "repo", None)
     if repo is None:
         raise HTTPException(status_code=503, detail="本地行情仓库尚未初始化")
@@ -652,6 +689,7 @@ def trigger_us_sync(request: Request, req: USSyncRequest | None = None) -> dict[
     return sync_us_universe_to_repo(
         repo,
         symbols=body.symbols,
+        preset=body.preset,
         days=body.days,
         include_minute=body.include_minute,
         minute_freq=body.minute_freq,

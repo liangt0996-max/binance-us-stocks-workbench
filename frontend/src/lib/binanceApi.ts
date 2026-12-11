@@ -285,6 +285,23 @@ export const binanceApi = {
     }>('/api/binance/market/sectors'),
   getMarketRegime: (historyDays = 45) =>
     binanceFetch<USMarketRegimeData>(`/api/binance/market/regime?history_days=${historyDays}`),
+  getMarketRecap: () =>
+    binanceFetch<USMarketRecapData>('/api/binance/market/recap'),
+  getMovers: (params?: { preset?: string; sort_by?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.preset) q.set('preset', params.preset)
+    if (params?.sort_by) q.set('sort_by', params.sort_by)
+    if (params?.limit) q.set('limit', String(params.limit))
+    return binanceFetch<USMoversResponse>(`/api/binance/scanner/movers?${q.toString()}`)
+  },
+  getOptionsRadar: (symbol: string, expiration?: string) => {
+    const q = expiration ? `?expiration=${encodeURIComponent(expiration)}` : ''
+    return binanceFetch<USOptionsRadarResponse>(`/api/binance/scanner/options/${encodeURIComponent(symbol)}${q}`)
+  },
+  getDataPresets: () =>
+    binanceFetch<{ presets: Array<{ id: string; name: string; description: string; count: number }> }>(
+      '/api/binance/data/presets',
+    ),
   getFinancials: (symbol: string) =>
     binanceFetch<{
       symbol: string
@@ -296,7 +313,7 @@ export const binanceApi = {
       quarterly_balance_sheet: Array<Record<string, unknown>>
       quarterly_cashflow: Array<Record<string, unknown>>
     }>(`/api/binance/financials/${encodeURIComponent(symbol)}`),
-  syncUSData: (body?: { symbols?: string[]; days?: number; include_minute?: boolean; minute_freq?: string }) =>
+  syncUSData: (body?: { symbols?: string[]; preset?: string; days?: number; include_minute?: boolean; minute_freq?: string }) =>
     binanceFetch<{
       status: string
       symbols_synced: number
@@ -307,7 +324,7 @@ export const binanceApi = {
       error?: string | null
     }>('/api/binance/data/sync', {
       method: 'POST',
-      body: JSON.stringify(body ?? { days: 365, include_minute: true, minute_freq: '5m' }),
+      body: JSON.stringify(body ?? { preset: 'core', days: 365, include_minute: true, minute_freq: '5m' }),
     }),
   getEquityPositions: () =>
     binanceFetch<{
@@ -447,4 +464,76 @@ export interface USMarketRegimeData {
     }>
   }
   updated_at: number
+}
+
+export interface USMoverRow {
+  symbol: string
+  last_price: number | null
+  prev_close: number | null
+  open: number | null
+  change_pct: number | null
+  gap_pct: number | null
+  range_pct: number | null
+  volume: number
+  dollar_volume: number
+  tags: string[]
+  source: string
+}
+
+export interface USMoversResponse {
+  as_of_et: string
+  session: string
+  preset: string
+  sort_by: string
+  total_scanned: number
+  rows: USMoverRow[]
+}
+
+export interface USOptionsRadarResponse {
+  symbol: string
+  underlying_price: number | null
+  expiration: string | null
+  expirations: string[]
+  summary: {
+    total_contracts: number
+    call_volume: number
+    put_volume: number
+    call_oi: number
+    put_oi: number
+    put_call_vol_ratio: number | null
+    put_call_oi_ratio: number | null
+    max_pain: number | null
+    max_pain_diff_pct: number | null
+    atm_iv_pct: number | null
+    expected_move_pct: number | null
+    sentiment: string
+  } | null
+  unusual_contracts: Array<{
+    contract: string
+    contract_type: 'CALL' | 'PUT' | string
+    strike: number
+    last_price: number | null
+    bid: number | null
+    ask: number | null
+    volume: number
+    open_interest: number
+    vol_oi_ratio: number
+    iv_pct: number | null
+    premium_usd: number
+    is_unusual: boolean
+  }>
+  error?: string
+  updated_at?: number
+}
+
+export interface USMarketRecapData {
+  as_of_et: string
+  session: string
+  phase: USMarketRegimeData['phase']
+  vix: USMarketRegimeData['vix']
+  indices: USMarketRegimeData['indices']
+  sector_summary: USMarketRegimeData['sector_summary']
+  top_gainers: USMoverRow[]
+  top_losers: USMoverRow[]
+  markdown: string
 }

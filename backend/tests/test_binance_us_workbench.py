@@ -528,3 +528,54 @@ def test_us_sync_persists_adj_factors_and_minute(tmp_path, monkeypatch):
     assert (tmp_path / "kline_minute" / "date=2026-02-20" / "part.parquet").exists()
 
 
+def test_us_universe_presets_and_pipeline_us_benchmark():
+    import polars as pl
+    from app.data_providers.us_universes import get_us_preset_symbols, list_us_presets
+    from app.indicators.pipeline import _BENCHMARK_PREFERENCE, _bench_key_expr
+
+    presets = {p["id"]: p for p in list_us_presets()}
+    assert {"core", "nasdaq100", "sp500_top"}.issubset(presets.keys())
+    assert len(get_us_preset_symbols("nasdaq100")) >= 100
+    assert len(get_us_preset_symbols("sp500_top")) > len(get_us_preset_symbols("nasdaq100"))
+    assert "US" in _BENCHMARK_PREFERENCE and _BENCHMARK_PREFERENCE["US"][0] == "SPY"
+
+    df = pl.DataFrame({"symbol": ["NVDA", "AAPL", "600519.SH", "300750.SZ"]})
+    out = df.select(_bench_key_expr().alias("bk"))["bk"].to_list()
+    assert out == ["US", "US", "SH", "GEM"]
+
+
+def test_us_scanner_movers_and_max_pain(monkeypatch):
+    from app.services import us_scanner
+
+    # 1. Max Pain 精确计算校验:
+    # 100C OI=1000, 110C OI=500, 110P OI=1200, 120P OI=800
+    # settle=100 -> 10*1200 + 20*800 = 28000
+    # settle=110 -> 10*1000 + 10*800 = 18000 (最小!)
+    # settle=120 -> 20*1000 + 10*500 = 25000
+    chain = [
+        {"strikePrice": 100.0, "contractType": "CALL", "openInterest": 1000},
+        {"strikePrice": 110.0, "contractType": "CALL", "openInterest": 500},
+        {"strikePrice": 110.0, "contractType": "PUT", "openInterest": 1200},
+        {"strikePrice": 120.0, "contractType": "PUT", "openInterest": 800},
+    ]
+    assert us_scanner.compute_max_pain(chain) == 110.0
+
+    # 2. 异动扫描 Gap% / 排序 / 标签校验
+    class FakeProvider:
+        def get_realtime(self, symbols):
+            return [
+                {"symbol": "NVDA", "last_price": 150.0, "prev_close": 140.0, "open": 145.0, "high": 152.0, "low": 144.0, "volume": 50_000_000, "change_pct": 7.14, "source": "yfinance"},
+                {"symbol": "TSLA", "last_price": 230.0, "prev_close": 250.0, "open": 240.0, "high": 242.0, "low": 228.0, "volume": 30_000_000, "change_pct": -8.0, "source": "yfinance"},
+            ]
+
+    monkeypatch.setattr(us_scanner, "USMarketProvider", FakeProvider)
+    res = us_scanner.scan_us_movers(symbols=["NVDA", "TSLA"], sort_by="gap_up", limit=10)
+    assert res["total_scanned"] == 2
+    assert res["rows"][0]["symbol"] == "NVDA"
+    assert res["rows"][0]["gap_pct"] == 3.57
+    assert "高开跳空" in res["rows"][0]["tags"]
+    assert "强势大涨" in res["rows"][0]["tags"]
+    assert res["rows"][1]["symbol"] == "TSLA"
+    assert "低开跳空" in res["rows"][1]["tags"]
+
+

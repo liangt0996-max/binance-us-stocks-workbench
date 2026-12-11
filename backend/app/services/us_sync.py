@@ -106,10 +106,16 @@ def _normalize_adj_factors_for_store(raw_adj: pl.DataFrame) -> pl.DataFrame:
     ).drop_nulls()
 
 
+def _iter_chunks(items: list[str], size: int = 40):
+    for i in range(0, len(items), size):
+        yield items[i : i + size]
+
+
 def sync_us_universe_to_repo(
     repo: Any,
     *,
     symbols: list[str] | None = None,
+    preset: str = "core",
     days: int = 365,
     include_minute: bool = True,
     minute_freq: str = "5m",
@@ -122,11 +128,13 @@ def sync_us_universe_to_repo(
     _LAST_SYNC["last_started_at"] = int(time.time() * 1000)
     _LAST_SYNC["error"] = None
     try:
+        from app.data_providers.us_universes import get_us_preset_symbols
+
         provider = USMarketProvider()
         target_symbols = (
             [normalize_us_symbol(s) for s in symbols if s and s.strip()]
             if symbols
-            else [r["symbol"] for r in DEFAULT_US_UNIVERSE]
+            else get_us_preset_symbols(preset)
         )
         # 确保四大美股宽基 ETF 也在同步清单中 (供回测基准 SPY 与指数/周期页使用)
         for idx_sym in US_CORE_INDEX_SYMBOLS:
@@ -142,10 +150,15 @@ def sync_us_universe_to_repo(
         if not idx_inst_df.is_empty() and hasattr(repo, "save_index_instruments"):
             repo.save_index_instruments(idx_inst_df)
 
-        # 2. 拉取日 K 历史数据
+        # 2. 分批拉取日 K 历史数据 (每批 40 只，降低 yfinance 限流风险)
         end_dt = datetime.now()
         start_dt = end_dt - timedelta(days=max(30, int(days)))
-        daily_df = provider.get_daily(target_symbols, start_time=start_dt, end_time=end_dt)
+        daily_parts: list[pl.DataFrame] = []
+        for chunk in _iter_chunks(target_symbols, size=40):
+            part = provider.get_daily(chunk, start_time=start_dt, end_time=end_dt)
+            if not part.is_empty():
+                daily_parts.append(part)
+        daily_df = pl.concat(daily_parts, how="diagonal_relaxed") if daily_parts else pl.DataFrame()
         daily_rows = len(daily_df)
 
         # 3. 拉取并落盘拆股/分红复权因子 (供前复权计算)
