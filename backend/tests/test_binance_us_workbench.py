@@ -405,3 +405,126 @@ def test_us_signal_seeds_and_monitor_auto_trade_bridge(tmp_path):
     assert logs[0]["status"] == "DRY_RUN_OK"
 
 
+def test_us_regime_phase_and_local_breadth(tmp_path):
+    from datetime import date, timedelta
+    from types import SimpleNamespace
+    import polars as pl
+    from app.services.us_regime import _compute_local_breadth, classify_us_market_phase
+
+    # 1. 市场周期分类校验
+    phase_bull, score_bull = classify_us_market_phase(
+        vix_price=13.5, spy_change_pct=1.1, sector_adv_pct=81.8, above_ma50_pct=72.0,
+    )
+    assert phase_bull == "risk_on"
+    assert score_bull >= 70
+
+    phase_panic, score_panic = classify_us_market_phase(
+        vix_price=34.2, spy_change_pct=-2.5, sector_adv_pct=9.1, above_ma50_pct=20.0,
+    )
+    assert phase_panic == "panic"
+    assert score_panic <= 20
+
+    # 2. 本地美股池宽度计算 (排除 .SH A 股残留)
+    daily_dir = tmp_path / "kline_daily" / "date=2026-04-01"
+    daily_dir.mkdir(parents=True)
+    rows = []
+    base = date(2026, 1, 2)
+    for i in range(30):
+        d = base + timedelta(days=i)
+        rows.append({"symbol": "SPY", "date": d, "close": 500.0 + i * 1.5, "high": 502.0 + i * 1.5, "low": 498.0 + i * 1.5})
+        rows.append({"symbol": "NVDA", "date": d, "close": 100.0 + i * 1.0, "high": 102.0 + i * 1.0, "low": 99.0 + i * 1.0})
+        rows.append({"symbol": "TSLA", "date": d, "close": 250.0 - i * 0.5, "high": 252.0 - i * 0.5, "low": 248.0 - i * 0.5})
+        rows.append({"symbol": "600519.SH", "date": d, "close": 1500.0, "high": 1510.0, "low": 1490.0})
+    pl.DataFrame(rows).write_parquet(daily_dir / "part.parquet")
+
+    fake_repo = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path))
+    breadth = _compute_local_breadth(fake_repo, history_days=20)
+    assert breadth["available"] is True
+    assert breadth["universe_size"] == 3  # SPY + NVDA + TSLA，不含 600519.SH
+    assert breadth["advancers"] == 2
+    assert breadth["decliners"] == 1
+    assert breadth["above_ma20_pct"] is not None
+    assert len(breadth["history"]) == 20
+
+
+def test_us_sync_persists_adj_factors_and_minute(tmp_path, monkeypatch):
+    from datetime import date, datetime, timedelta
+    from types import SimpleNamespace
+    import polars as pl
+    from app.services import us_sync
+
+    saved: dict[str, int] = {"daily": 0, "index_daily": 0, "enriched": 0, "index_inst": 0, "refreshed": 0}
+
+    class FakeRepo:
+        def __init__(self, data_dir):
+            self.store = SimpleNamespace(data_dir=data_dir)
+
+        def save_index_instruments(self, df):
+            saved["index_inst"] += len(df)
+
+        def append_daily(self, df):
+            saved["daily"] += len(df)
+
+        def append_index_daily(self, df):
+            saved["index_daily"] += len(df)
+
+        def append_enriched(self, df):
+            saved["enriched"] += len(df)
+
+        def refresh_index_views(self):
+            saved["refreshed"] += 1
+
+        def refresh_cache(self):
+            saved["refreshed"] += 1
+
+    class FakeUSProvider:
+        def get_instruments(self, asset_type="stock"):
+            return pl.DataFrame([
+                {"symbol": "NVDA", "name": "NVIDIA", "exchange": "US", "asset_type": asset_type},
+                {"symbol": "SPY", "name": "SPDR S&P 500", "exchange": "US", "asset_type": asset_type},
+            ])
+
+        def get_daily(self, symbols, start_time=None, end_time=None):
+            base = date(2026, 2, 1)
+            rows = []
+            for sym in ("NVDA", "SPY"):
+                for i in range(25):
+                    d = base + timedelta(days=i)
+                    c = 120.0 + i
+                    rows.append({
+                        "symbol": sym, "date": d,
+                        "open": c - 1, "high": c + 1, "low": c - 2, "close": c,
+                        "volume": 1_000_000.0, "amount": c * 1_000_000.0,
+                    })
+            return pl.DataFrame(rows)
+
+        def get_adj_factors(self, symbols, start_time=None, end_time=None):
+            return pl.DataFrame([
+                {"symbol": "NVDA", "date": date(2026, 2, 10), "adj_factor": 1.0025, "source": "yfinance"},
+            ])
+
+        def get_minute(self, symbols, freq="5m"):
+            t0 = datetime(2026, 2, 20, 9, 35)
+            return pl.DataFrame([
+                {
+                    "symbol": "NVDA", "timestamp": int(t0.timestamp() * 1000), "datetime": t0,
+                    "open": 130.0, "high": 131.0, "low": 129.5, "close": 130.8,
+                    "volume": 50_000.0, "amount": 6_540_000.0,
+                },
+            ])
+
+    monkeypatch.setattr(us_sync, "USMarketProvider", FakeUSProvider)
+    res = us_sync.sync_us_universe_to_repo(
+        FakeRepo(tmp_path), symbols=["NVDA"], days=60, include_minute=True, minute_freq="5m",
+    )
+    assert res["status"] == "ok"
+    assert res["daily_rows"] == 50
+    assert res["adj_factor_rows"] == 1
+    assert res["minute_rows"] == 1
+    assert saved["daily"] == 50
+    assert saved["index_daily"] == 25
+    assert (tmp_path / "instruments" / "instruments.parquet").exists()
+    assert (tmp_path / "adj_factor" / "all.parquet").exists()
+    assert (tmp_path / "kline_minute" / "date=2026-02-20" / "part.parquet").exists()
+
+

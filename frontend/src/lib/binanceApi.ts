@@ -283,6 +283,8 @@ export const binanceApi = {
         volume: number
       }>
     }>('/api/binance/market/sectors'),
+  getMarketRegime: (historyDays = 45) =>
+    binanceFetch<USMarketRegimeData>(`/api/binance/market/regime?history_days=${historyDays}`),
   getFinancials: (symbol: string) =>
     binanceFetch<{
       symbol: string
@@ -294,16 +296,18 @@ export const binanceApi = {
       quarterly_balance_sheet: Array<Record<string, unknown>>
       quarterly_cashflow: Array<Record<string, unknown>>
     }>(`/api/binance/financials/${encodeURIComponent(symbol)}`),
-  syncUSData: (body?: { symbols?: string[]; days?: number }) =>
+  syncUSData: (body?: { symbols?: string[]; days?: number; include_minute?: boolean; minute_freq?: string }) =>
     binanceFetch<{
       status: string
       symbols_synced: number
       daily_rows: number
+      adj_factor_rows?: number
+      minute_rows?: number
       enriched_rows: number
       error?: string | null
     }>('/api/binance/data/sync', {
       method: 'POST',
-      body: JSON.stringify(body ?? { days: 365 }),
+      body: JSON.stringify(body ?? { days: 365, include_minute: true, minute_freq: '5m' }),
     }),
   getEquityPositions: () =>
     binanceFetch<{
@@ -373,4 +377,74 @@ export interface AutoTradeLogRow {
   order_id: string | null
   reason: string
   message: string
+}
+
+export interface USMarketRegimeData {
+  as_of_et: string
+  session: string
+  phase: {
+    code: 'risk_on' | 'rotation' | 'caution' | 'risk_off' | 'panic' | string
+    score: number
+    label: string
+    meaning: string
+    action: string
+    tone: 'bull' | 'accent' | 'warning' | 'bear' | string
+  }
+  vix: {
+    symbol: string
+    last_price: number | null
+    prev_close: number | null
+    change_pct: number | null
+    zone: { code: string; label: string; tone: string }
+  }
+  indices: Array<{
+    symbol: string
+    name: string
+    last_price: number | null
+    change_pct: number | null
+    volume: number | null
+  }>
+  sector_summary: {
+    total: number
+    advancing: number
+    declining: number
+    advance_ratio_pct: number | null
+    leaders: Array<{ symbol: string; name: string; change_pct: number | null }>
+    laggards: Array<{ symbol: string; name: string; change_pct: number | null }>
+  }
+  sectors: Array<{
+    symbol: string
+    name: string
+    en: string
+    last_price: number | null
+    change_pct: number | null
+    volume: number
+  }>
+  breadth: {
+    available: boolean
+    latest_date: string | null
+    universe_size: number
+    advancers: number
+    decliners: number
+    unchanged: number
+    advance_ratio_pct: number | null
+    above_ma20_pct: number | null
+    above_ma50_pct: number | null
+    new_high_52w: number
+    new_low_52w: number
+    history: Array<{
+      date: string
+      total: number
+      advancers: number
+      decliners: number
+      advance_ratio_pct: number | null
+      above_ma20_pct: number | null
+      above_ma50_pct: number | null
+      new_high_52w: number
+      new_low_52w: number
+      spy_close: number | null
+      spy_ret_pct: number | null
+    }>
+  }
+  updated_at: number
 }

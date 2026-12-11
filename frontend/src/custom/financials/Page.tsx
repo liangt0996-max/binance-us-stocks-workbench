@@ -1,345 +1,409 @@
-import { useState, useEffect } from 'react'
-import { Link } from 'react-router-dom'
-import { RefreshCw, Download, Lock, Loader2, X, Search, FileText, Database, Clock, CheckCircle2, Hourglass, Lightbulb, ExternalLink, ChartPie } from 'lucide-react'
+/**
+ * 美股财务概况与多标的估值对比页 (US Financials Workbench) — 免费 yfinance 数据源直连。
+ *
+ * 替代原 TickFlow 付费财务锁定页，支持：
+ * - 任意美股代码实时查询核心估值指标 (市值 / TTM PE / Forward PE / PB / ROE / 毛利率 / 营收增速 / 净利率)
+ * - 最近 4 个季度三表切换 (利润表 / 资产负债表 / 现金流量表)
+ * - 最多 4 只美股同屏横向基本面对比
+ */
+import { useState, type FormEvent } from 'react'
+import { useQueries, useQuery } from '@tanstack/react-query'
+import {
+  Search, RefreshCw, Plus, X, BarChart2, FileText, Scale, Banknote, GitCompare,
+} from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
-import { EmptyState } from '@/components/EmptyState'
-import { useCapabilities, useCapabilityMatrix } from '@/lib/useSharedQueries'
-import { routeCapUsable } from '@/lib/capability-labels'
-import { useFinancialStatus, useFinancialSync } from '@/lib/useFinancials'
-import { StockFinancialSearch } from '@/components/financials/StockFinancialSearch'
-import { StockFinancialDetail } from '@/components/financials/StockFinancialDetail'
-import { ReportHistoryPanel } from '@/components/financials/ReportHistoryPanel'
-import { LastStockChip } from '@/components/LastStockChip'
-import { useLastStock } from '@/lib/useLastStock'
-import { fmtBigNum } from '@/lib/format'
-import { toast } from '@/components/Toast'
+import { binanceApi } from '@/lib/binanceApi'
+import { cn } from '@/lib/cn'
 
-const TABLE_LABELS: Record<string, string> = {
-  metrics: '核心指标',
-  income: '利润表',
-  balance_sheet: '资产负债表',
-  cash_flow: '现金流量表',
-  shares: '股本表',
+const POPULAR_US_TICKERS = [
+  'NVDA', 'AAPL', 'MSFT', 'TSLA', 'AMZN', 'META',
+  'GOOGL', 'AMD', 'AVGO', 'PLTR', 'COIN', 'NFLX',
+]
+
+function fmtUsd(v: unknown): string {
+  if (typeof v !== 'number' || Number.isNaN(v)) return '--'
+  const abs = Math.abs(v)
+  const sign = v < 0 ? '-' : ''
+  if (abs >= 1e12) return `${sign}$${(abs / 1e12).toFixed(2)}T`
+  if (abs >= 1e9) return `${sign}$${(abs / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `${sign}$${(abs / 1e6).toFixed(2)}M`
+  if (abs >= 1e3) return `${sign}$${(abs / 1e3).toFixed(1)}K`
+  return `${sign}$${abs.toFixed(2)}`
 }
 
-const TABLE_ICON: Record<string, typeof FileText> = {
-  metrics: Database,
-  income: FileText,
-  balance_sheet: FileText,
-  cash_flow: FileText,
-  shares: ChartPie,
+function fmtRatio(v: number | null | undefined, digits = 2): string {
+  if (v == null || Number.isNaN(v)) return '--'
+  return v.toFixed(digits)
 }
 
-export function Financials() {
-  const { data: caps } = useCapabilities()
-  const { data: matrix } = useCapabilityMatrix()
-  const { data: status, isLoading } = useFinancialStatus()
-  // 路由感知门控: 生效源当前能否提供财务数据 (含插件/自定义源);
-  // 矩阵未加载时回退 TickFlow 套餐视角 + 后端可用状态
-  const hasFinancial = routeCapUsable(matrix, 'financial')
-    ?? (caps?.capabilities?.['financial'] != null || status?.available === true)
-  const syncMut = useFinancialSync()
-  // 同步进行中 = 服务端真值(status.syncing)或本地乐观态(请求已发出待确认)。
-  // 乐观窗口:点击后到 invalidate 触发的 refetch 返回之间,status.syncing 暂为 false,
-  // 用 syncMut.isPending 覆盖,让按钮立即置灰、避免重复点击。
-  // 后端 trigger() 返回时 syncing 已为 true,refetch 到达后 status.syncing 接管。
-  const syncing = (status?.syncing ?? false) || syncMut.isPending
-  // 本次同步开始时间戳(ms): 用于判断每张表的 last_sync 是否属于本次同步
-  // (后端每张表完成即更新 last_sync, 前端轮询时对比时间戳得到精确进度)
-  const [syncStartedAt, setSyncStartedAt] = useState<number | null>(null)
-  // 单表同步时记录表名 (null = 全量同步), 用于区分卡片状态
-  const [syncSingleTable, setSyncSingleTable] = useState<string | null>(null)
-  // 同步自然结束(服务端 syncing 由 true→false):清空本次同步记录。
-  // 这是可靠的收尾时机 —— 不依赖 mutation 的 onSettled(它现在瞬间触发,会误清)。
-  useEffect(() => {
-    if (!syncing && syncStartedAt !== null) {
-      setSyncStartedAt(null)
-      setSyncSingleTable(null)
-    }
-  }, [syncing, syncStartedAt])
-  // 选中的个股(模糊搜索结果);null 时显示搜索引导
-  const [selected, setSelected] = useState<{ symbol: string; name: string } | null>(null)
-  const { last: lastStock, remember: rememberStock } = useLastStock('financials')
-  const pick = (symbol: string, name: string) => {
-    setSelected({ symbol, name })
-    rememberStock(symbol, name)
-  }
+function fmtPct(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '--'
+  return `${(v * 100).toFixed(2)}%`
+}
 
-  if (!hasFinancial) {
+type StatementTab = 'income' | 'balance' | 'cashflow'
+
+function StatementTable({ rows }: { rows: Array<Record<string, unknown>> }) {
+  if (!rows || rows.length === 0) {
     return (
-      <>
-        <PageHeader title="财务概况" subtitle="利润表 / 资负表 / 现金流 / 关键指标 / 股本 / AI分析" />
-        <div className="px-8 py-10">
-          <div className="mx-auto max-w-md rounded-card border border-warning/30 bg-warning/[0.04] p-8 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-warning/10">
-              <Lock className="h-6 w-6 text-warning" />
-            </div>
-            <h3 className="mt-4 text-[16px] leading-6 font-semibold text-foreground">财务数据不可用</h3>
-            <p className="mt-2 text-xs leading-relaxed text-secondary">
-              当前数据源未提供财务数据。配置提供财务数据的数据源后,此页自动显示财务数据面板。
-            </p>
-            <Link
-              to="/settings?tab=data-sources"
-              className="mt-4 inline-flex items-center gap-1.5 rounded-btn bg-accent/90 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent transition-colors"
-            >
-              前往数据源配置
-            </Link>
-            {/* 当前财务数据源(TickFlow)需付费,后续将接入免费数据源;期间欢迎在 issues 推荐免费源 */}
-            <div className="mt-5 rounded-btn border border-accent/25 bg-accent/[0.05] px-3.5 py-3 text-left">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-accent">
-                <Lightbulb className="h-3.5 w-3.5 shrink-0" />
-                关于数据源
-              </div>
-              <p className="mt-1.5 text-[11px] leading-relaxed text-secondary">
-                当前财务数据源需付费,后续会接入免费数据源。如你常用某个免费财务数据源,欢迎在 Issues 中多多推荐哈 ~
-              </p>
-              <a
-                href="https://github.com/shy3130/tickflow-stock-panel/issues"
-                target="_blank"
-                rel="noreferrer"
-                className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-accent hover:underline"
-              >
-                前往 Issues 推荐
-                <ExternalLink className="h-3 w-3" />
-              </a>
-            </div>
-          </div>
-        </div>
-      </>
+      <div className="py-8 text-center text-xs text-muted">
+        该标的暂无此维度季度报表数据。
+      </div>
     )
   }
 
-  const handleSync = (table: string) => {
-    // 防重复点击:syncing 中不再触发(后端 trigger 也有 _is_syncing 兜底)
-    if (syncing) return
-    // 记录开始时间: 全量同步判断所有财务表, 单表同步只判断这一张
-    setSyncStartedAt(Date.now())
-    setSyncSingleTable(table === 'all' ? null : table)
-    syncMut.mutate(table, {
-      onSuccess: (r) => {
-        // 后端 trigger 立即返回 started 状态;若被防并发跳过(已有同步在进行),
-        // 给用户明确反馈,并清空本次误设的记录。
-        if (!r.synced?.started) {
-          if (r.synced?.reason === 'already running') {
-            toast('财务数据正在同步中,请稍候', 'success')
-          } else if (r.synced?.reason === 'no FINANCIAL capability') {
-            // 能力未就绪:通常发生在升级/刷新 Key 后调度器状态未同步 —— 提示用户检查 Key
-            toast('财务数据能力未就绪,请检查 API Key 或刷新页面后重试', 'error')
-          } else {
-            toast(`同步未能开始${r.synced?.reason ? `:${r.synced.reason}` : ''}`, 'error')
-          }
-          setSyncStartedAt(null)
-          setSyncSingleTable(null)
-        }
-      },
-      onError: () => {
-        // 请求失败:清空本次记录(request 已弹错误 toast)
-        setSyncStartedAt(null)
-        setSyncSingleTable(null)
-      },
+  // 提取所有非 period 的财务科目键（过滤全空列）
+  const metricKeys = Array.from(
+    new Set(rows.flatMap(r => Object.keys(r).filter(k => k !== 'period'))),
+  ).filter(k => rows.some(r => typeof r[k] === 'number' && !Number.isNaN(r[k] as number)))
+
+  if (metricKeys.length === 0) {
+    return (
+      <div className="py-8 text-center text-xs text-muted">
+        暂无可展示的数值科目。
+      </div>
+    )
+  }
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-xs">
+        <thead className="border-b border-border bg-elevated/60 text-[11px] text-muted">
+          <tr>
+            <th className="px-3 py-2 font-medium">财务科目</th>
+            {rows.map((r, idx) => (
+              <th key={String(r.period ?? idx)} className="px-3 py-2 text-right font-mono font-medium">
+                {String(r.period ?? `Q${idx + 1}`)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-border/50">
+          {metricKeys.slice(0, 18).map(key => (
+            <tr key={key} className="hover:bg-elevated/40">
+              <td className="px-3 py-2 font-medium text-secondary">{key}</td>
+              {rows.map((r, idx) => (
+                <td key={String(r.period ?? idx)} className="px-3 py-2 text-right font-mono text-foreground">
+                  {fmtUsd(r[key])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function Financials() {
+  const [symbol, setSymbol] = useState<string>('NVDA')
+  const [input, setInput] = useState<string>('NVDA')
+  const [stmtTab, setStmtTab] = useState<StatementTab>('income')
+  const [compareList, setCompareList] = useState<string[]>(['NVDA', 'AAPL', 'MSFT'])
+
+  const mainQuery = useQuery({
+    queryKey: ['binance', 'financials', symbol],
+    queryFn: () => binanceApi.getFinancials(symbol),
+    staleTime: 10 * 60_000,
+    enabled: Boolean(symbol),
+  })
+
+  const compareQueries = useQueries({
+    queries: compareList.map(sym => ({
+      queryKey: ['binance', 'financials', sym],
+      queryFn: () => binanceApi.getFinancials(sym),
+      staleTime: 10 * 60_000,
+    })),
+  })
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault()
+    const clean = input.trim().toUpperCase().replace(/[^A-Z0-9.-]/g, '')
+    if (!clean) return
+    setSymbol(clean)
+    setInput(clean)
+  }
+
+  const toggleCompare = (sym: string) => {
+    setCompareList(prev => {
+      if (prev.includes(sym)) return prev.filter(s => s !== sym)
+      if (prev.length >= 4) return [...prev.slice(1), sym]
+      return [...prev, sym]
     })
   }
 
-  const tables = status?.tables ?? {}
-  const available = status?.available ?? false
-  const lastSync = status?.last_sync ?? {}
-  // 本次同步进度: 仅当 syncStartedAt 存在且 syncing 时, 按 last_sync 时间戳判断
-  const isFullSync = syncing && syncStartedAt && !syncSingleTable  // 全量同步
-  const isSingleSync = syncing && syncStartedAt && !!syncSingleTable  // 单表同步
-  const TABLE_ORDER = ['metrics', 'income', 'balance_sheet', 'cash_flow', 'shares'] as const
-  const tableDoneThisRound = (key: string): boolean => {
-    if (!syncStartedAt || !syncing) return false
-    // 单表同步: 只判断这一张表是否完成
-    if (syncSingleTable && key !== syncSingleTable) return false
-    const ls = lastSync[key]
-    if (!ls) return false
-    return new Date(ls).getTime() >= syncStartedAt
-  }
-  // 当前正在同步的表:
-  // 全量同步 → 第一个未完成的; 单表同步 → 那张表(未完成时)
-  const currentSyncingTable = syncing && syncStartedAt
-    ? (syncSingleTable
-        ? (tableDoneThisRound(syncSingleTable) ? null : syncSingleTable)
-        : TABLE_ORDER.find(t => !tableDoneThisRound(t)) ?? null)
-    : null
-  const syncedCount = TABLE_ORDER.filter(t => tableDoneThisRound(t)).length
-  // 卡片三态: 仅全量同步时未轮到的表显示"等待"; 单表同步时其他表保持原样
-  const isWaitingTable = (key: string): boolean =>
-    !!isFullSync && !tableDoneThisRound(key) && currentSyncingTable !== key
+  const data = mainQuery.data
+  const m = data?.metrics ?? {}
+
+  const activeRows =
+    stmtTab === 'income'
+      ? data?.quarterly_income ?? []
+      : stmtTab === 'balance'
+        ? data?.quarterly_balance_sheet ?? []
+        : data?.quarterly_cashflow ?? []
 
   return (
-    <>
+    <div className="min-h-full bg-base pb-12">
       <PageHeader
-        title="财务概况"
-        subtitle="利润表 / 资负表 / 现金流 / 关键指标 / 股本 / AI分析"
+        title="美股财务概况与估值对比"
+        subtitle="免费直连 yfinance 季报三表与核心估值因子 · 支持多标的横向对比"
         right={
-          <div className="flex items-center gap-2">
-            <LastStockChip stock={lastStock} onSelect={pick} />
-            {syncing && (
-              <span className="text-xs text-accent/80 flex items-center gap-1.5">
-                <Loader2 className="w-3 h-3 animate-spin" />
-                {isFullSync
-                  ? `已同步 ${syncedCount}/${TABLE_ORDER.length} 张表…`
-                  : isSingleSync
-                    ? `同步${TABLE_LABELS[syncSingleTable!] ?? syncSingleTable}…`
-                    : '同步中…'}
-              </span>
-            )}
-            <button
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-btn bg-gradient-to-r from-accent/25 to-accent/10 border border-accent/30 text-accent text-xs font-medium hover:from-accent/35 hover:to-accent/20 transition-all duration-150 disabled:opacity-40 disabled:cursor-not-allowed"
-              onClick={() => handleSync('all')}
-              disabled={syncing}
-              title={syncing ? '正在同步，请稍候…' : '同步全部财务表'}
-            >
-              {syncing
-                ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                : <RefreshCw className="h-3.5 w-3.5" />}
-              {syncing ? '同步中…' : '全部同步'}
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => mainQuery.refetch()}
+            disabled={mainQuery.isFetching}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-elevated disabled:opacity-50"
+          >
+            <RefreshCw className={cn('h-3.5 w-3.5', mainQuery.isFetching && 'animate-spin')} />
+            刷新财报
+          </button>
         }
       />
 
-      <div className="px-3 sm:px-8 py-6 space-y-6 max-w-7xl">
-        {syncing && (
-          <div className="flex items-center gap-2 rounded-card border border-accent/30 bg-accent/[0.06] px-3 py-2 text-xs text-accent">
-            <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
-            正在从财务数据源拉取数据，请稍候…
-          </div>
-        )}
-
-        {/* 同步状态卡片 —— 始终显示,反映本地财务数据概况 */}
-        {!isLoading && available && (
-          <div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
-              {Object.entries(TABLE_LABELS).map(([key, label]) => {
-                const info = tables[key]
-                const TIcon = TABLE_ICON[key] ?? Database
-                const hasData = (info?.rows ?? 0) > 0
-                // 本次同步三态: 完成 / 同步中 / 等待 (仅全量同步时未轮到的表才"等待")
-                const doneThisRound = tableDoneThisRound(key)
-                const isThisSyncing = currentSyncingTable === key
-                const isWaiting = isWaitingTable(key)
-                const lsTime = lastSync[key]
-                return (
-                  <div
-                    key={key}
-                    className={`rounded-card border p-3.5 transition-colors flex flex-col ${
-                      isThisSyncing
-                        ? 'border-accent/40 bg-accent/[0.04]'
-                        : isWaiting
-                          ? 'border-border/50 bg-elevated/15'
-                          : hasData
-                            ? 'border-border bg-surface'
-                            : 'border-dashed border-border/60 bg-elevated/20'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-1.5">
-                        {doneThisRound ? (
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                        ) : isThisSyncing ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin text-accent" />
-                        ) : isWaiting ? (
-                          <Hourglass className="h-3.5 w-3.5 text-muted/60" />
-                        ) : (
-                          <TIcon className={`h-3.5 w-3.5 ${hasData ? 'text-accent' : 'text-muted'}`} />
-                        )}
-                        <span className="text-xs font-medium text-foreground">{label}</span>
-                      </div>
-                      <button
-                        className="text-muted hover:text-accent transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
-                        onClick={() => handleSync(key)}
-                        disabled={syncing}
-                        title={syncing ? '正在同步…' : `更新${label}`}
-                      >
-                        {syncing
-                          ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          : <Download className="h-3.5 w-3.5" />}
-                      </button>
-                    </div>
-                    <div className="mt-2 text-xl font-semibold tabular-nums text-foreground">
-                      {fmtBigNum(info?.rows ?? 0)}
-                      <span className="text-[10px] text-muted ml-1 font-normal">行</span>
-                    </div>
-                    <div className="text-[11px] text-muted mt-0.5">
-                      {fmtBigNum(info?.symbols ?? 0)} 只标的
-                    </div>
-                    <div className="mt-auto pt-2 border-t border-border/40 text-[10px] text-muted flex items-center gap-1">
-                      <Clock className="h-2.5 w-2.5 shrink-0" />
-                      {lsTime
-                        ? new Date(lsTime).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-                        : '尚未同步'}
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        {isLoading ? (
-          <div className="flex items-center justify-center py-16">
-            <Loader2 className="h-5 w-5 animate-spin text-muted" />
-          </div>
-        ) : !available ? (
-          <div className="rounded-card border border-dashed border-border bg-surface px-6 py-14 text-center">
-            <Database className="mx-auto h-8 w-8 text-muted" />
-            <div className="mt-3 text-sm text-secondary">暂无财务数据</div>
-            <div className="mt-1 text-xs text-muted">点击右上角"全部同步"从当前数据源拉取</div>
-          </div>
-        ) : (
-          <>
-            {/* 个股搜索区 */}
-            <div>
-              {selected ? (
-                // 已选个股:紧凑搜索条 + 清除按钮(便于换股)
-                <div className="flex items-center gap-3">
-                  <div className="flex-1 max-w-xl">
-                    <StockFinancialSearch onSelect={pick} />
-                  </div>
-                  <button
-                    onClick={() => setSelected(null)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs text-secondary hover:text-foreground rounded-btn border border-border hover:bg-elevated transition-colors shrink-0"
-                    title="清除选择"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                    清除
-                  </button>
-                </div>
-              ) : (
-                // 未选个股:醒目居中引导
-                <div className="flex flex-col items-center gap-3 py-8">
-                  <div className="flex items-center gap-2 text-sm text-secondary">
-                    <Search className="h-4 w-4 text-accent" />
-                    <span>搜索个股查看详细财务数据</span>
-                  </div>
-                  <div className="w-full max-w-xl">
-                    <StockFinancialSearch onSelect={pick} />
-                  </div>
-                  <div className="text-[11px] text-muted">支持股票代码或名称模糊匹配，如 600000 / 浦发</div>
-                </div>
-              )}
-            </div>
-
-            {/* 个股详情 / 空引导 */}
-            <div className="pb-4">
-              {selected ? (
-                <StockFinancialDetail symbol={selected.symbol} name={selected.name} />
-              ) : (
-                <EmptyState
-                  icon={Search}
-                  title="未选择股票"
-                  hint="在上方搜索框输入股票代码或名称，选择后即可查看该股的核心指标、财务报表与股本历史。"
+      <div className="mx-auto max-w-[1440px] space-y-5 px-6 pt-4">
+        {/* 搜索栏 + 热门美股快捷标签 */}
+        <div className="rounded-xl border border-border bg-surface p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <form onSubmit={handleSubmit} className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted" />
+                <input
+                  type="text"
+                  value={input}
+                  onChange={e => setInput(e.target.value.toUpperCase())}
+                  placeholder="输入美股代码，如 NVDA / AAPL"
+                  className="w-56 rounded-lg border border-border bg-base py-1.5 pl-8 pr-3 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-none"
                 />
+              </div>
+              <button
+                type="submit"
+                className="rounded-lg bg-accent px-3.5 py-1.5 text-xs font-medium text-white hover:bg-accent/90"
+              >
+                查询财报
+              </button>
+            </form>
+
+            <button
+              type="button"
+              onClick={() => toggleCompare(symbol)}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors',
+                compareList.includes(symbol)
+                  ? 'border-accent/40 bg-accent/10 text-accent'
+                  : 'border-border bg-base text-secondary hover:text-foreground',
               )}
+            >
+              {compareList.includes(symbol) ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+              {compareList.includes(symbol) ? `已加入对比 (${symbol})` : `加入横向对比 (${symbol})`}
+            </button>
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] text-muted">热门美股:</span>
+            {POPULAR_US_TICKERS.map(t => (
+              <button
+                key={t}
+                type="button"
+                onClick={() => {
+                  setSymbol(t)
+                  setInput(t)
+                }}
+                className={cn(
+                  'rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium transition-colors',
+                  symbol === t
+                    ? 'border-accent bg-accent text-white'
+                    : 'border-border bg-base text-secondary hover:border-accent/40 hover:text-foreground',
+                )}
+              >
+                {t}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 主标的基本面概览 + 季度三表 */}
+        <div className="rounded-xl border border-border bg-surface p-5">
+          {mainQuery.isLoading ? (
+            <div className="py-10 text-center text-sm text-muted">正在加载 {symbol} 估值与季度财务报表…</div>
+          ) : mainQuery.isError || !data ? (
+            <div className="py-10 text-center text-sm text-danger">
+              加载 {symbol} 财务数据失败，请确认股票代码是否正确后重试。
+            </div>
+          ) : (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border pb-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <BarChart2 className="h-5 w-5 text-accent" />
+                  <h2 className="font-mono text-lg font-bold text-foreground">{data.symbol}</h2>
+                  <span className="text-sm text-secondary">{data.name}</span>
+                  {data.sector && (
+                    <span className="rounded-md bg-elevated px-2 py-0.5 text-[11px] text-muted">
+                      {data.sector}{data.industry ? ` · ${data.industry}` : ''}
+                    </span>
+                  )}
+                </div>
+                <span className="text-[11px] text-muted">数据源: yfinance (免费 · 季报自动更新)</span>
+              </div>
+
+              {/* 核心估值与盈利能力 8 宫格 */}
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">总市值 (Market Cap)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">{fmtUsd(m.market_cap)}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">市盈率 (TTM / Forward PE)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">
+                    {fmtRatio(m.trailing_pe)} / {fmtRatio(m.forward_pe)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">市净率 (P/B) / 股息率</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">
+                    {fmtRatio(m.price_to_book)} / {fmtPct(m.dividend_yield)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">净资产收益率 (ROE)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-accent">{fmtPct(m.roe)}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">毛利率 (Gross Margin)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">{fmtPct(m.gross_margin)}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">营业利润率 (Op Margin)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">{fmtPct(m.operating_margin)}</div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">营收同比增速 (Rev Growth)</div>
+                  <div className={cn(
+                    'mt-1 font-mono text-base font-bold',
+                    (m.revenue_growth ?? 0) >= 0 ? 'text-bull' : 'text-bear',
+                  )}>
+                    {fmtPct(m.revenue_growth)}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-border/60 bg-base p-3">
+                  <div className="text-[11px] text-muted">净利率 (Profit Margin)</div>
+                  <div className="mt-1 font-mono text-base font-bold text-foreground">{fmtPct(m.profit_margin)}</div>
+                </div>
+              </div>
+
+              {/* 三表切换 Tab */}
+              <div>
+                <div className="mb-3 flex items-center gap-1 border-b border-border pb-2">
+                  {[
+                    { key: 'income' as const, label: '季度利润表 (Income)', icon: FileText },
+                    { key: 'balance' as const, label: '季度资产负债表 (Balance Sheet)', icon: Scale },
+                    { key: 'cashflow' as const, label: '季度现金流量表 (Cash Flow)', icon: Banknote },
+                  ].map(tab => {
+                    const Icon = tab.icon
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => setStmtTab(tab.key)}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors',
+                          stmtTab === tab.key
+                            ? 'bg-accent text-white'
+                            : 'text-secondary hover:bg-elevated hover:text-foreground',
+                        )}
+                      >
+                        <Icon className="h-3.5 w-3.5" />
+                        {tab.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <StatementTable rows={activeRows} />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* 多标的横向基本面对比面板 */}
+        {compareList.length > 0 && (
+          <div className="rounded-xl border border-border bg-surface p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <GitCompare className="h-4 w-4 text-accent" />
+                <h2 className="text-sm font-semibold text-foreground">多标的横向估值与盈利对比（最多 4 只）</h2>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {compareList.map(sym => (
+                  <span
+                    key={sym}
+                    className="inline-flex items-center gap-1 rounded-md border border-border bg-base px-2 py-0.5 font-mono text-[11px] text-foreground"
+                  >
+                    {sym}
+                    <button
+                      type="button"
+                      onClick={() => toggleCompare(sym)}
+                      className="text-muted hover:text-danger"
+                      aria-label={`移除 ${sym}`}
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
             </div>
 
-            {/* AI 历史分析报告 */}
-            {available && <ReportHistoryPanel />}
-          </>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border bg-elevated/60 text-[11px] text-muted">
+                  <tr>
+                    <th className="px-3 py-2 font-medium">标的</th>
+                    <th className="px-3 py-2 text-right font-medium">总市值</th>
+                    <th className="px-3 py-2 text-right font-medium">TTM PE</th>
+                    <th className="px-3 py-2 text-right font-medium">Forward PE</th>
+                    <th className="px-3 py-2 text-right font-medium">ROE</th>
+                    <th className="px-3 py-2 text-right font-medium">毛利率</th>
+                    <th className="px-3 py-2 text-right font-medium">营收增速</th>
+                    <th className="px-3 py-2 text-right font-medium">净利率</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/50 font-mono">
+                  {compareList.map((sym, idx) => {
+                    const q = compareQueries[idx]
+                    const d = q?.data
+                    const dm = d?.metrics ?? {}
+                    return (
+                      <tr
+                        key={sym}
+                        onClick={() => {
+                          setSymbol(sym)
+                          setInput(sym)
+                        }}
+                        className="cursor-pointer hover:bg-elevated/40"
+                      >
+                        <td className="px-3 py-2 font-semibold text-foreground">
+                          {sym}
+                          {d?.sector && <span className="ml-2 font-sans text-[10px] font-normal text-muted">{d.sector}</span>}
+                        </td>
+                        <td className="px-3 py-2 text-right">{q?.isLoading ? '…' : fmtUsd(dm.market_cap)}</td>
+                        <td className="px-3 py-2 text-right">{q?.isLoading ? '…' : fmtRatio(dm.trailing_pe)}</td>
+                        <td className="px-3 py-2 text-right">{q?.isLoading ? '…' : fmtRatio(dm.forward_pe)}</td>
+                        <td className="px-3 py-2 text-right text-accent">{q?.isLoading ? '…' : fmtPct(dm.roe)}</td>
+                        <td className="px-3 py-2 text-right">{q?.isLoading ? '…' : fmtPct(dm.gross_margin)}</td>
+                        <td className={cn(
+                          'px-3 py-2 text-right',
+                          (dm.revenue_growth ?? 0) >= 0 ? 'text-bull' : 'text-bear',
+                        )}>
+                          {q?.isLoading ? '…' : fmtPct(dm.revenue_growth)}
+                        </td>
+                        <td className="px-3 py-2 text-right">{q?.isLoading ? '…' : fmtPct(dm.profit_margin)}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
         )}
       </div>
-    </>
+    </div>
   )
 }
