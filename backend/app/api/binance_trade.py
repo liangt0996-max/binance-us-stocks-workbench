@@ -10,20 +10,32 @@
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from datetime import timedelta
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
+from sse_starlette.sse import EventSourceResponse
 from tivelo_market_us.calendar import is_us_trading_day
 from tivelo_market_us.market_time import current_us_session, us_now
 from tivelo_market_us.rules import US_CORE_INDEX_NAMES, US_CORE_INDEX_SYMBOLS, normalize_us_symbol
 
 from app import secrets_store
 from app.binance_equity import BinanceAPIError, get_binance_client
+from app.binance_equity.auto_executor import (
+    AutoTradeSignalRequest,
+    execute_strategy_signal,
+    get_auto_trade_config,
+    get_auto_trade_logs,
+    update_auto_trade_config,
+)
+from app.binance_equity.live_hub import live_hub
 from app.data_providers.us_market_provider import DEFAULT_US_UNIVERSE, USMarketProvider
+from app.services.us_sync import get_us_sync_status, sync_us_universe_to_repo
 
 logger = logging.getLogger(__name__)
 
@@ -595,3 +607,158 @@ def sign_disclaimer() -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         _raise_binance(exc)
         return {}
+
+
+# ================================================================
+# 第一批补齐: 美股 11 大行业 ETF / 美股财务摘要 / 一键同步到本地回测仓库
+# ================================================================
+
+@router.get("/market/sectors")
+def get_us_sectors() -> dict[str, Any]:
+    """美股 11 大 GICS 行业 SPDR ETF 实时轮动数据。"""
+    provider = USMarketProvider()
+    return {"sectors": provider.get_sector_etf_quotes()}
+
+
+@router.get("/financials/{symbol}")
+def get_us_financials(symbol: str) -> dict[str, Any]:
+    """美股核心估值指标与近 4 期季报三表摘要。"""
+    provider = USMarketProvider()
+    return provider.get_financials(symbol)
+
+
+class USSyncRequest(BaseModel):
+    symbols: list[str] | None = None
+    days: int = Field(default=365, ge=30, le=3650)
+
+
+@router.post("/data/sync")
+def trigger_us_sync(request: Request, req: USSyncRequest | None = None) -> dict[str, Any]:
+    """一键同步美股精选池/指定标的日 K、维表与技术指标到本地 Parquet 仓库。"""
+    repo = getattr(request.app.state, "repo", None)
+    if repo is None:
+        raise HTTPException(status_code=503, detail="本地行情仓库尚未初始化")
+    body = req or USSyncRequest()
+    return sync_us_universe_to_repo(repo, symbols=body.symbols, days=body.days)
+
+
+@router.get("/data/sync/status")
+def us_sync_status() -> dict[str, Any]:
+    return get_us_sync_status()
+
+
+# ================================================================
+# 第二批补齐: 美股正股持仓 & 实时浮盈亏 / WebSocket -> SSE 实时推送流
+# ================================================================
+
+@router.get("/equity/positions")
+def get_equity_positions() -> dict[str, Any]:
+    """聚合美股正股持仓并融合实时报价计算市值与浮盈亏。"""
+    client = get_binance_client()
+    if not client.has_trade_credentials:
+        return {"positions": [], "configured": False}
+    raw_positions = client.get_equity_positions()
+    if not raw_positions:
+        return {"positions": [], "configured": True}
+
+    provider = USMarketProvider()
+    syms = [p["symbol"] for p in raw_positions]
+    quote_map = {q["symbol"]: q for q in provider.get_realtime(syms)}
+
+    enriched = []
+    for p in raw_positions:
+        q = quote_map.get(p["symbol"], {})
+        last_price = q.get("last_price")
+        qty = float(p["quantity"])
+        avg_cost = p.get("avg_cost")
+        market_value = round(qty * last_price, 2) if last_price is not None else None
+        unrealized_pnl = (
+            round(qty * (last_price - avg_cost), 2)
+            if last_price is not None and avg_cost is not None
+            else None
+        )
+        pnl_pct = (
+            round((last_price - avg_cost) / avg_cost * 100.0, 2)
+            if last_price is not None and avg_cost and avg_cost > 0
+            else None
+        )
+        enriched.append({
+            **p,
+            "last_price": last_price,
+            "change_pct": q.get("change_pct"),
+            "market_value": market_value,
+            "unrealized_pnl": unrealized_pnl,
+            "pnl_pct": pnl_pct,
+        })
+    return {"positions": enriched, "configured": True}
+
+
+@router.get("/stream")
+async def binance_event_stream(request: Request):
+    """SSE 实时事件流: 推送币安美股/期权 WebSocket 订单回报与美东市场心跳。"""
+    q = live_hub.subscribe()
+
+    async def event_generator():
+        try:
+            yield {
+                "event": "heartbeat",
+                "data": json.dumps(live_hub.heartbeat_payload(), ensure_ascii=False),
+            }
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=15.0)
+                    yield {
+                        "event": msg.get("event", "message"),
+                        "data": json.dumps(msg, ensure_ascii=False),
+                    }
+                except asyncio.TimeoutError:
+                    yield {
+                        "event": "heartbeat",
+                        "data": json.dumps(live_hub.heartbeat_payload(), ensure_ascii=False),
+                    }
+        finally:
+            live_hub.unsubscribe(q)
+
+    return EventSourceResponse(event_generator())
+
+
+# ================================================================
+# 第三批补齐: 策略信号 -> 币安实盘自动跟单执行 (带风控限额与审计日志)
+# ================================================================
+
+class AutoTradeConfigPatch(BaseModel):
+    enabled: bool | None = None
+    dry_run: bool | None = None
+    max_order_notional_usd: float | None = Field(default=None, ge=1.0, le=1_000_000.0)
+    max_daily_orders: int | None = Field(default=None, ge=1, le=500)
+    max_daily_notional_usd: float | None = Field(default=None, ge=1.0, le=10_000_000.0)
+    default_order_type: str | None = None
+    default_trading_session: str | None = None
+    default_wallet_type: str | None = None
+    tokenize: bool | None = None
+    allowed_symbols: list[str] | None = None
+    blocked_symbols: list[str] | None = None
+
+
+@router.get("/auto-trade/config")
+def api_get_auto_trade_config() -> dict[str, Any]:
+    return {"config": get_auto_trade_config()}
+
+
+@router.post("/auto-trade/config")
+def api_update_auto_trade_config(patch: AutoTradeConfigPatch) -> dict[str, Any]:
+    cfg = update_auto_trade_config(patch.model_dump(exclude_none=True))
+    return {"status": "ok", "config": cfg}
+
+
+@router.post("/auto-trade/trigger")
+def api_trigger_auto_trade(req: AutoTradeSignalRequest) -> dict[str, Any]:
+    return execute_strategy_signal(req)
+
+
+@router.get("/auto-trade/logs")
+def api_get_auto_trade_logs(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
+    return {"logs": get_auto_trade_logs(limit=limit)}
+

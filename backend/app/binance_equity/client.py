@@ -521,6 +521,88 @@ class BinanceEquityClient:
 
         return result
 
+    def get_equity_positions(self, lookback_days: int = 90) -> list[dict[str, Any]]:
+        """聚合美股正股持仓:
+        1) 优先读取资金/现货钱包中的代币化美股资产 (通过 /market/tokenized-assets 映射 underlyingEquitySymbol);
+        2) 结合近 N 天成交记录估算净持仓股数与加权持仓均价。
+        """
+        if not self.has_trade_credentials:
+            return []
+
+        tokenized_map: dict[str, str] = {}
+        try:
+            for item in self.get_tokenized_assets():
+                code = str(item.get("assetCode", "")).upper()
+                underlying = str(item.get("underlyingEquitySymbol", "")).upper()
+                if code and underlying:
+                    tokenized_map[code] = underlying
+        except BinanceAPIError:
+            pass
+
+        holdings: dict[str, dict[str, float]] = {}
+
+        # 1. 从资金钱包和现货钱包提取代币化股票持仓
+        for endpoint in ("/sapi/v1/asset/get-funding-asset", "/sapi/v3/asset/getUserAsset"):
+            try:
+                rows = self._request("POST", endpoint, params={}, signed=True)
+                if isinstance(rows, list):
+                    for r in rows:
+                        code = str(r.get("asset", "")).upper()
+                        underlying = tokenized_map.get(code)
+                        if not underlying:
+                            continue
+                        free_q = float(r.get("free", 0) or 0)
+                        locked_q = float(r.get("locked", 0) or 0)
+                        total_q = free_q + locked_q
+                        if total_q > 0:
+                            entry = holdings.setdefault(underlying, {"qty": 0.0, "cost_total": 0.0, "buy_qty": 0.0})
+                            entry["qty"] += total_q
+            except BinanceAPIError:
+                pass
+
+        # 2. 用近期成交记录估算持仓均价 (若钱包无代币化映射，也从净成交推导持仓)
+        end_ms = int(time.time() * 1000)
+        start_ms = end_ms - lookback_days * 86400 * 1000
+        trade_net: dict[str, dict[str, float]] = {}
+        try:
+            res = self.get_equity_trade_history(start_time=start_ms, end_time=end_ms, current=1, size=100)
+            for t in (res or {}).get("rows") or []:
+                sym = normalize_us_symbol(str(t.get("symbol", "")))
+                if not sym:
+                    continue
+                qty = float(t.get("qty", 0) or 0)
+                price = float(t.get("price", 0) or 0)
+                side = str(t.get("side", "")).upper()
+                rec = trade_net.setdefault(sym, {"qty": 0.0, "cost_total": 0.0, "buy_qty": 0.0})
+                if side == "BUY":
+                    rec["qty"] += qty
+                    rec["cost_total"] += qty * price
+                    rec["buy_qty"] += qty
+                elif side == "SELL":
+                    rec["qty"] -= qty
+        except BinanceAPIError:
+            pass
+
+        for sym, rec in trade_net.items():
+            if sym in holdings:
+                holdings[sym]["cost_total"] = rec["cost_total"]
+                holdings[sym]["buy_qty"] = rec["buy_qty"]
+            elif rec["qty"] > 1e-8:
+                holdings[sym] = rec
+
+        out: list[dict[str, Any]] = []
+        for sym, rec in sorted(holdings.items()):
+            qty = round(rec["qty"], 6)
+            if qty <= 0:
+                continue
+            avg_cost = round(rec["cost_total"] / rec["buy_qty"], 4) if rec["buy_qty"] > 0 else None
+            out.append({
+                "symbol": sym,
+                "quantity": qty,
+                "avg_cost": avg_cost,
+            })
+        return out
+
 
 def get_binance_client() -> BinanceEquityClient:
     """按当前 secrets_store 配置构造币安美股/期权客户端。"""

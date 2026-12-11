@@ -19,11 +19,12 @@ import {
   type USSymbolItem,
 } from '@/lib/binanceApi'
 import { toggleColorScheme, useColorScheme } from '@/lib/colorScheme'
+import { AutoTradePanel } from '@/components/binance/AutoTradePanel'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 
-type MainTab = 'equity' | 'options'
-type EquitySubTab = 'open' | 'history' | 'trades'
+type MainTab = 'equity' | 'options' | 'auto'
+type EquitySubTab = 'positions' | 'open' | 'history' | 'trades'
 type OptionSubTab = 'positions' | 'open' | 'exercisable' | 'history'
 
 function fmtPrice(v: number | string | null | undefined, digits = 2): string {
@@ -109,7 +110,29 @@ export function BinanceTrade() {
     refetchInterval: 8_000,
   })
 
-  // 正股订单 & 成交查询
+  // 正股持仓与订单查询
+  const [sseConnected, setSseConnected] = useState(false)
+  useEffect(() => {
+    const es = new EventSource('/api/binance/stream', { withCredentials: true })
+    es.onopen = () => setSseConnected(true)
+    es.onerror = () => setSseConnected(false)
+    es.addEventListener('binance_ws', () => {
+      void qc.invalidateQueries({ queryKey: ['binance', 'equity'] })
+      void qc.invalidateQueries({ queryKey: ['binance', 'options'] })
+      void qc.invalidateQueries({ queryKey: ['binance', 'balances'] })
+    })
+    return () => {
+      es.close()
+      setSseConnected(false)
+    }
+  }, [qc])
+
+  const eqPositionsQuery = useQuery({
+    queryKey: ['binance', 'equity', 'positions'],
+    queryFn: binanceApi.getEquityPositions,
+    refetchInterval: 15_000,
+  })
+
   const openEqOrdersQuery = useQuery({
     queryKey: ['binance', 'equity', 'open'],
     queryFn: binanceApi.getOpenEquityOrders,
@@ -415,31 +438,50 @@ export function BinanceTrade() {
       </div>
 
       {/* 主模式切换 — OKX 极简底线 Tab */}
-      <div className="flex items-center gap-6 border-b border-border px-1">
-        <button
-          type="button"
-          onClick={() => setMainTab('equity')}
-          className={cn(
-            'relative pb-2.5 text-sm font-semibold transition',
-            mainTab === 'equity'
-              ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground'
-              : 'text-muted hover:text-foreground',
-          )}
-        >
-          美股正股 / ETF
-        </button>
-        <button
-          type="button"
-          onClick={() => setMainTab('options')}
-          className={cn(
-            'relative pb-2.5 text-sm font-semibold transition',
-            mainTab === 'options'
-              ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground'
-              : 'text-muted hover:text-foreground',
-          )}
-        >
-          美股期权 (Options)
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-1">
+        <div className="flex items-center gap-6">
+          <button
+            type="button"
+            onClick={() => setMainTab('equity')}
+            className={cn(
+              'relative pb-2.5 text-sm font-semibold transition',
+              mainTab === 'equity'
+                ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground'
+                : 'text-muted hover:text-foreground',
+            )}
+          >
+            美股正股 / ETF
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainTab('options')}
+            className={cn(
+              'relative pb-2.5 text-sm font-semibold transition',
+              mainTab === 'options'
+                ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground'
+                : 'text-muted hover:text-foreground',
+            )}
+          >
+            美股期权 (Options)
+          </button>
+          <button
+            type="button"
+            onClick={() => setMainTab('auto')}
+            className={cn(
+              'relative pb-2.5 text-sm font-semibold transition',
+              mainTab === 'auto'
+                ? 'text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-foreground'
+                : 'text-muted hover:text-foreground',
+            )}
+          >
+            策略自动跟单 (风控)
+          </button>
+        </div>
+
+        <div className="mb-2 flex items-center gap-1.5 text-[11px] text-muted">
+          <span className={cn('inline-block h-2 w-2 rounded-full', sseConnected ? 'bg-bull' : 'bg-muted')} />
+          <span>{sseConnected ? 'SSE/WS 实时推送已连接' : '轮询模式'}</span>
+        </div>
       </div>
 
       {/* ================================================================ */}
@@ -717,7 +759,7 @@ export function BinanceTrade() {
           <div className="rounded-xl border border-border bg-surface p-4 lg:col-span-12">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                {(['open', 'history', 'trades'] as const).map(tab => (
+                {(['positions', 'open', 'history', 'trades'] as const).map(tab => (
                   <button
                     key={tab}
                     type="button"
@@ -727,11 +769,13 @@ export function BinanceTrade() {
                       eqSubTab === tab ? 'bg-elevated text-foreground' : 'text-muted hover:text-foreground',
                     )}
                   >
-                    {tab === 'open'
-                      ? `当前挂单 (${openEqOrdersQuery.data?.orders?.length ?? 0})`
-                      : tab === 'history'
-                        ? '历史订单 (30天)'
-                        : '逐笔成交 (30天)'}
+                    {tab === 'positions'
+                      ? `美股持仓 (${eqPositionsQuery.data?.positions?.length ?? 0})`
+                      : tab === 'open'
+                        ? `当前挂单 (${openEqOrdersQuery.data?.orders?.length ?? 0})`
+                        : tab === 'history'
+                          ? '历史订单 (30天)'
+                          : '逐笔成交 (30天)'}
                   </button>
                 ))}
               </div>
@@ -747,6 +791,66 @@ export function BinanceTrade() {
                 </button>
               )}
             </div>
+
+            {eqSubTab === 'positions' && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="border-b border-border text-muted">
+                    <tr>
+                      <th className="py-2 pr-3">标的</th>
+                      <th className="py-2 pr-3">持仓股数</th>
+                      <th className="py-2 pr-3">参考成本均价</th>
+                      <th className="py-2 pr-3">现价</th>
+                      <th className="py-2 pr-3">持仓市值</th>
+                      <th className="py-2 pr-3">未实现盈亏</th>
+                      <th className="py-2 text-right">快捷操作</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/50">
+                    {(eqPositionsQuery.data?.positions ?? []).map(p => {
+                      const up = (p.unrealized_pnl ?? 0) >= 0
+                      return (
+                        <tr key={p.symbol}>
+                          <td className="py-2 pr-3 font-mono font-semibold">{p.symbol}</td>
+                          <td className="py-2 pr-3 font-mono">{p.quantity}</td>
+                          <td className="py-2 pr-3 font-mono">${fmtPrice(p.avg_cost)}</td>
+                          <td className="py-2 pr-3 font-mono">${fmtPrice(p.last_price)}</td>
+                          <td className="py-2 pr-3 font-mono">${fmtPrice(p.market_value)}</td>
+                          <td className={cn('py-2 pr-3 font-mono font-semibold', up ? 'text-bull' : 'text-bear')}>
+                            {p.unrealized_pnl != null ? `${up ? '+' : ''}$${p.unrealized_pnl.toFixed(2)}` : '--'}
+                            {p.pnl_pct != null ? ` (${up ? '+' : ''}${p.pnl_pct.toFixed(2)}%)` : ''}
+                          </td>
+                          <td className="py-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedSymbol(p.symbol)
+                                setEqSide('SELL')
+                                setEqOrderType('MARKET')
+                                setEqQty(String(p.quantity))
+                                toast(`已填入 ${p.symbol} 全部持仓 (${p.quantity} 股) 到卖出面板`, 'success')
+                              }}
+                              className="rounded-full border border-border px-2.5 py-0.5 text-bear hover:bg-bear/10"
+                            >
+                              填入卖出
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                    {(eqPositionsQuery.data?.positions?.length ?? 0) === 0 && (
+                      <tr>
+                        <td colSpan={7} className="py-6 text-center text-muted">
+                          {eqPositionsQuery.data?.configured === false
+                            ? '请先配置币安 API Key 与 Secret 查看美股实盘持仓'
+                            : '暂无美股持仓'}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
 
             {eqSubTab === 'open' && (
               <div className="overflow-x-auto">
@@ -1320,6 +1424,11 @@ export function BinanceTrade() {
           </div>
         </div>
       )}
+
+      {/* ================================================================ */}
+      {/* Tab 3: 策略信号 -> 币安实盘自动跟单 (带风控限额与审计日志)         */}
+      {/* ================================================================ */}
+      {mainTab === 'auto' && <AutoTradePanel />}
 
       {/* 币安 API Key 配置弹窗 */}
       {configOpen && (

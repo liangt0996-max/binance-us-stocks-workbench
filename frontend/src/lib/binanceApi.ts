@@ -272,4 +272,105 @@ export const binanceApi = {
     binanceFetch<{ total: number; rows: OptionOrderRow[]; configured: boolean }>(
       `/api/binance/options/orders/history?days=${days}`,
     ),
+  getSectors: () =>
+    binanceFetch<{
+      sectors: Array<{
+        symbol: string
+        name: string
+        en: string
+        last_price: number | null
+        change_pct: number | null
+        volume: number
+      }>
+    }>('/api/binance/market/sectors'),
+  getFinancials: (symbol: string) =>
+    binanceFetch<{
+      symbol: string
+      name: string
+      sector?: string
+      industry?: string
+      metrics: Record<string, number | null>
+      quarterly_income: Array<Record<string, unknown>>
+      quarterly_balance_sheet: Array<Record<string, unknown>>
+      quarterly_cashflow: Array<Record<string, unknown>>
+    }>(`/api/binance/financials/${encodeURIComponent(symbol)}`),
+  syncUSData: (body?: { symbols?: string[]; days?: number }) =>
+    binanceFetch<{
+      status: string
+      symbols_synced: number
+      daily_rows: number
+      enriched_rows: number
+      error?: string | null
+    }>('/api/binance/data/sync', {
+      method: 'POST',
+      body: JSON.stringify(body ?? { days: 365 }),
+    }),
+  getEquityPositions: () =>
+    binanceFetch<{
+      configured: boolean
+      positions: Array<{
+        symbol: string
+        quantity: number
+        avg_cost: number | null
+        last_price: number | null
+        change_pct: number | null
+        market_value: number | null
+        unrealized_pnl: number | null
+        pnl_pct: number | null
+      }>
+    }>('/api/binance/equity/positions'),
+  getAutoTradeConfig: () =>
+    binanceFetch<{ config: AutoTradeConfig }>('/api/binance/auto-trade/config'),
+  updateAutoTradeConfig: (patch: Partial<AutoTradeConfig>) =>
+    binanceFetch<{ status: string; config: AutoTradeConfig }>('/api/binance/auto-trade/config', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  triggerAutoTrade: (body: {
+    strategy_name: string
+    symbol: string
+    side: 'BUY' | 'SELL'
+    notional_usd?: number
+    quantity?: number
+    limit_price?: number
+    reason?: string
+    force_dry_run?: boolean
+  }) =>
+    binanceFetch<AutoTradeLogRow>('/api/binance/auto-trade/trigger', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getAutoTradeLogs: (limit = 50) =>
+    binanceFetch<{ logs: AutoTradeLogRow[] }>(`/api/binance/auto-trade/logs?limit=${limit}`),
+}
+
+export interface AutoTradeConfig {
+  enabled: boolean
+  dry_run: boolean
+  max_order_notional_usd: number
+  max_daily_orders: number
+  max_daily_notional_usd: number
+  default_order_type: string
+  default_trading_session: string
+  default_wallet_type: string
+  tokenize: boolean
+  allowed_symbols: string[]
+  blocked_symbols: string[]
+}
+
+export interface AutoTradeLogRow {
+  id: string
+  ts: number
+  trade_date: string
+  strategy_name: string
+  symbol: string
+  side: string
+  notional_usd: number
+  quantity: number | null
+  limit_price: number | null
+  dry_run: boolean
+  status: string
+  order_id: string | null
+  reason: string
+  message: string
 }

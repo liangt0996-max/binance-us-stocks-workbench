@@ -338,16 +338,11 @@ export function minSizeOf(t: WidgetType): { w: number; h: number } {
  * 导致「恢复默认」的 JSON 等值判断永不成立、每次都落 blob 而非 null。 */
 export const DEFAULT_LAYOUT: DashboardItem[] = [
   { i: 'indices', t: 'indices', x: 0, y: 0, w: 12, h: 2 },
-  { i: 'kpi', t: 'kpi', x: 0, y: 2, w: 12, h: 2 },
-  { i: 'distribution', t: 'distribution', x: 0, y: 4, w: 3, h: 8 },
-  { i: 'radar', t: 'radar', x: 3, y: 4, w: 3, h: 8 },
-  { i: 'trend', t: 'trend', x: 6, y: 4, w: 3, h: 8 },
-  { i: 'ladder', t: 'ladder', x: 9, y: 4, w: 3, h: 8 },
-  { i: 'concept-rank', t: 'concept-rank', x: 0, y: 12, w: 4, h: 9 },
-  { i: 'industry-rank', t: 'industry-rank', x: 4, y: 12, w: 4, h: 9 },
-  { i: 'monitor', t: 'monitor', x: 8, y: 12, w: 4, h: 22 },
-  { i: 'gainers', t: 'gainers', x: 0, y: 21, w: 2, h: 13 },
-  { i: 'losers', t: 'losers', x: 2, y: 21, w: 2, h: 13 },
-  { i: 'turnover', t: 'turnover', x: 4, y: 21, w: 2, h: 13 },
-  { i: 'activity', t: 'activity', x: 6, y: 21, w: 2, h: 13 },
+  { i: 'distribution', t: 'distribution', x: 0, y: 2, w: 4, h: 8 },
+  { i: 'radar', t: 'radar', x: 4, y: 2, w: 4, h: 8 },
+  { i: 'trend', t: 'trend', x: 8, y: 2, w: 4, h: 8 },
+  { i: 'gainers', t: 'gainers', x: 0, y: 10, w: 3, h: 13 },
+  { i: 'losers', t: 'losers', x: 3, y: 10, w: 3, h: 13 },
+  { i: 'turnover', t: 'turnover', x: 6, y: 10, w: 3, h: 13 },
+  { i: 'monitor', t: 'monitor', x: 9, y: 10, w: 3, h: 13 },
 ]

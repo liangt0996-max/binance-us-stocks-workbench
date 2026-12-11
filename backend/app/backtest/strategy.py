@@ -81,7 +81,7 @@ from app.strategy.scoring import (
 
 logger = logging.getLogger(__name__)
 
-BENCHMARK_SYMBOL = "000001.SH"
+BENCHMARK_SYMBOL = "SPY"
 _EXECUTION_COLUMNS = frozenset({
     "symbol", "date", "open", "high", "low", "close", "volume",
     "name", "score", "signal_limit_up", "signal_limit_down",

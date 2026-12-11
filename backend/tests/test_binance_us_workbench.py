@@ -248,3 +248,120 @@ def test_binance_api_routes_status_and_symbols():
     resp3 = tc.get("/api/binance/config")
     assert resp3.status_code == 200
     assert "key_type" in resp3.json()
+
+
+# ================================================================
+# 5. 第一/二/三批新增能力测试 (SPY基准 / 11行业ETF / 持仓聚合 / 自动跟单风控)
+# ================================================================
+
+def test_backtest_benchmark_is_spy_and_us_sectors_complete():
+    from app.backtest.strategy import BENCHMARK_SYMBOL
+    from app.data_providers.us_market_provider import US_SECTOR_ETFS, USMarketProvider
+
+    assert BENCHMARK_SYMBOL == "SPY"
+    assert len(US_SECTOR_ETFS) == 11
+    assert {s["symbol"] for s in US_SECTOR_ETFS} >= {"XLK", "XLF", "XLE", "XLV", "XLC"}
+    assert USMarketProvider.capabilities.financial is True
+
+
+def test_equity_positions_aggregation_from_wallet_and_trades():
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/sapi/v1/equity/market/tokenized-assets":
+            return httpx.Response(200, json=[
+                {"assetCode": "NVDAB", "underlyingEquitySymbol": "NVDA", "multiplier": "1"},
+            ])
+        if path == "/sapi/v1/asset/get-funding-asset":
+            return httpx.Response(200, json=[
+                {"asset": "NVDAB", "free": "4.5", "locked": "0.5"},
+            ])
+        if path == "/sapi/v3/asset/getUserAsset":
+            return httpx.Response(200, json=[])
+        if path == "/sapi/v1/equity/trade/history":
+            return httpx.Response(200, json={
+                "rows": [
+                    {"symbol": "NVDA", "side": "BUY", "qty": "5", "price": "120.00"},
+                ],
+            })
+        return httpx.Response(200, json=[])
+
+    client = BinanceEquityClient(
+        api_key="k",
+        api_secret="s",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    positions = client.get_equity_positions()
+    assert len(positions) == 1
+    assert positions[0]["symbol"] == "NVDA"
+    assert positions[0]["quantity"] == 5.0
+    assert positions[0]["avg_cost"] == 120.0
+
+
+def test_auto_trade_risk_limits_idempotency_and_live_execution(tmp_path):
+    from app.binance_equity.auto_executor import (
+        AutoTradeSignalRequest,
+        execute_strategy_signal,
+        get_auto_trade_logs,
+        update_auto_trade_config,
+    )
+
+    # 1. 配置风控上限: 单笔 $300，单日 2 笔，白名单 NVDA/AAPL，先走演练模式
+    update_auto_trade_config({
+        "enabled": True,
+        "dry_run": True,
+        "max_order_notional_usd": 300.0,
+        "max_daily_orders": 2,
+        "max_daily_notional_usd": 500.0,
+        "allowed_symbols": ["NVDA", "AAPL"],
+    }, data_dir=tmp_path)
+
+    # 白名单拦截
+    r_block = execute_strategy_signal(
+        AutoTradeSignalRequest(strategy_name="s1", symbol="TSLA", side="BUY", notional_usd=100),
+        data_dir=tmp_path,
+    )
+    assert r_block["status"] == "REJECTED"
+
+    # 单笔超限拦截
+    r_over = execute_strategy_signal(
+        AutoTradeSignalRequest(strategy_name="s1", symbol="NVDA", side="BUY", notional_usd=400),
+        data_dir=tmp_path,
+    )
+    assert r_over["status"] == "REJECTED"
+
+    # 正常演练通过
+    r_ok = execute_strategy_signal(
+        AutoTradeSignalRequest(strategy_name="s1", symbol="NVDA", side="BUY", notional_usd=200),
+        data_dir=tmp_path,
+    )
+    assert r_ok["status"] == "DRY_RUN_OK"
+
+    # 幂等防重: 同日同策略同标的同方向必须跳过
+    r_dup = execute_strategy_signal(
+        AutoTradeSignalRequest(strategy_name="s1", symbol="NVDA", side="BUY", notional_usd=200),
+        data_dir=tmp_path,
+    )
+    assert r_dup["status"] == "SKIPPED"
+
+    # 切换为实盘执行 (Mock Binance client)
+    update_auto_trade_config({"dry_run": False}, data_dir=tmp_path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/sapi/v1/equity/order/place":
+            return httpx.Response(200, json={"status": "S", "orderId": "live-999", "clientOrderId": "cid-999"})
+        return httpx.Response(404, json={})
+
+    mock_client = BinanceEquityClient(
+        api_key="k",
+        api_secret="s",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    r_live = execute_strategy_signal(
+        AutoTradeSignalRequest(strategy_name="s2", symbol="AAPL", side="BUY", notional_usd=250),
+        data_dir=tmp_path,
+        client=mock_client,
+    )
+    assert r_live["status"] == "EXECUTED"
+    assert r_live["order_id"] == "live-999"
+    assert len(get_auto_trade_logs(data_dir=tmp_path)) >= 5
+

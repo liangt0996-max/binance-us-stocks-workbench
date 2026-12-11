@@ -77,6 +77,22 @@ DEFAULT_US_UNIVERSE: list[dict[str, str]] = [
 ]
 
 
+# 美股 11 大 GICS 行业 SPDR ETF (用于看板行业轮动热力图)
+US_SECTOR_ETFS: list[dict[str, str]] = [
+    {"symbol": "XLK", "name": "科技", "en": "Technology"},
+    {"symbol": "XLF", "name": "金融", "en": "Financials"},
+    {"symbol": "XLV", "name": "医疗健康", "en": "Health Care"},
+    {"symbol": "XLY", "name": "可选消费", "en": "Consumer Disc."},
+    {"symbol": "XLC", "name": "通信服务", "en": "Comm. Services"},
+    {"symbol": "XLI", "name": "工业", "en": "Industrials"},
+    {"symbol": "XLP", "name": "必选消费", "en": "Consumer Staples"},
+    {"symbol": "XLE", "name": "能源", "en": "Energy"},
+    {"symbol": "XLU", "name": "公用事业", "en": "Utilities"},
+    {"symbol": "XLRE", "name": "房地产", "en": "Real Estate"},
+    {"symbol": "XLB", "name": "原材料", "en": "Materials"},
+]
+
+
 def _to_yf_symbol(symbol: str) -> str:
     """将币安/美股代码转为 yfinance 兼容格式 (如 BRK.B -> BRK-B)。"""
     s = normalize_us_symbol(symbol)
@@ -96,7 +112,7 @@ class USMarketProvider:
         minute=True,
         realtime=True,
         depth5=False,
-        financial=False,
+        financial=True,
     )
 
     def get_instruments(self, asset_type: AssetType = "stock") -> pl.DataFrame:
@@ -437,3 +453,93 @@ class USMarketProvider:
                     "inTheMoney": bool(row.get("inTheMoney", False)),
                 }
         return quotes
+
+    def get_sector_etf_quotes(self) -> list[dict[str, Any]]:
+        """批量拉取美股 11 大 GICS 行业 SPDR ETF 实时涨跌幅，按涨跌幅降序排列。"""
+        syms = [s["symbol"] for s in US_SECTOR_ETFS]
+        meta = {s["symbol"]: s for s in US_SECTOR_ETFS}
+        quotes = self.get_realtime(syms)
+        rows = []
+        for q in quotes:
+            m = meta.get(q["symbol"], {})
+            rows.append({
+                "symbol": q["symbol"],
+                "name": m.get("name", q["symbol"]),
+                "en": m.get("en", ""),
+                "last_price": q.get("last_price"),
+                "change_pct": q.get("change_pct"),
+                "volume": q.get("volume", 0.0),
+            })
+        rows.sort(key=lambda r: r["change_pct"] if r["change_pct"] is not None else -999.0, reverse=True)
+        return rows
+
+    def get_financials(self, symbol: str) -> dict[str, Any]:
+        """通过 yfinance 获取美股核心估值指标与近 4 期利润表/资产负债表/现金流量表摘要。"""
+        import yfinance as yf
+
+        orig = normalize_us_symbol(symbol)
+        ticker = yf.Ticker(_to_yf_symbol(orig))
+        info = {}
+        try:
+            info = ticker.info or {}
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("yfinance info failed for %s: %s", orig, exc)
+
+        def _extract_stmt(df: Any, max_cols: int = 4) -> list[dict[str, Any]]:
+            if df is None or getattr(df, "empty", True):
+                return []
+            cols = list(df.columns)[:max_cols]
+            out = []
+            for col in cols:
+                period = col.strftime("%Y-%m-%d") if hasattr(col, "strftime") else str(col)[:10]
+                row_data: dict[str, Any] = {"period": period}
+                for idx_name, val in df[col].items():
+                    if val is not None and val == val:
+                        try:
+                            row_data[str(idx_name)] = float(val)
+                        except (TypeError, ValueError):
+                            pass
+                out.append(row_data)
+            return out
+
+        income = []
+        balance = []
+        cashflow = []
+        try:
+            income = _extract_stmt(ticker.quarterly_income_stmt)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            balance = _extract_stmt(ticker.quarterly_balance_sheet)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            cashflow = _extract_stmt(ticker.quarterly_cashflow)
+        except Exception:  # noqa: BLE001
+            pass
+
+        return {
+            "symbol": orig,
+            "name": info.get("shortName") or info.get("longName") or orig,
+            "sector": info.get("sector"),
+            "industry": info.get("industry"),
+            "currency": info.get("currency", "USD"),
+            "metrics": {
+                "marketCap": info.get("marketCap"),
+                "trailingPE": info.get("trailingPE"),
+                "forwardPE": info.get("forwardPE"),
+                "priceToBook": info.get("priceToBook"),
+                "returnOnEquity": info.get("returnOnEquity"),
+                "grossMargins": info.get("grossMargins"),
+                "operatingMargins": info.get("operatingMargins"),
+                "profitMargins": info.get("profitMargins"),
+                "revenueGrowth": info.get("revenueGrowth"),
+                "earningsGrowth": info.get("earningsGrowth"),
+                "dividendYield": info.get("dividendYield"),
+                "fiftyTwoWeekHigh": info.get("fiftyTwoWeekHigh"),
+                "fiftyTwoWeekLow": info.get("fiftyTwoWeekLow"),
+            },
+            "quarterly_income": income,
+            "quarterly_balance_sheet": balance,
+            "quarterly_cashflow": cashflow,
+        }
