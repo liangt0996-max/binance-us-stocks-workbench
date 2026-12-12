@@ -282,7 +282,7 @@ export function USScanner() {
                                   看期权
                                 </button>
                                 <Link
-                                  to={`/binance-trade?symbol=${encodeURIComponent(row.symbol)}`}
+                                  to={`/trade?symbol=${encodeURIComponent(row.symbol)}`}
                                   className="inline-flex items-center gap-0.5 text-[11px] text-foreground hover:text-accent"
                                 >
                                   交易 <ArrowUpRight className="h-3 w-3" />

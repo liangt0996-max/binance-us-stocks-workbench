@@ -516,7 +516,7 @@ export function SettingsMonitoringPanel({ highlight }: { highlight?: string } = 
           badge="美股 24×5 调度已启用"
           right={(
             <Link
-              to="/binance-trade"
+              to="/trade"
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px]
                          bg-accent/15 text-accent hover:bg-accent/25 transition-colors"
             >

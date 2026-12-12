@@ -1,507 +1,292 @@
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+/**
+ * 美股量化交易总览看板 (OKX 高对比深色设计) — 纯美股数据，零 A 股残留。
+ *
+ * 模块结构：
+ * 1. 顶部美股实时总览条 (美东时钟 / 交易时段 / 四大宽基 SPY·QQQ·DIA·IWM / 11 大 GICS 行业热力图)
+ * 2. 美股市场周期 & VIX 恐慌指数摘要卡 (直达 /regime)
+ * 3. 三列并排纯美股实时榜单：领涨榜 (Top Gainers) · 领跌榜 (Top Losers) · 成交额活跃榜 (Most Active)
+ * 4. 快捷工作流入口 (异动与期权 Max Pain 雷达 · 美股财务三表对比 · 策略回测 · 模拟盘)
+ */
 import { Link } from 'react-router-dom'
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { motion, AnimatePresence } from 'framer-motion'
-import { ArrowUpRight, Check, Database, Gauge, GripVertical, Info, Loader2, Play, RefreshCw, RotateCcw, Sparkles, Timer } from 'lucide-react'
-import { DatePicker } from '@/components/DatePicker'
-import { api, type AlertEvent, type DataStatus } from '@/lib/api'
-import { getFrontendExtensionRoutes } from '@/extensions/registry'
-import { QK } from '@/lib/queryKeys'
-import { DimensionMembersDialog, type DimensionMembersTarget } from '@/components/DimensionMembersDialog'
-import { useDataStatus, useCapabilities, useSettings, usePreferences } from '@/lib/useSharedQueries'
-import { StockPreviewDialog } from '@/components/StockPreviewDialog'
-import type { NavItem } from '@/lib/listNav'
-import { SettingsModal } from '@/components/data/SettingsModal'
-import { useAdjFactorSyncGate } from '@/components/AdjFactorSyncGate'
-import { STAGE_LABELS } from '@/components/data/ActiveJobCard'
-import { scoreColor, quoteAge } from '@/components/dashboard/shared'
-import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
-import { AddWidgetPanel } from '@/components/dashboard/AddWidgetPanel'
+import { useQuery } from '@tanstack/react-query'
+import {
+  Activity, ArrowUpRight, BarChart2, Flame, Gauge, Radar,
+  RefreshCw, TrendingDown, TrendingUp, Zap,
+} from 'lucide-react'
+import type { DataStatus } from '@/lib/api'
+import { binanceApi, type USMoverRow } from '@/lib/binanceApi'
 import { USMarketOverviewStrip } from '@/components/dashboard/USMarketOverviewStrip'
-import { useDashboardLayout } from '@/components/dashboard/useDashboardLayout'
-import { DEFAULT_LAYOUT, widgetDef, type DashboardPreviewSource, type WidgetCtx } from '@/components/dashboard/registry'
-import { cloneItems, GRID_COLS, type WidgetType } from '@/components/dashboard/layout'
+import { cn } from '@/lib/cn'
 
 /** 兼容旧后端的预热标志; 同步/自动修复也会使统计暂不可用。 */
 export function isDataStatusPending(ds?: DataStatus): boolean {
   return ds?.stats_pending === true || ds?.indicators_ready === false
 }
 
-/** 无本地数据判定: enriched/daily 交易日均为 0 才算无数据。
- *  预热/同步/修复期间的 null 是未知态, 必须等真实统计就绪再判。 */
+/** 无本地数据判定: enriched/daily 交易日均为 0 才算无数据。 */
 export function resolveHasNoData(ds?: DataStatus): boolean {
   if (!ds) return false
   if (isDataStatusPending(ds)) return false
   return (ds.enriched?.trading_days ?? 0) === 0 && (ds.daily?.trading_days ?? 0) === 0
 }
 
+function fmtPct(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '--'
+  return `${v >= 0 ? '+' : ''}${v.toFixed(2)}%`
+}
+
+function fmtUsd(v: number | null | undefined): string {
+  if (v == null || Number.isNaN(v)) return '--'
+  const abs = Math.abs(v)
+  if (abs >= 1e9) return `$${(v / 1e9).toFixed(2)}B`
+  if (abs >= 1e6) return `$${(v / 1e6).toFixed(1)}M`
+  if (abs >= 1e3) return `$${(v / 1e3).toFixed(0)}K`
+  return `$${v.toFixed(0)}`
+}
+
+function MoverRankCard({
+  title,
+  subtitle,
+  icon: Icon,
+  iconClass,
+  rows,
+  loading,
+  mode,
+}: {
+  title: string
+  subtitle: string
+  icon: typeof TrendingUp
+  iconClass: string
+  rows: USMoverRow[]
+  loading: boolean
+  mode: 'pct' | 'vol'
+}) {
+  return (
+    <section className="flex flex-col rounded-xl border border-border bg-surface p-4">
+      <div className="mb-3 flex items-center justify-between border-b border-border/70 pb-2.5">
+        <div className="flex items-center gap-2">
+          <Icon className={cn('h-4 w-4', iconClass)} />
+          <h2 className="text-sm font-semibold text-foreground">{title}</h2>
+          <span className="text-[11px] text-muted">{subtitle}</span>
+        </div>
+        <Link
+          to="/us-scanner"
+          className="inline-flex items-center gap-0.5 text-[11px] text-secondary hover:text-accent"
+        >
+          全部 <ArrowUpRight className="h-3 w-3" />
+        </Link>
+      </div>
+
+      {loading ? (
+        <div className="flex flex-1 items-center justify-center py-10 text-xs text-muted">
+          正在拉取美股实时行情…
+        </div>
+      ) : rows.length === 0 ? (
+        <div className="flex flex-1 items-center justify-center py-10 text-xs text-muted">
+          暂无行情数据
+        </div>
+      ) : (
+        <div className="divide-y divide-border/50">
+          {rows.map((r, i) => {
+            const up = (r.change_pct ?? 0) >= 0
+            return (
+              <Link
+                key={r.symbol}
+                to={`/trade?symbol=${encodeURIComponent(r.symbol)}`}
+                className="grid grid-cols-12 items-center gap-2 py-2 text-xs transition hover:bg-elevated/50 rounded px-1.5 -mx-1.5"
+              >
+                <div className="col-span-4 flex items-center gap-2 min-w-0">
+                  <span className="w-4 font-mono text-[11px] text-muted">{i + 1}</span>
+                  <span className="font-mono font-bold text-foreground">{r.symbol}</span>
+                </div>
+                <div className="col-span-4 text-right font-mono tabular-nums text-foreground">
+                  {r.last_price != null ? `$${r.last_price.toFixed(2)}` : '--'}
+                </div>
+                <div className="col-span-4 text-right font-mono tabular-nums">
+                  {mode === 'vol' ? (
+                    <span className="text-secondary">{fmtUsd(r.dollar_volume)}</span>
+                  ) : (
+                    <span className={cn(
+                      'inline-block rounded px-1.5 py-0.5 font-semibold',
+                      r.change_pct == null ? 'text-muted' : up ? 'bg-bull/12 text-bull' : 'bg-bear/12 text-bear',
+                    )}>
+                      {fmtPct(r.change_pct)}
+                    </span>
+                  )}
+                </div>
+              </Link>
+            )
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function Dashboard() {
-  const qc = useQueryClient()
-  const extensionPaths = useMemo(() => new Set<string>(getFrontendExtensionRoutes().map(route => route.path)), [])
-  const [selectedDate, setSelectedDate] = useState<string | undefined>()
-  const [manualFetching, setManualFetching] = useState(false)
-  const [previewStock, setPreviewStock] = useState<{
-    symbol: string
-    name?: string
-    alert?: AlertEvent
-    /** 打开来源榜: 仅高亮来源榜的行 */
-    source?: DashboardPreviewSource
-    /** 切股导航列表 (来自来源榜) */
-    navList?: NavItem[]
-  } | null>(null)
-  // 板块成分股弹窗 (概念/行业热度卡片行点击)
-  const [dimensionTarget, setDimensionTarget] = useState<DimensionMembersTarget | null>(null)
-  // 自定义网格布局(持久化 hook: 后端偏好加载 + 本地改动防抖落盘);
-  // 注意必须在早退 return 之前 — Hooks 顺序不可随数据加载状态变化。
-  const { items: dashItems, setItems: setDashItems } = useDashboardLayout()
-  // 布局编辑态: 入口与控制组(添加组件/恢复默认/完成)在头部「重载」右侧
-  const [dashEditing, setDashEditing] = useState(false)
-  const placedTypes = useMemo(() => new Set(dashItems.map(it => it.t)), [dashItems])
-  const resetDashLayout = useCallback(() => {
-    setDashItems(cloneItems(DEFAULT_LAYOUT))
-  }, [setDashItems])
-  /** 追加组件: 放到当前布局最底部; ext-link 用唯一 id 支持多实例 */
-  const addDashWidget = useCallback((t: WidgetType, props?: Record<string, string>) => {
-    const def = widgetDef(t)
-    if (!def) return
-    // 内置组件单实例: 已存在则忽略
-    if (t !== 'ext-link' && dashItems.some(it => it.t === t)) return
-    const maxY = dashItems.reduce((m, it) => Math.max(m, it.y + it.h), 0)
-    const id = t === 'ext-link' ? `ext-link-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}` : t
-    setDashItems([...dashItems, { i: id, t, x: 0, y: maxY, w: Math.min(def.defW, GRID_COLS), h: def.defH, p: props }])
-  }, [dashItems, setDashItems])
-  // 首次使用(无数据 + 未完成引导)自动弹窗: 同一会话只弹一次
-  const [showWelcomeModal, setShowWelcomeModal] = useState(false)
-  // 统计暂不可用时持续重查, 同步/自动修复结束后恢复真实统计并停止轮询。
-  const dataStatus = useDataStatus({
+  const regimeQuery = useQuery({
+    queryKey: ['binance', 'market-regime', 30],
+    queryFn: () => binanceApi.getMarketRegime(30),
     staleTime: 60_000,
-    refetchInterval: (q: any) => (isDataStatusPending(q.state.data) ? 5_000 : false),
+    refetchInterval: 120_000,
   })
-  const overview = useQuery({
-    queryKey: QK.overviewMarket(selectedDate),
-    queryFn: () => api.overviewMarket(selectedDate),
-    staleTime: 5_000,
-    placeholderData: (prev) => prev,
+
+  const gainersQuery = useQuery({
+    queryKey: ['binance', 'movers', 'core', 'gainers', 8],
+    queryFn: () => binanceApi.getMovers({ preset: 'core', sort_by: 'gainers', limit: 8 }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   })
-  const data = overview.data
-  const caps = useCapabilities()
-  const settings = useSettings()
-  const hasDepth = !!caps.data?.capabilities?.['depth5.batch']
-  const sealedReady = !!data?.limit?.sealed_ready
-  const isSealedDegrade = !hasDepth || !sealedReady
-  // 空态引导文案按当前数据源分流: TickFlow 源提"免费服务器", 其他源提"当前数据源",
-  // 弱化与默认 TickFlow 的隐式绑定 (None 档/免费 Key 等 TickFlow 概念仅在其被选中时出现)
-  const prefs = usePreferences()
-  const dataSourceList = useQuery({
-    queryKey: QK.dataSources,
-    queryFn: api.dataSources,
-    staleTime: 60_000,
+
+  const losersQuery = useQuery({
+    queryKey: ['binance', 'movers', 'core', 'losers', 8],
+    queryFn: () => binanceApi.getMovers({ preset: 'core', sort_by: 'losers', limit: 8 }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   })
-  const activeProvider = prefs.data?.daily_data_provider || 'tickflow'
-  const isTickflowProvider = activeProvider === 'tickflow'
-  const providerLabel = [
-    ...(dataSourceList.data?.builtin ?? []),
-    ...(dataSourceList.data?.plugins ?? []),
-    ...(dataSourceList.data?.custom ?? []),
-  ].find(s => s.name === activeProvider)?.display_name
-    ?.replace(/（.*?）|\(.*?\)/g, '').trim() || activeProvider
-  // 无本地数据(enriched/daily 都没有)→ 常驻引导卡片
-  // 注: 后端 status 的 rows 为性能刻意返回 0, 用 trading_days 判断是否有数据;
-  // 统计暂不可用时不算无数据 (见 resolveHasNoData)
-  const ds = dataStatus.data
-  const hasNoData = resolveHasNoData(ds)
 
-  // ===== 盘后管道触发(看板内一键获取数据) =====
-  const [fetchJobId, setFetchJobId] = useState<string | null>(null)
-  const fetchStatus = useQuery({
-    queryKey: QK.pipelineJob(fetchJobId ?? ''),
-    queryFn: () => api.pipelineJob(fetchJobId!),
-    enabled: !!fetchJobId,
-    refetchInterval: (q: any) => {
-      const j = q.state.data
-      return j && (j.status === 'succeeded' || j.status === 'failed') ? false : 1_000
-    },
+  const activeQuery = useQuery({
+    queryKey: ['binance', 'movers', 'core', 'active', 8],
+    queryFn: () => binanceApi.getMovers({ preset: 'core', sort_by: 'active', limit: 8 }),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
   })
-  const startFetch = useMutation({
-    mutationFn: api.pipelineRun,
-    onSuccess: ({ job_id }) => setFetchJobId(job_id),
-  })
-  const isFetching = startFetch.isPending
-    || fetchStatus.data?.status === 'running'
-    || fetchStatus.data?.status === 'pending'
-  const fetchFailed = fetchStatus.data?.status === 'failed'
-  const fetchSucceeded = fetchStatus.data?.status === 'succeeded'
 
-  // 首次使用且无数据 → 自动弹一次引导弹窗(同会话只弹一次)
-  // 「开始获取」前若无除权因子能力, 先弹前置确认 (adjGate.guard)
-  const adjGate = useAdjFactorSyncGate()
-  useEffect(() => {
-    if (!hasNoData) return
-    if (settings.data?.onboarding_completed === false) return  // 还在引导流程中,不重复弹
-    if (sessionStorage.getItem('tf_welcome_shown')) return
-    sessionStorage.setItem('tf_welcome_shown', '1')
-    setShowWelcomeModal(true)
-  }, [hasNoData, settings.data?.onboarding_completed])
+  const regime = regimeQuery.data
+  const phase = regime?.phase
+  const vix = regime?.vix
 
-  // 同步完成后刷新看板数据
-  useEffect(() => {
-    if (fetchSucceeded) {
-      qc.invalidateQueries({ queryKey: QK.dataStatus })
-      qc.invalidateQueries({ queryKey: QK.overviewMarket(undefined) })
-    }
-  }, [fetchSucceeded, qc])
-
-  // 组件重新挂载时(从其他页面切回)恢复正在运行的同步任务进度。
-  // 原因: fetchJobId 是组件内状态, 切走页面时组件卸载、状态丢失, 切回后进度卡片消失。
-  // 修复: 挂载时若无本地数据且未跟踪任何 job, 查一次后端是否有 active job, 有则接管。
-  const resumeTriedRef = useRef(false)
-  useEffect(() => {
-    if (resumeTriedRef.current) return
-    if (!hasNoData) return
-    if (fetchJobId) return
-    resumeTriedRef.current = true
-    api.pipelineJobs(1).then(({ active_id }) => {
-      if (active_id) setFetchJobId(active_id)
-    }).catch(() => { /* 查询失败不阻塞, 用户仍可手动点击获取 */ })
-  }, [hasNoData, fetchJobId])
-
-  // 手动刷新: 先重建后端 Polars 缓存(解决跨天残留), 再重新拉看板数据
-  const handleRefresh = () => {
-    setManualFetching(true)
-    api.refreshCache()
-      .then(() => qc.invalidateQueries({ queryKey: ['overview-market'] }))
-      .finally(() => {
-        overview.refetch().finally(() => setManualFetching(false))
-      })
-  }
-
-  if (overview.isLoading && !data) {
-    return (
-      <div className="flex h-full items-center justify-center bg-base">
-        <div className="flex items-center gap-2 text-sm text-muted">
-          <Loader2 className="h-4 w-4 animate-spin" /> 加载市场看板…
-        </div>
-      </div>
-    )
-  }
-
-  if (!data) {
-    return (
-      <div className="flex h-full items-center justify-center bg-base p-6">
-        <div className="rounded-card border border-border bg-surface p-6 text-center">
-          <div className="text-sm text-danger">看板加载失败</div>
-          <button onClick={() => overview.refetch()} className="mt-3 rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white">重试</button>
-        </div>
-      </div>
-    )
-  }
-
-  const score = data.emotion?.score ?? 50
-  const latestDate = dataStatus.data?.enriched?.latest_date ?? null
-  const currentDate = selectedDate ?? data.as_of ?? ''
-  const quoteRunning = (!selectedDate || selectedDate === latestDate) && data.quote_status?.running
-  // 实时模式: none / watchlist / full_market。
-  // watchlist 模式仅自选 ≤5 只实时, 看板呈现的大盘数据实为盘后快照, 需提示避免误读。
-  const quoteMode = data.quote_status?.mode as ('none' | 'watchlist' | 'full_market') | undefined
-
-  // 网格组件渲染上下文: 数据切片 + 交互回调统一由页面层供给
-  const widgetCtx: WidgetCtx = {
-    data,
-    score,
-    hasDepth,
-    sealedReady,
-    isSealedDegrade,
-    hasExtensionRoute: path => extensionPaths.has(path),
-    activeSymbol: source => (previewStock?.source === source ? previewStock.symbol : undefined),
-    openStock: (source, symbol, name, navList) =>
-      setPreviewStock({ symbol, name, navList, source }),
-    openDimension: setDimensionTarget,
-    openAlert: (event, navList) => {
-      if (event.symbol) setPreviewStock({ symbol: event.symbol, name: event.name ?? undefined, alert: event, source: 'alert', navList })
-    },
+  const refreshAll = () => {
+    void regimeQuery.refetch()
+    void gainersQuery.refetch()
+    void losersQuery.refetch()
+    void activeQuery.refetch()
   }
 
   return (
-    <div className="min-h-full bg-base p-1.5">
-      {/* 无本地数据常驻引导卡片 —— 一键触发盘后管道获取数据(无 Key 也可) */}
-      {hasNoData && (
-        <FetchDataCard
-          isFetching={isFetching}
-          isStarting={startFetch.isPending}
-          fetchFailed={fetchFailed}
-          stage={fetchStatus.data?.stage}
-          fetchPct={fetchStatus.data?.progress}
-          onStart={() => startFetch.mutate()}
-          isTickflowProvider={isTickflowProvider}
-          providerLabel={providerLabel}
-        />
-      )}
-      {/* 首次使用自动弹窗(同会话仅一次) */}
-      <AnimatePresence>
-        {showWelcomeModal && (
-          <WelcomeFetchModal
-            isTickflowProvider={isTickflowProvider}
-            providerLabel={providerLabel}
-            onClose={() => setShowWelcomeModal(false)}
-            onStart={() => {
-              adjGate.guard(() => {
-                startFetch.mutate()
-                setShowWelcomeModal(false)
-              })
-            }}
-          />
-        )}
-      </AnimatePresence>
-      {/* 无除权因子能力时的同步前置确认 */}
-      {adjGate.dialog}
-      {/* OKX 风格美股实时大盘与币安实盘入口条 */}
+    <div className="mx-auto max-w-[1600px] space-y-4 p-4 md:p-6">
+      {/* 1. 顶部 OKX 美股实时总览条（美东时段 + 四大宽基 + 11 大 GICS 行业热力图） */}
       <USMarketOverviewStrip />
-      <div className="relative mb-1.5 flex flex-wrap items-center justify-between gap-2 overflow-hidden rounded-card border border-border bg-surface px-3 py-1.5">
-        <div className="pointer-events-none absolute left-0 top-0 h-full w-1 bg-gradient-to-b from-accent to-accent/20" aria-hidden />
-        <div className="flex items-center gap-2">
-          <Gauge className="h-4 w-4 text-accent" />
-          <h1 className="text-[16px] leading-6 font-semibold text-foreground">市场看板</h1>
-          <span
-            className="rounded-full border px-2 py-0.5 text-[10px] font-medium"
-            style={{
-              color: scoreColor(score),
-              borderColor: `${scoreColor(score)}40`,
-              background: `${scoreColor(score)}14`,
-            }}
-          >
-            {data.emotion.label} · {score}
-          </span>
-        </div>
-        <div className="flex items-center gap-3 text-[11px] text-muted">
-          {currentDate ? (
-            <DatePicker
-              value={currentDate}
-              onChange={setSelectedDate}
-              min={dataStatus.data?.enriched?.earliest_date ?? undefined}
-              max={latestDate ?? undefined}
-              className="w-32"
-            />
-          ) : (
-            <span className="font-mono text-secondary">—</span>
-          )}
-          <span className="flex items-center gap-1"><Timer className="h-3 w-3" />{quoteAge(data.quote_status?.quote_age_ms)}</span>
-          <span className={quoteRunning ? 'text-accent' : 'text-warning'}>{quoteRunning ? '实时' : '非实时'}</span>
-          <button
-            onClick={handleRefresh}
-            disabled={manualFetching}
-            className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3 w-3 ${manualFetching ? 'animate-spin' : ''}`} />重载
-          </button>
-          {!dashEditing ? (
-            <button
-              onClick={() => setDashEditing(true)}
-              title="拖拽调整组件位置与宽高"
-              className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground hover:border-accent/40"
-            >
-              <GripVertical className="h-3 w-3" />自定义布局
-            </button>
-          ) : (
-            <>
-              <AddWidgetPanel placedTypes={placedTypes} onAdd={addDashWidget} />
-              <button
-                onClick={resetDashLayout}
-                className="inline-flex items-center gap-1 rounded-btn border border-border bg-elevated px-2 py-1 text-[11px] text-secondary transition-colors hover:text-foreground"
-              >
-                <RotateCcw className="h-3 w-3" />恢复默认
-              </button>
-              <button
-                onClick={() => setDashEditing(false)}
-                className="inline-flex items-center gap-1 rounded-btn bg-accent px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-accent/90"
-              >
-                <Check className="h-3 w-3" />完成
-              </button>
-            </>
-          )}
-        </div>
-      </div>
 
-      {/* 自选实时模式提示: 大盘看板为盘后数据, 仅自选实时。避免用户误读为全市场实时。 */}
-      {quoteMode === 'watchlist' && (
-        <div className="mb-1.5 flex items-start gap-2 rounded-card border border-amber-500/30 bg-amber-500/8 px-3 py-1.5 text-[11px] leading-relaxed">
-          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-          <div className="min-w-0 flex-1 text-secondary">
-            当前为「自选实时」模式,看板展示的大盘数据为<strong className="text-foreground">盘后快照</strong>(最新有数据日),并非盘中实时;
-            仅自选({data.quote_status?.watchlist_symbol_count ?? 0} 只)支持实时监控。
-            <span className="ml-1 text-accent">全市场实时依赖数据源支持</span>
+      {/* 2. 美股市场周期 & VIX 情绪条 */}
+      <section className="rounded-xl border border-border bg-surface p-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex items-center gap-2">
+              <Gauge className="h-4 w-4 text-accent" />
+              <span className="text-sm font-semibold text-foreground">美股市场周期</span>
+            </div>
+            {phase ? (
+              <span className={cn(
+                'rounded-full border px-2.5 py-0.5 text-xs font-semibold',
+                phase.tone === 'bull' ? 'border-bull/30 bg-bull/10 text-bull'
+                  : phase.tone === 'bear' ? 'border-bear/30 bg-bear/10 text-bear'
+                    : phase.tone === 'warning' ? 'border-warning/30 bg-warning/10 text-warning'
+                      : 'border-accent/30 bg-accent/10 text-accent',
+              )}>
+                {phase.label} · {phase.score}/100
+              </span>
+            ) : (
+              <span className="text-xs text-muted">加载中…</span>
+            )}
+            <div className="flex items-center gap-2 rounded-lg border border-border bg-base px-3 py-1 text-xs">
+              <Activity className="h-3.5 w-3.5 text-warning" />
+              <span className="text-muted">VIX</span>
+              <span className="font-mono font-bold text-foreground">
+                {vix?.last_price != null ? vix.last_price.toFixed(2) : '--'}
+              </span>
+              {vix?.zone?.label && <span className="text-[11px] text-secondary">({vix.zone.label})</span>}
+            </div>
+            {regime?.sector_summary && (
+              <div className="hidden items-center gap-2 text-xs text-secondary sm:flex">
+                <span>板块宽度:</span>
+                <span className="font-mono font-semibold text-bull">{regime.sector_summary.advancing} 涨</span>
+                <span className="text-muted">/</span>
+                <span className="font-mono font-semibold text-bear">{regime.sector_summary.declining} 跌</span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={refreshAll}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs text-secondary hover:text-foreground"
+            >
+              <RefreshCw className={cn('h-3.5 w-3.5', (regimeQuery.isFetching || gainersQuery.isFetching) && 'animate-spin')} />
+              刷新看板
+            </button>
+            <Link
+              to="/regime"
+              className="inline-flex items-center gap-1 rounded-lg border border-accent/40 bg-accent/10 px-3 py-1.5 text-xs font-medium text-accent hover:bg-accent/20"
+            >
+              深度市场宽度 <ArrowUpRight className="h-3.5 w-3.5" />
+            </Link>
           </div>
         </div>
-      )}
-
-      <DashboardGrid ctx={widgetCtx} items={dashItems} onItemsChange={setDashItems} editing={dashEditing} />
-
-      <StockPreviewDialog
-        symbol={previewStock?.symbol ?? null}
-        name={previewStock?.name}
-        triggerInfo={previewStock?.alert ? {
-          price: previewStock.alert.price ?? null,
-          changePct: previewStock.alert.change_pct ?? null,
-          ts: previewStock.alert.ts,
-          signals: previewStock.alert.signals,
-          message: previewStock.alert.message,
-        } : null}
-        navList={previewStock?.navList}
-        onNavigate={(sym, n) => setPreviewStock(prev => prev ? { ...prev, symbol: sym, name: n, alert: undefined } : prev)}
-        onClose={() => setPreviewStock(null)}
-      />
-      <DimensionMembersDialog
-        target={dimensionTarget}
-        onClose={() => setDimensionTarget(null)}
-        onStockClick={(symbol, name, navList) => {
-          setDimensionTarget(null)
-          setPreviewStock({ symbol, name, navList })
-        }}
-      />
-    </div>
-  )
-}
-
-// ===== 无数据常驻引导卡片: 一键触发盘后管道获取行情数据(无 Key 也可) =====
-function FetchDataCard({
-  isFetching, isStarting, fetchFailed, stage, fetchPct, onStart,
-  isTickflowProvider: _isTickflowProvider, providerLabel,
-}: {
-  isFetching: boolean
-  isStarting: boolean
-  fetchFailed: boolean
-  stage?: string
-  fetchPct?: number
-  onStart: () => void
-  isTickflowProvider: boolean
-  providerLabel: string
-}) {
-  const stageText = stage ? (STAGE_LABELS[stage] ?? stage) : '正在同步行情数据…'
-  return (
-    <div className="mb-3 rounded-card border border-border bg-surface/85 p-3.5">
-      <div className="flex items-start gap-3">
-        <div className="rounded-lg bg-accent/10 p-2 shrink-0">
-          <Database className="h-4 w-4 text-accent" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-foreground">本地回测仓库尚未同步历史 K 线</div>
-          <p className="mt-1 text-xs text-secondary leading-relaxed">
-            美股实时大盘与 <Link to="/trade" className="font-medium text-accent hover:underline">币安美股/期权实盘交易台</Link> 已可直接免 Key 使用；如需在本地运行多因子筛选与历史回测，可通过当前数据源「{providerLabel}」同步美股历史日 K。
+        {phase && (
+          <p className="mt-2.5 text-xs text-secondary">
+            <span className="font-medium text-foreground">策略应对：</span>{phase.action}
           </p>
-          <p className="mt-1 text-[11px] text-muted leading-relaxed">
-            💡 前往 <Link to="/trade" className="text-foreground underline hover:opacity-80">币安美股实盘</Link> 配置 API Key 可解锁 7,000+ 美股/ETF 与期权实盘交易。
-          </p>
+        )}
+      </section>
 
-          {isFetching ? (
-            <div className="mt-3">
-              <div className="flex items-center justify-between text-[11px] text-muted mb-1.5">
-                <span className="inline-flex items-center gap-1.5">
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                  {isStarting ? '正在启动同步任务…' : stageText}
-                </span>
-                <span className="font-mono tabular">
-                  {typeof fetchPct === 'number' ? `${Math.round(fetchPct)}%` : ''}
-                </span>
+      {/* 3. 三列纯美股实时榜单 */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <MoverRankCard
+          title="美股领涨榜"
+          subtitle="TOP 8"
+          icon={TrendingUp}
+          iconClass="text-bull"
+          rows={gainersQuery.data?.rows ?? []}
+          loading={gainersQuery.isLoading}
+          mode="pct"
+        />
+        <MoverRankCard
+          title="美股领跌榜"
+          subtitle="TOP 8"
+          icon={TrendingDown}
+          iconClass="text-bear"
+          rows={losersQuery.data?.rows ?? []}
+          loading={losersQuery.isLoading}
+          mode="pct"
+        />
+        <MoverRankCard
+          title="美股成交活跃榜"
+          subtitle="USD 成交额"
+          icon={Flame}
+          iconClass="text-warning"
+          rows={activeQuery.data?.rows ?? []}
+          loading={activeQuery.isLoading}
+          mode="vol"
+        />
+      </div>
+
+      {/* 4. 快捷量化工作流入口 */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {[
+          { to: '/trade', icon: Zap, title: '币安美股 / 期权实盘', desc: 'USDC 结算 · T+0 · 24×5 · 策略自动跟单风控' },
+          { to: '/us-scanner', icon: Radar, title: '异动跳空 & 期权 Max Pain', desc: '盘前跳空扫描 · Unusual Options Activity · 盘后简报' },
+          { to: '/financials', icon: BarChart2, title: '美股免费财务三表', desc: 'yfinance 季报三表 · 估值指标 · 最多 4 股横向对比' },
+          { to: '/backtest', icon: TrendingUp, title: '策略回测 (SPY 基准)', desc: '美股 T+0 零印花税回测 · 因子挖掘 · 模拟盘验证' },
+        ].map(card => {
+          const Icon = card.icon
+          return (
+            <Link
+              key={card.to}
+              to={card.to}
+              className="group rounded-xl border border-border bg-surface p-4 transition hover:border-accent/50 hover:bg-elevated/40"
+            >
+              <div className="flex items-center justify-between">
+                <Icon className="h-4 w-4 text-accent" />
+                <ArrowUpRight className="h-3.5 w-3.5 text-muted transition group-hover:text-accent" />
               </div>
-              <div className="h-1.5 rounded-full bg-elevated overflow-hidden">
-                <motion.div
-                  className="h-full bg-accent"
-                  initial={{ width: 0 }}
-                  animate={{ width: `${Math.max(2, Math.min(100, fetchPct ?? 0))}%` }}
-                  transition={{ duration: 0.4, ease: 'easeOut' }}
-                />
-              </div>
-            </div>
-          ) : fetchFailed ? (
-            <div className="mt-3 flex items-center gap-2">
-              <span className="text-xs text-danger">同步失败,请重试</span>
-              <button
-                onClick={onStart}
-                className="inline-flex items-center gap-1.5 px-3 h-8 rounded-btn bg-accent text-white text-xs font-medium hover:bg-accent/90 transition-colors"
-              >
-                <Play className="h-3.5 w-3.5" />重新获取
-              </button>
-            </div>
-          ) : (
-            <div className="mt-3 flex items-center gap-3">
-              <button
-                onClick={onStart}
-                className="inline-flex items-center gap-1.5 px-4 h-8 rounded-btn bg-accent text-white text-xs font-medium hover:bg-accent/90 transition-colors"
-              >
-                <Play className="h-3.5 w-3.5" />立即获取数据
-              </button>
-              <Link
-                to="/data"
-                className="inline-flex items-center gap-0.5 text-xs text-secondary hover:text-accent transition-colors"
-              >
-                前往数据页
-                <ArrowUpRight className="h-3 w-3 self-center" />
-              </Link>
-            </div>
-          )}
-        </div>
+              <div className="mt-2.5 text-sm font-semibold text-foreground">{card.title}</div>
+              <div className="mt-1 text-xs text-muted">{card.desc}</div>
+            </Link>
+          )
+        })}
       </div>
     </div>
-  )
-}
-
-// ===== 首次使用自动弹窗: 询问用户后触发盘后管道 =====
-function WelcomeFetchModal({
-  onClose, onStart, isTickflowProvider, providerLabel,
-}: {
-  isTickflowProvider: boolean
-  providerLabel: string
-  onClose: () => void
-  onStart: () => void
-}) {
-  return (
-    <SettingsModal title="欢迎首次使用 · 获取行情数据" onClose={onClose}>
-      <div className="text-center">
-        <motion.div
-          initial={{ scale: 0.85, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
-          className="mx-auto w-fit rounded-2xl bg-accent/10 p-3.5"
-        >
-          <Sparkles className="h-7 w-7 text-accent" />
-        </motion.div>
-        <h3 className="mt-4 text-[16px] leading-6 font-semibold text-foreground">首次使用,需先获取行情数据</h3>
-        <p className="mt-2 text-xs text-secondary leading-relaxed">
-          {isTickflowProvider
-            ? '可通过 TickFlow 免费服务器拉取近 1 年全 A 股日K'
-            : `将从当前数据源「${providerLabel}」拉取近 1 年全 A 股日K`}(约 5500 只),预计 1-3 分钟。
-          同步期间可继续浏览其他页面,完成后看板自动刷新。
-        </p>
-        <div className="mx-auto mt-4 max-w-md rounded-btn bg-elevated/60 px-4 py-3 text-left">
-          <div className="text-[11px] font-medium text-secondary">获取完成后的推荐步骤</div>
-          <ol className="mt-1.5 space-y-1 text-[11px] text-muted leading-relaxed">
-            <li>1. <span className="text-secondary">配置 fuyao(同花顺 REST) Key</span> — 解锁财务四表 / 龙虎榜 / 盘前风向标 / 竞价异动</li>
-            <li>2. <span className="text-secondary">分钟数据落盘(可选)</span> — 分钟策略回测与板块分时走势需要</li>
-            <li>3. <span className="text-secondary">开始研究</span> — 自选加标的 → 策略扫描 → 回测验证</li>
-          </ol>
-          <Link
-            to="/settings?tab=data-sources"
-            onClick={onClose}
-            className="mt-2 inline-flex items-center gap-0.5 text-[11px] text-accent hover:text-accent/80 transition-colors"
-          >
-            前往设置 → 数据源
-            <ArrowUpRight className="h-3 w-3 self-center" />
-          </Link>
-        </div>
-        <div className="mt-5 flex items-center justify-center gap-2.5">
-          <button
-            onClick={onClose}
-            className="px-4 h-9 rounded-btn text-sm text-secondary hover:text-foreground hover:bg-elevated transition-colors"
-          >
-            稍后再说
-          </button>
-          <button
-            onClick={onStart}
-            className="inline-flex items-center gap-2 px-5 h-9 rounded-xl bg-accent text-white text-sm font-semibold shadow-lg shadow-accent/20 hover:bg-accent/90 transition-all"
-          >
-            <Play className="h-4 w-4" />开始获取
-          </button>
-        </div>
-      </div>
-    </SettingsModal>
   )
 }

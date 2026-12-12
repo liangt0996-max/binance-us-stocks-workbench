@@ -25,6 +25,10 @@ async function binanceFetch<T>(path: string, init?: RequestInit): Promise<T> {
         : `HTTP ${res.status}`
     throw new Error(detail)
   }
+  if (typeof data === 'string') {
+    // 后端未提供该接口时会回落到 SPA index.html，避免把 HTML 当数据渲染导致页面崩溃
+    throw new Error('后端接口不可用（返回非 JSON），请重启/升级后端服务')
+  }
   return data as T
 }
 

@@ -403,7 +403,7 @@ export function BinanceTrade() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-2 rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-2 whitespace-nowrap rounded-lg border border-border bg-elevated px-3 py-1.5 text-xs">
             <Wallet className="h-3.5 w-3.5 text-accent" />
             <span className="text-muted">资金钱包 USDC:</span>
             <span className="font-mono font-medium text-foreground">{fundingUsdc}</span>
@@ -415,7 +415,7 @@ export function BinanceTrade() {
           <button
             type="button"
             onClick={() => toggleColorScheme()}
-            className="flex items-center gap-1.5 rounded-full border border-border bg-elevated px-3.5 py-1.5 text-xs text-secondary transition hover:border-foreground/30 hover:text-foreground"
+            className="flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-border bg-elevated px-3.5 py-1.5 text-xs text-secondary transition hover:border-foreground/30 hover:text-foreground"
             title="切换美股绿涨红跌 / A股红涨绿跌配色"
           >
             <ArrowUpDown className="h-3.5 w-3.5" />
@@ -426,10 +426,10 @@ export function BinanceTrade() {
             type="button"
             onClick={() => setConfigOpen(true)}
             className={cn(
-              'flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition',
+              'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 py-1.5 text-xs font-semibold transition',
               configQuery.data?.trade_ready
                 ? 'border border-bull/40 bg-bull/10 text-bull hover:bg-bull/20'
-                : 'bg-foreground text-base hover:opacity-85',
+                : 'border border-accent/50 bg-accent/15 text-accent hover:bg-accent/25',
             )}
           >
             <KeyRound className="h-3.5 w-3.5" />
@@ -508,7 +508,7 @@ export function BinanceTrade() {
               </div>
             </div>
 
-            <div className="max-h-[420px] divide-y divide-border/60 overflow-y-auto">
+            <div className="max-h-[560px] flex-1 divide-y divide-border/60 overflow-y-auto pb-2">
               {(symbolsQuery.data?.symbols ?? []).map(item => (
                 <button
                   key={item.symbol}
@@ -586,11 +586,11 @@ export function BinanceTrade() {
                 </div>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border/60 pt-3 text-xs sm:grid-cols-4">
-                <div><span className="text-muted">昨收: </span><span className="font-mono">${fmtPrice(quote?.prev_close)}</span></div>
-                <div><span className="text-muted">今开: </span><span className="font-mono">${fmtPrice(quote?.open)}</span></div>
-                <div><span className="text-muted">最高/最低: </span><span className="font-mono">${fmtPrice(quote?.high)} / ${fmtPrice(quote?.low)}</span></div>
-                <div><span className="text-muted">最小金额: </span><span className="font-mono">${rules?.minNotional || '1.00'}</span></div>
+              <div className="mt-3 grid grid-cols-2 gap-2 border-t border-border/60 pt-3 text-xs xl:grid-cols-4">
+                <div className="whitespace-nowrap"><span className="text-muted">昨收: </span><span className="font-mono">${fmtPrice(quote?.prev_close)}</span></div>
+                <div className="whitespace-nowrap"><span className="text-muted">今开: </span><span className="font-mono">${fmtPrice(quote?.open)}</span></div>
+                <div className="whitespace-nowrap"><span className="text-muted">最高/最低: </span><span className="font-mono">${fmtPrice(quote?.high)} / ${fmtPrice(quote?.low)}</span></div>
+                <div className="whitespace-nowrap"><span className="text-muted">最小金额: </span><span className="font-mono">${rules?.minNotional || '1.00'}</span></div>
               </div>
             </div>
 
@@ -1017,8 +1017,11 @@ export function BinanceTrade() {
                     setOptExpiration(e.target.value)
                     setSelectedContract(null)
                   }}
-                  className="rounded-lg border border-border bg-base px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-accent"
+                  className="min-w-[180px] rounded-lg border border-border bg-base px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-accent"
                 >
+                  <option value="" disabled>
+                    {optExpQuery.isLoading ? '加载到期日…' : (optExpQuery.data?.expirations?.length ? '选择到期日' : '暂无到期日')}
+                  </option>
                   {(optExpQuery.data?.expirations ?? []).map(exp => (
                     <option key={`${exp.expirationDate}-${exp.rootSymbol}`} value={exp.expirationDate}>
                       {exp.expirationDate} ({exp.rootSymbol})
