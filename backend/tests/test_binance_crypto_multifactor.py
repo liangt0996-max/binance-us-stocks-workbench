@@ -500,3 +500,82 @@ def test_native_quantclass_runner_validation_and_guards(tmp_path):
             realtime_data_path=str(tmp_path / "missing_rt"),
             is_simulate="debug",
         )
+
+
+def test_native_overlay_zero_omission_coin_and_position_factors_in_child_process(tmp_path):
+    import os, subprocess, sys
+    from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS
+    from app.binance_crypto.native_quantclass_runner import (
+        POSITION_MGMT_DIR,
+        POSITION_MGMT_TRADING_DIR,
+        _materialize_native_overlay_packages,
+        _preset_to_native_strategy_pool,
+        audit_native_strategy_factors,
+    )
+
+    # 1. Materialize overlay for backtest and verify ALL coin + position + section + signal files exist
+    bt_overlay = tmp_path / "bt_overlay"
+    inv_bt = _materialize_native_overlay_packages(bt_overlay, POSITION_MGMT_DIR)
+    assert len(inv_bt["factors"]) >= 76  # 68 momentum + 4 (82694) + 1 Volume + OnlyBTC + PctChange + OtherMarketNewCoin + 其他市场新币
+    assert "PctChange" in inv_bt["factors"]
+    assert "OtherMarketNewCoin" in inv_bt["factors"]
+    assert "其他市场新币" in inv_bt["factors"]
+    assert "ClassicBTCAlpha" in inv_bt["factors"]
+    assert "ClassicTwoRiskResidual" in inv_bt["sections"]
+    assert "FixedRatioStrategy" in inv_bt["positions"]
+    assert "RotationStrategy" in inv_bt["positions"]
+    assert "MovingAverage" in inv_bt["signals"]
+
+    # 2. Every built-in preset passes zero-omission audit for BOTH FixedRatioStrategy AND RotationStrategy
+    for pid in CRYPTO_PRESETS:
+        for pos_mode in ("FixedRatioStrategy", "RotationStrategy"):
+            _, scfg, spool = _preset_to_native_strategy_pool(
+                pid, hold_period="1H", position_strategy=pos_mode, rotation_factor="PctChange"
+            )
+            audit = audit_native_strategy_factors(scfg, spool, inv_bt)
+            assert audit["all_present"] is True, f"{pid}/{pos_mode} missing: {audit['missing_items']}"
+            assert len(audit["coin_factors"]) >= 1
+            if pos_mode == "RotationStrategy":
+                assert "PctChange" in audit["position_factors"]
+
+    # 3. Missing coin or position factor MUST be caught and blocked
+    bad_audit = audit_native_strategy_factors(
+        {"name": "RotationStrategy", "params": {"factor_list": [("NonExistentPosFactor", False, 24, 1)]}},
+        [{"strategy_list": [{"factor_list": [("NonExistentCoinFactor", False, 14, 1)]}]}],
+        inv_bt,
+    )
+    assert bad_audit["all_present"] is False
+    assert any("NonExistentCoinFactor" in m for m in bad_audit["missing_items"])
+    assert any("NonExistentPosFactor" in m for m in bad_audit["missing_items"])
+
+    # 4. Simulate Windows ProcessPoolExecutor ('spawn') child process resolving native FactorHub
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(bt_overlay), str(POSITION_MGMT_DIR)])
+    check_script = """
+from core.utils.factor_hub import FactorHub
+for name in ("UpVolumeRatio", "CorrBTC", "BTCBias", "HoursSinceSpotAndSwap", "Volume", "OtherMarketNewCoin", "其他市场新币", "ClassicBias", "ClassicBTCAlpha", "PctChange"):
+    f = FactorHub.get_by_name(name)
+    assert f.is_cross is False, f"{name} should not be cross"
+btc_alpha = FactorHub.get_by_name("ClassicBTCAlpha")
+assert getattr(btc_alpha, "extra_data_dict", {}).get("coin-btc") == ["btc_close"]
+sec = FactorHub.get_by_name("ClassicTwoRiskResidual")
+assert sec.is_cross is True
+print("CHILD_PROCESS_FACTORHUB_OK")
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", check_script],
+        cwd=str(POSITION_MGMT_DIR),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "CHILD_PROCESS_FACTORHUB_OK" in proc.stdout
+
+    # 5. Also verify live trading overlay materialization
+    rt_overlay = tmp_path / "rt_overlay"
+    inv_rt = _materialize_native_overlay_packages(rt_overlay, POSITION_MGMT_TRADING_DIR)
+    assert "PctChange" in inv_rt["factors"]
+    assert "OtherMarketNewCoin" in inv_rt["factors"]
+    assert "ClassicTwoRiskResidual" in inv_rt["sections"]
+    assert "RotationStrategy" in inv_rt["positions"]
