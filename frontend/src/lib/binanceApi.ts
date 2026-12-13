@@ -430,6 +430,8 @@ export const binanceApi = {
     fee_bps?: number
     slippage_bps?: number
     days?: number
+    start_date?: string
+    end_date?: string
     capital_flow?: PositionMgmtCapitalFlowSpec
   }) =>
     binanceFetch<PositionMgmtRunReport>('/api/binance/position-mgmt/run', {
@@ -803,9 +805,31 @@ export interface PositionMgmtCatalogResponse {
   presets: PositionMgmtPreset[]
 }
 
+export interface PositionMgmtDataAudit {
+  source: string
+  adjusted: boolean
+  no_lookahead_bfill: boolean
+  requested_symbols: number
+  loaded_symbols: number
+  missing_symbols: string[]
+  total_trading_days: number
+  start_date: string
+  end_date: string
+  warnings: string[]
+  symbols_detail: Array<{
+    symbol: string
+    bars: number
+    missing_days: number
+    coverage_pct: number
+    first_date: string | null
+    last_date: string | null
+  }>
+}
+
 export interface PositionMgmtRunReport {
   framework: string
   generated_at: string
+  data_audit?: PositionMgmtDataAudit
   period: { start_date: string; end_date: string; trading_days: number }
   config: Record<string, unknown>
   metrics: {

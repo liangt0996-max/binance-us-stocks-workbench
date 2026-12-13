@@ -6,7 +6,7 @@ import {
   Layers,
   Play,
   RefreshCw,
-  ShieldAlert,
+  TrendingDown,
   Sparkles,
   Terminal,
 } from 'lucide-react'
@@ -190,13 +190,13 @@ export function IntegratedStrategiesPanel() {
           <div className="rounded-lg border border-border bg-surface p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">
-                <ShieldAlert className="h-4 w-4 text-amber-400" />
+                <TrendingDown className="h-4 w-4 text-sky-400" />
                 <h4 className="text-sm font-semibold text-foreground">
                   向东流 · 其他市场新币空头策略 (06_75107)
                 </h4>
               </div>
-              <span className="rounded bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-300">
-                合约纯空头 · 原包归档
+              <span className="rounded bg-sky-500/15 px-2 py-0.5 text-[11px] font-medium text-sky-300">
+                合约纯空头 · 正常归档
               </span>
             </div>
             <p className="mt-1.5 text-xs leading-relaxed text-secondary">

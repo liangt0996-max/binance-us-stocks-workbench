@@ -56,6 +56,8 @@ export function PositionMgmtBacktestPanel() {
   const [feeBps, setFeeBps] = useState(6)
   const [slippageBps, setSlippageBps] = useState(4)
   const [days, setDays] = useState(365)
+  const [startDate, setStartDate] = useState('')
+  const [endDate, setEndDate] = useState('')
 
   const [capitalFlow, setCapitalFlow] = useState<PositionMgmtCapitalFlowSpec>({
     name: 'DrawdownAdd',
@@ -174,6 +176,8 @@ export function PositionMgmtBacktestPanel() {
         fee_bps: feeBps,
         slippage_bps: slippageBps,
         days,
+        ...(startDate ? { start_date: startDate } : {}),
+        ...(endDate ? { end_date: endDate } : {}),
         capital_flow: capitalFlow,
       })
       setReport(res)
@@ -373,13 +377,31 @@ export function PositionMgmtBacktestPanel() {
               />
             </label>
             <label className="block text-xs">
-              <span className="text-muted">回测区间 (天)</span>
+              <span className="text-muted">快捷回测区间 (天)</span>
               <input
                 type="number"
                 min={60}
-                max={1095}
+                max={3650}
                 value={days}
-                onChange={e => setDays(Number(e.target.value))}
+                onChange={e => { setDays(Number(e.target.value)); setStartDate(''); setEndDate('') }}
+                className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="text-muted">开始日期 (可选，优先于天数)</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={e => setStartDate(e.target.value)}
+                className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="text-muted">结束日期 (可选，默认最新)</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={e => setEndDate(e.target.value)}
                 className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
               />
             </label>
@@ -658,6 +680,36 @@ export function PositionMgmtBacktestPanel() {
       {/* Results Dashboard */}
       {report && (
         <div className="space-y-4">
+          {report.data_audit && (
+            <div className="rounded-lg border border-border bg-surface p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                    数据体检 · 前复权 · 无未来价回填
+                  </span>
+                  <span className="text-secondary">{report.data_audit.source}</span>
+                  <span className="text-muted">
+                    区间 {report.data_audit.start_date} ~ {report.data_audit.end_date}（共 {report.data_audit.total_trading_days} 个交易日）
+                  </span>
+                </div>
+                <span className="text-[11px] text-secondary">
+                  标的覆盖 {report.data_audit.loaded_symbols}/{report.data_audit.requested_symbols}
+                  {report.data_audit.missing_symbols.length > 0 && (
+                    <span className="ml-1.5 text-amber-400">
+                      （缺失: {report.data_audit.missing_symbols.join(', ')}）
+                    </span>
+                  )}
+                </span>
+              </div>
+              {report.data_audit.warnings.length > 0 && (
+                <ul className="mt-2 space-y-0.5 text-[11px] text-amber-300">
+                  {report.data_audit.warnings.map((w, i) => (
+                    <li key={i}>• {w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {/* 8 KPI Cards */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div className="rounded-lg border border-border bg-surface p-3">

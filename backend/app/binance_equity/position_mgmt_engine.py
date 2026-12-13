@@ -325,6 +325,7 @@ def _run_single_sub_strategy(
 
     sub_close = close_df[allowed_syms]
     factor_df = _compute_factor_matrix(sub_close, spec.get("factor_type", "momentum"), int(spec.get("lookback_days", 20)), ohlcv_map=ohlcv_map)
+    factor_df = factor_df.where(sub_close.notna())
 
     hold_days = max(1, int(spec.get("hold_days", 5)))
     top_n = max(1, min(len(allowed_syms), int(spec.get("top_n", 3))))
@@ -378,7 +379,7 @@ def _run_single_sub_strategy(
                 weights.iat[i, all_syms.index(sym)] = w
 
     # 计算子策略原始净值
-    daily_ret = close_df.pct_change().fillna(0.0)
+    daily_ret = close_df.pct_change(fill_method=None).fillna(0.0)
     prev_w = weights.shift(1).fillna(0.0)
     turnover = (weights - prev_w).abs().sum(axis=1)
     raw_port_ret = (prev_w * daily_ret).sum(axis=1) - turnover * cost_rate
@@ -645,6 +646,8 @@ def run_position_mgmt_backtest(
     fee_bps: float = 6.0,
     slippage_bps: float = 4.0,
     days: int = 365,
+    start_date: str | None = None,
+    end_date: str | None = None,
     capital_flow: dict[str, Any] | None = None,
     ohlcv_map: dict[str, pd.DataFrame] | None = None,
 ) -> dict[str, Any]:
@@ -663,7 +666,12 @@ def run_position_mgmt_backtest(
         all_symbols.append("SPY")
 
     if ohlcv_map is None:
-        bundle = fetch_us_ohlcv_bundle(all_symbols, days=max(60, int(days)))
+        bundle = fetch_us_ohlcv_bundle(
+            all_symbols,
+            days=max(60, int(days)),
+            start_date=start_date,
+            end_date=end_date,
+        )
         ohlcv_map = {}
         for sym, bars in bundle.items():
             if not bars:
@@ -673,7 +681,7 @@ def run_position_mgmt_backtest(
             df_b = df_b.set_index("date").sort_index()
             ohlcv_map[sym] = df_b
 
-    # 组装对齐的收盘价矩阵
+    # 组装对齐的收盘价矩阵（严禁 bfill 未来价格，仅允许至多 5 日前向填充假期空缺）
     close_cols: dict[str, pd.Series] = {}
     for sym, df in ohlcv_map.items():
         if df is None or df.empty or "close" not in df.columns:
@@ -681,16 +689,59 @@ def run_position_mgmt_backtest(
         s = df["close"].astype(float).copy()
         s.index = pd.to_datetime(s.index).tz_localize(None)
         s = s[~s.index.duplicated(keep="last")].sort_index()
+        if start_date:
+            s = s[s.index >= pd.to_datetime(start_date)]
+        if end_date:
+            s = s[s.index <= pd.to_datetime(end_date)]
         if len(s) >= 20:
             close_cols[sym.upper()] = s
 
     if len(close_cols) < 2:
-        raise ValueError("可用美股历史行情不足，请检查网络或标的配置")
+        raise ValueError("可用美股历史行情不足，请检查网络、标的配置或放宽回测日期区间")
 
-    close_df = pd.DataFrame(close_cols).sort_index().ffill().dropna(how="all")
-    close_df = close_df.bfill()
+    raw_close_df = pd.DataFrame(close_cols).sort_index().dropna(how="all")
+    close_df = raw_close_df.ffill(limit=5)
     if len(close_df) < 20:
         raise ValueError("对齐后的历史交易日少于 20 天，无法完成回测")
+
+    # 数据质量与覆盖率体检（防止无感知数据缺失/失真）
+    total_bars = len(close_df)
+    loaded_syms = sorted(close_df.columns.tolist())
+    missing_syms = [s for s in all_symbols if s not in close_df.columns]
+    symbols_detail: list[dict[str, Any]] = []
+    audit_warnings: list[str] = []
+    if missing_syms:
+        audit_warnings.append(f"以下标的缺少有效历史行情（已跳过）: {', '.join(missing_syms)}")
+    for sym in loaded_syms:
+        col = raw_close_df[sym]
+        valid_bars = int(col.notna().sum())
+        missing_bars = total_bars - valid_bars
+        cov_pct = round(valid_bars / total_bars * 100.0, 1) if total_bars else 0.0
+        first_dt = col.first_valid_index()
+        last_dt = col.last_valid_index()
+        symbols_detail.append({
+            "symbol": sym,
+            "bars": valid_bars,
+            "missing_days": missing_bars,
+            "coverage_pct": cov_pct,
+            "first_date": first_dt.strftime("%Y-%m-%d") if first_dt is not None else None,
+            "last_date": last_dt.strftime("%Y-%m-%d") if last_dt is not None else None,
+        })
+        if cov_pct < 95.0:
+            audit_warnings.append(f"{sym} 覆盖率 {cov_pct}%（缺失 {missing_bars} 天，上市起止 {first_dt.strftime('%Y-%m-%d') if first_dt else '-'} ~ {last_dt.strftime('%Y-%m-%d') if last_dt else '-'}，已禁止前向回填未来价）")
+    data_audit = {
+        "source": "Yahoo Finance (auto_adjust=True 前复权日线)",
+        "adjusted": True,
+        "no_lookahead_bfill": True,
+        "requested_symbols": len(all_symbols),
+        "loaded_symbols": len(loaded_syms),
+        "missing_symbols": missing_syms,
+        "total_trading_days": total_bars,
+        "start_date": close_df.index[0].strftime("%Y-%m-%d"),
+        "end_date": close_df.index[-1].strftime("%Y-%m-%d"),
+        "warnings": audit_warnings,
+        "symbols_detail": symbols_detail,
+    }
 
     cost_rate = (float(fee_bps) + float(slippage_bps)) / 10000.0
 
@@ -727,7 +778,7 @@ def run_position_mgmt_backtest(
     agg_weights = _apply_rate_limit(agg_weights, rate_limit)
 
     # Step 5: 组合净值模拟 + 基金净值法加减仓
-    daily_ret = close_df.pct_change().fillna(0.0)
+    daily_ret = close_df.pct_change(fill_method=None).fillna(0.0)
     prev_w = agg_weights.shift(1).fillna(0.0)
     turnover = (agg_weights - prev_w).abs().sum(axis=1)
     port_ret = (prev_w * daily_ret).sum(axis=1) - turnover * cost_rate
@@ -778,7 +829,7 @@ def run_position_mgmt_backtest(
             "token_symbol": tok["token_symbol"],
             "weight_pct": round(float(w_val) * 100.0, 2),
             "target_usdc": round(float(w_val) * final_equity, 2),
-            "last_price": round(float(close_df[sym].iloc[-1]), 2),
+            "last_price": round(float(close_df[sym].dropna().iloc[-1]), 2),
             "trading_hours": "24x7",
             "quote_asset": "USDC",
         })
@@ -800,6 +851,7 @@ def run_position_mgmt_backtest(
             "slippage_bps": slippage_bps,
             "capital_flow": capital_flow or {"name": "none"},
         },
+        "data_audit": data_audit,
         "metrics": eval_out["metrics"],
         "sub_strategies": sub_summaries,
         "capital_flow_events": cf_events,

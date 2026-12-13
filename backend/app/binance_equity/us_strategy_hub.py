@@ -260,8 +260,11 @@ def fetch_us_ohlcv_bundle(
     symbols: list[str],
     *,
     days: int = 60,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
-    """批量拉取美股历史日 K 数据用于策略选股或回测（yfinance 兜底）。"""
+    """批量拉取美股前复权历史日 K 数据（支持自定义起止日期与多年回测，不截断 1y）。"""
+    from datetime import timedelta
     import yfinance as yf
 
     clean_syms = [normalize_us_symbol(s) for s in symbols if s and s.strip()]
@@ -269,19 +272,30 @@ def fetch_us_ohlcv_bundle(
         return {}
 
     yf_map = {s.replace(".", "-"): s for s in clean_syms}
-    period = "1mo" if days <= 30 else "3mo" if days <= 90 else "6mo" if days <= 180 else "1y"
+    dl_kwargs: dict[str, Any] = {
+        "tickers": list(yf_map.keys()),
+        "interval": "1d",
+        "group_by": "ticker",
+        "auto_adjust": True,
+        "progress": False,
+        "threads": True,
+    }
+    if start_date or end_date:
+        if start_date:
+            dl_kwargs["start"] = start_date
+        else:
+            end_dt = datetime.strptime(end_date, "%Y-%m-%d") if end_date else datetime.now(timezone.utc)
+            dl_kwargs["start"] = (end_dt - timedelta(days=max(days, 60) + 20)).strftime("%Y-%m-%d")
+        if end_date:
+            # yfinance end is exclusive; include end_date bar
+            dl_kwargs["end"] = (datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+    else:
+        start_dt = datetime.now(timezone.utc) - timedelta(days=max(int(days), 30) + 20)
+        dl_kwargs["start"] = start_dt.strftime("%Y-%m-%d")
 
     bundle: dict[str, list[dict[str, Any]]] = {}
     try:
-        df = yf.download(
-            tickers=list(yf_map.keys()),
-            period=period,
-            interval="1d",
-            group_by="ticker",
-            auto_adjust=True,
-            progress=False,
-            threads=True,
-        )
+        df = yf.download(**dl_kwargs)
     except Exception as exc:  # noqa: BLE001
         logger.warning("yfinance batch download failed: %s", exc)
         return {}
@@ -297,7 +311,8 @@ def fetch_us_ohlcv_bundle(
                 continue
             sub = sub.dropna(subset=["Close"])
             bars: list[dict[str, Any]] = []
-            for ts, row in sub.tail(days).iterrows():
+            sub_slice = sub if (start_date or end_date) else sub.tail(days)
+            for ts, row in sub_slice.iterrows():
                 bars.append(
                     {
                         "date": str(ts.date()) if hasattr(ts, "date") else str(ts)[:10],

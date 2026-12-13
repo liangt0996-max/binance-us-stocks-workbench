@@ -1018,7 +1018,9 @@ class RunPositionMgmtRequest(BaseModel):
     initial_cash_usdc: float = Field(default=10000.0, ge=100.0, le=100_000_000.0)
     fee_bps: float = Field(default=6.0, ge=0.0, le=200.0)
     slippage_bps: float = Field(default=4.0, ge=0.0, le=200.0)
-    days: int = Field(default=365, ge=60, le=1095)
+    days: int = Field(default=365, ge=60, le=3650)
+    start_date: str | None = Field(default=None, description="自定义回测开始日期 YYYY-MM-DD")
+    end_date: str | None = Field(default=None, description="自定义回测结束日期 YYYY-MM-DD")
     capital_flow: PositionMgmtCapitalFlowSpec | None = None
 
 
@@ -1039,6 +1041,8 @@ def api_run_position_mgmt(req: RunPositionMgmtRequest) -> dict[str, Any]:
             fee_bps=req.fee_bps,
             slippage_bps=req.slippage_bps,
             days=req.days,
+            start_date=req.start_date,
+            end_date=req.end_date,
             capital_flow=req.capital_flow.model_dump() if req.capital_flow else None,
         )
     except ValueError as exc:

@@ -864,3 +864,45 @@ def test_tokenized_24x7_paper_trading_and_rebalance_reconcile(tmp_path):
     rec = reconcile_auto_trade_fills(data_dir=tmp_path)
     assert rec["paper_trade_count"] == 4
     assert "checked_at" in rec
+
+
+def test_position_mgmt_custom_date_range_and_no_lookahead_bfill():
+    """Verify explicit start_date/end_date slicing, data_audit coverage, and no future-price bfill."""
+    import pandas as pd
+    import numpy as np
+    from app.binance_equity.position_mgmt_engine import run_position_mgmt_backtest
+
+    dates = pd.date_range("2024-01-02", periods=160, freq="B")
+    rng = np.random.default_rng(7)
+    def mk(start_idx=0):
+        idx = dates[start_idx:]
+        close = 100.0 * np.cumprod(1.0 + rng.normal(0.0005, 0.01, len(idx)))
+        return pd.DataFrame({
+            "open": close, "high": close * 1.01, "low": close * 0.99,
+            "close": close, "volume": np.full(len(idx), 1_000_000.0),
+        }, index=idx)
+
+    # LATE lists 60 business days after start -> must trigger coverage warning and NOT bfill
+    ohlcv_map = {"QQQ": mk(0), "SPY": mk(0), "LATE": mk(60)}
+    res = run_position_mgmt_backtest(
+        strategy_pool=[{
+            "name": "test_sub",
+            "factor_type": "momentum",
+            "lookback_days": 10,
+            "hold_days": 5,
+            "top_n": 2,
+            "cap_weight": 1.0,
+            "symbols": ["QQQ", "LATE"],
+        }],
+        start_date="2024-01-15",
+        end_date="2024-07-31",
+        ohlcv_map=ohlcv_map,
+    )
+    audit = res["data_audit"]
+    assert audit["adjusted"] is True
+    assert audit["no_lookahead_bfill"] is True
+    assert audit["start_date"] >= "2024-01-15"
+    assert audit["end_date"] <= "2024-07-31"
+    late_info = next(x for x in audit["symbols_detail"] if x["symbol"] == "LATE")
+    assert late_info["missing_days"] > 0
+    assert any("LATE" in w for w in audit["warnings"])
