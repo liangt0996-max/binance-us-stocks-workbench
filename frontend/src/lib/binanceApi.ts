@@ -417,7 +417,25 @@ export const binanceApi = {
     binanceFetch<USBacktestRunReport>('/api/binance/us-backtest/run', {
       method: 'POST',
       body: JSON.stringify(body),
-    })
+    }),
+
+  getPositionMgmtPresets: () =>
+    binanceFetch<PositionMgmtCatalogResponse>('/api/binance/position-mgmt/presets'),
+  runPositionMgmtBacktest: (body: {
+    strategy_pool: PositionMgmtSubStrategySpec[]
+    position_strategy?: string
+    rotation_lookback?: number
+    rate_limit?: number
+    initial_cash_usdc?: number
+    fee_bps?: number
+    slippage_bps?: number
+    days?: number
+    capital_flow?: PositionMgmtCapitalFlowSpec
+  }) =>
+    binanceFetch<PositionMgmtRunReport>('/api/binance/position-mgmt/run', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 export interface AutoTradeConfig {
@@ -690,5 +708,127 @@ export interface USBacktestRunReport {
     notional_usd: number
     pnl_usd: number
     reason: string
+  }>
+}
+
+
+export interface PositionMgmtSubStrategySpec {
+  name: string
+  factor_type: string
+  lookback_days: number
+  hold_days: number
+  top_n: number
+  cap_weight: number
+  exit_cooldown: number
+  max_hold_days: number
+  re_timing_ma: number
+  symbols?: string[]
+}
+
+export interface PositionMgmtCapitalFlowSpec {
+  name: 'none' | 'DrawdownAdd' | 'ScheduledDCA' | string
+  dd_threshold?: number
+  original_ratio?: number
+  period_days?: number
+  amount_usdc?: number
+}
+
+export interface PositionMgmtPreset {
+  id: string
+  name: string
+  description: string
+  position_strategy: string
+  rotation_lookback: number
+  rate_limit: number
+  initial_cash_usdc: number
+  fee_bps: number
+  slippage_bps: number
+  days: number
+  capital_flow?: PositionMgmtCapitalFlowSpec
+  strategy_pool: PositionMgmtSubStrategySpec[]
+}
+
+export interface PositionMgmtCatalogResponse {
+  framework_version: string
+  framework_installed: boolean
+  modules: {
+    positions: string[]
+    signals: string[]
+    capital_flows: string[]
+    factors: string[]
+  }
+  default_universe: string[]
+  presets: PositionMgmtPreset[]
+}
+
+export interface PositionMgmtRunReport {
+  framework: string
+  generated_at: string
+  period: { start_date: string; end_date: string; trading_days: number }
+  config: Record<string, unknown>
+  metrics: {
+    cumulative_nav: number
+    final_equity_usdc: number
+    total_invested_usdc: number
+    net_profit_usdc: number
+    total_return_pct: number
+    annual_return_pct: number
+    max_drawdown_pct: number
+    max_dd_start: string
+    max_dd_end: string
+    calmar_ratio: number
+    ulcer_index: number
+    return_to_ulcer: number
+    sharpe_ratio: number
+    win_rate_pct: number
+    profit_loss_ratio: number
+    max_consec_win: number
+    max_consec_loss: number
+    volatility_ann_pct: number
+    spy_return_pct: number
+    excess_return_pct: number
+  }
+  sub_strategies: Array<{
+    index: number
+    name: string
+    factor_type: string
+    cap_weight: number
+    re_timing_ma: number
+    final_nav: number
+    total_return_pct: number
+    max_drawdown_pct: number
+    active_ratio_pct: number
+  }>
+  capital_flow_events: Array<{
+    date: string
+    rule: string
+    type: string
+    amount_usdc: number
+    nav: number
+    drawdown_pct: number | null
+  }>
+  yearly_returns: Array<{ period: string; return_pct: number }>
+  monthly_returns: Array<{ period: string; return_pct: number }>
+  latest_holdings: Array<{
+    symbol: string
+    token_symbol: string
+    weight_pct: number
+    target_usdc: number
+    last_price: number
+    trading_hours: string
+    quote_asset: string
+  }>
+  curve: Array<{
+    date: string
+    nav: number
+    spy_nav: number
+    equity_usdc: number
+    invested_usdc: number
+    drawdown_pct: number
+    position_ratio_pct: number
+    holding_count: number
+    max_single_weight_pct: number
+    cash_flow_usdc: number
+    sub_navs: Record<string, number>
   }>
 }

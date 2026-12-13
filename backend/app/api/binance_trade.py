@@ -977,3 +977,69 @@ def api_run_us_framework_backtest(req: RunUSFrameworkBacktestRequest) -> dict[st
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ================================================================
+# Position Mgmt v2.3.0 美股代币化组合仓位管理回测接口
+# ================================================================
+
+from app.binance_equity.position_mgmt_engine import (
+    get_position_mgmt_catalog,
+    run_position_mgmt_backtest,
+)
+
+
+class PositionMgmtSubStrategySpec(BaseModel):
+    name: str = Field(default="子策略")
+    factor_type: str = Field(default="momentum", description="momentum / ma_trend / low_vol / mean_reversion / only_symbol")
+    lookback_days: int = Field(default=20, ge=2, le=250)
+    hold_days: int = Field(default=5, ge=1, le=90)
+    top_n: int = Field(default=3, ge=1, le=30)
+    cap_weight: float = Field(default=1.0, ge=0.0, le=10.0)
+    exit_cooldown: int = Field(default=0, ge=0, le=60)
+    max_hold_days: int = Field(default=0, ge=0, le=365)
+    re_timing_ma: int = Field(default=0, ge=0, le=250)
+    symbols: list[str] | None = None
+
+
+class PositionMgmtCapitalFlowSpec(BaseModel):
+    name: str = Field(default="none", description="none / DrawdownAdd / ScheduledDCA")
+    dd_threshold: float = Field(default=0.12, ge=0.01, le=0.9)
+    original_ratio: float = Field(default=0.30, ge=0.01, le=5.0)
+    period_days: int = Field(default=20, ge=1, le=250)
+    amount_usdc: float = Field(default=500.0, ge=1.0, le=1_000_000.0)
+
+
+class RunPositionMgmtRequest(BaseModel):
+    strategy_pool: list[PositionMgmtSubStrategySpec]
+    position_strategy: str = Field(default="FixedRatioStrategy", description="FixedRatioStrategy / RotationStrategy")
+    rotation_lookback: int = Field(default=20, ge=2, le=120)
+    rate_limit: float = Field(default=0.35, ge=0.0, le=1.0)
+    initial_cash_usdc: float = Field(default=10000.0, ge=100.0, le=100_000_000.0)
+    fee_bps: float = Field(default=6.0, ge=0.0, le=200.0)
+    slippage_bps: float = Field(default=4.0, ge=0.0, le=200.0)
+    days: int = Field(default=365, ge=60, le=1095)
+    capital_flow: PositionMgmtCapitalFlowSpec | None = None
+
+
+@router.get("/position-mgmt/presets")
+def api_position_mgmt_presets() -> dict[str, Any]:
+    return get_position_mgmt_catalog()
+
+
+@router.post("/position-mgmt/run")
+def api_run_position_mgmt(req: RunPositionMgmtRequest) -> dict[str, Any]:
+    try:
+        return run_position_mgmt_backtest(
+            strategy_pool=[s.model_dump() for s in req.strategy_pool],
+            position_strategy=req.position_strategy,
+            rotation_lookback=req.rotation_lookback,
+            rate_limit=req.rate_limit,
+            initial_cash_usdc=req.initial_cash_usdc,
+            fee_bps=req.fee_bps,
+            slippage_bps=req.slippage_bps,
+            days=req.days,
+            capital_flow=req.capital_flow.model_dump() if req.capital_flow else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

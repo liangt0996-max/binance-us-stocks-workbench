@@ -660,3 +660,88 @@ def test_us_python_strategy_and_backtest_framework_end_to_end(tmp_path):
     assert bt_res["metrics"]["trade_count"] >= 1
     assert len(bt_res["equity_curve"]) == 30
     assert bt_res["trades"][0]["token_symbol"].endswith("B")
+
+
+def test_position_mgmt_v23_engine_full_pipeline():
+    import numpy as np
+    import pandas as pd
+    from app.binance_equity.position_mgmt_engine import (
+        get_position_mgmt_catalog,
+        run_position_mgmt_backtest,
+    )
+
+    catalog = get_position_mgmt_catalog()
+    assert catalog["framework_installed"] is True
+    assert "FixedRatioStrategy" in catalog["modules"]["positions"]
+    assert "RotationStrategy" in catalog["modules"]["positions"]
+    assert "DrawdownAdd" in catalog["modules"]["capital_flows"]
+    assert "ScheduledDCA" in catalog["modules"]["capital_flows"]
+    assert "MovingAverage" in catalog["modules"]["signals"]
+    assert len(catalog["presets"]) >= 3
+
+    # Build deterministic synthetic 160-day OHLCV map with a drawdown dip to test DrawdownAdd
+    dates = pd.bdate_range("2025-01-02", periods=160)
+    t = np.arange(160, dtype=float)
+    dip = np.where((t >= 50) & (t <= 75), 1.0 - 0.22 * np.sin((t - 50) / 25.0 * np.pi), 1.0)
+    ohlcv_map = {
+        "NVDA": pd.DataFrame({"close": 100.0 * (1.0 + 0.0025 * t) * dip}, index=dates),
+        "AAPL": pd.DataFrame({"close": 180.0 * (1.0 + 0.0012 * t) * dip}, index=dates),
+        "MSFT": pd.DataFrame({"close": 380.0 * (1.0 + 0.0015 * t) * dip}, index=dates),
+        "SPY": pd.DataFrame({"close": 500.0 * (1.0 + 0.0008 * t)}, index=dates),
+    }
+
+    res = run_position_mgmt_backtest(
+        strategy_pool=[
+            {
+                "name": "动量子策略",
+                "factor_type": "momentum",
+                "lookback_days": 10,
+                "hold_days": 5,
+                "top_n": 2,
+                "cap_weight": 0.6,
+                "exit_cooldown": 1,
+                "max_hold_days": 20,
+                "re_timing_ma": 15,
+                "symbols": ["NVDA", "AAPL", "MSFT"],
+            },
+            {
+                "name": "低波防御",
+                "factor_type": "low_vol",
+                "lookback_days": 10,
+                "hold_days": 5,
+                "top_n": 1,
+                "cap_weight": 0.4,
+                "re_timing_ma": 0,
+                "symbols": ["AAPL", "MSFT", "SPY"],
+            },
+        ],
+        position_strategy="FixedRatioStrategy",
+        rate_limit=0.5,
+        initial_cash_usdc=10000.0,
+        capital_flow={"name": "DrawdownAdd", "dd_threshold": 0.10, "original_ratio": 0.25},
+        ohlcv_map=ohlcv_map,
+    )
+
+    assert res["metrics"]["cumulative_nav"] > 0
+    assert res["metrics"]["ulcer_index"] >= 0
+    assert res["metrics"]["total_invested_usdc"] >= 10000.0
+    assert len(res["sub_strategies"]) == 2
+    assert len(res["curve"]) == 160
+    assert len(res["latest_holdings"]) >= 1
+    assert all(h["trading_hours"] == "24x7" for h in res["latest_holdings"])
+    assert any(h["token_symbol"].endswith("B") for h in res["latest_holdings"])
+
+    # Also test RotationStrategy + ScheduledDCA
+    res_rot = run_position_mgmt_backtest(
+        strategy_pool=[
+            {"name": "S1", "factor_type": "momentum", "lookback_days": 10, "hold_days": 5, "top_n": 1, "symbols": ["NVDA", "AAPL"]},
+            {"name": "S2", "factor_type": "low_vol", "lookback_days": 10, "hold_days": 5, "top_n": 1, "symbols": ["MSFT", "SPY"]},
+        ],
+        position_strategy="RotationStrategy",
+        rotation_lookback=10,
+        initial_cash_usdc=10000.0,
+        capital_flow={"name": "ScheduledDCA", "period_days": 30, "amount_usdc": 500.0},
+        ohlcv_map=ohlcv_map,
+    )
+    assert len(res_rot["capital_flow_events"]) == 5
+    assert res_rot["metrics"]["total_invested_usdc"] == 12500.0

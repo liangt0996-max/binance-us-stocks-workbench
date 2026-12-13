@@ -1,18 +1,24 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookmarkCheck, Code2, FlaskConical, Info, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, BookmarkCheck, Code2, FlaskConical, Info, Layers, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
 import { StrategyBacktest } from './backtest/StrategyBacktest'
 import { USBacktestFrameworkPanel } from '@/components/binance/USBacktestFrameworkPanel'
+import { PositionMgmtBacktestPanel } from '@/components/binance/PositionMgmtBacktestPanel'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 
-type Tab = 'python-us' | 'strategy' | 'robustness'
+type Tab = 'position-mgmt' | 'python-us' | 'strategy' | 'robustness'
 
 const MODES: Record<Tab, { title: string; subtitle: string; icon: typeof FlaskConical }> = {
+  'position-mgmt': {
+    title: '仓位管理 v2.3',
+    subtitle: '多子策略组合 · 均线再择时 · 基金净值法加减仓 · 24×7 美股代币',
+    icon: Layers,
+  },
   'python-us': {
     title: '美股 Python 框架',
     subtitle: '导入自研 Python 回测框架 · 24×7 美股代币',
@@ -104,7 +110,7 @@ export function Backtest() {
 
   const activeTab: Tab = requestedTab && requestedTab in MODES
     ? requestedTab as Tab
-    : 'python-us'
+    : 'position-mgmt'
 
   const changeTab = (tab: Tab) => {
     const next = new URLSearchParams(searchParams)
@@ -167,6 +173,7 @@ export function Backtest() {
             <strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。
           </span>
         </p>
+        {activeTab === 'position-mgmt' && <PositionMgmtBacktestPanel />}
         {activeTab === 'python-us' && <USBacktestFrameworkPanel />}
         {activeTab === 'strategy' && (
           <StrategyBacktest
