@@ -463,15 +463,19 @@ def test_native_quantclass_live_trading_runner_and_zero_omission_factors(tmp_pat
     missing = validate_local_data_path(str(tmp_path / "does_not_exist"), kind="trading")
     assert missing["exists"] is False
 
-    # 2. Existing realtime data directory check
+    # 2. Existing realtime data directory check (strict BMAC subdirs: preprocess_1h_resample + exginfo)
     rt_dir = tmp_path / "coin_realtime_data"
     rt_dir.mkdir()
     (rt_dir / "spot").mkdir()
-    (rt_dir / "swap").mkdir()
+    not_ready = validate_local_data_path(str(rt_dir), kind="trading")
+    assert not_ready["exists"] is True
+    assert not_ready["ready"] is False
+    (rt_dir / "preprocess_1h_resample").mkdir()
+    (rt_dir / "exginfo").mkdir()
     ok = validate_local_data_path(str(rt_dir), kind="trading")
     assert ok["exists"] is True
     assert ok["ready"] is True
-    assert "spot" in ok["expected_matched"]
+    assert set(ok["expected_matched"]) == {"preprocess_1h_resample", "exginfo"}
 
     # 3. Preset -> native strategy_pool mapping supports 1H & position strategies
     name, strategy_cfg, pool = _preset_to_native_strategy_pool("crypto_82694_qinyueyin", hold_period="1H")

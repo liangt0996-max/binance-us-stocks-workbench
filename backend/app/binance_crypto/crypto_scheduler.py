@@ -115,7 +115,7 @@ def run_scheduler_cycle_now(
                     leverage=float(state.get("leverage") or preset.get("leverage", 0.5)),
                     source_strategy=f"scheduler:{eff_preset}",
                 )
-                executed_count = len(reb.get("trades", []))
+                executed_count = int(reb.get("executed_count", len(reb.get("executed_trades", []))))
                 detail = f"模拟盘自动调仓完成，执行 {executed_count} 笔，目标持仓 {len(target_weights)} 个币种"
             elif eff_mode == "dry_run":
                 diff = build_live_reconcile_diff(target_weights)

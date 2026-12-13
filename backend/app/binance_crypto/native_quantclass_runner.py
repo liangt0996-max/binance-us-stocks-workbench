@@ -1,15 +1,17 @@
-"""Native Quantclass Live Trading Subprocess Runner for untouched ``position_mgmt_trading`` (v2.4.1).
+"""Native Quantclass Live & Simulate Subprocess Runner for untouched ``position_mgmt_trading`` (v2.4.1).
 
-Executes the user's EXACT original live trading framework under
+Executes the user's EXACT original trading framework under
 ``backend/frameworks/position_mgmt_trading/startup.py`` with ZERO modifications:
-- Reads local Quantclass realtime data (``realtime_data_path``) directly from disk.
-- Materializes a complete isolated overlay directory containing unified ``factors/``, ``sections/``,
-  ``positions/``, ``signals/``, and ``accounts/`` packages from ALL uploaded Quantclass bundles
-  (including ``PctChange``, all 69 momentum factors, ``08_82694``, ``06_75107``, ``OtherMarketNewCoin`` /
-  ``其他市场新币``, and ``ClassicTwoRiskResidual``) and exports it on ``PYTHONPATH`` so every
-  ``ProcessPoolExecutor`` worker and child ``account_exec.py`` process on Windows/macOS/Linux
-  resolves 100% of coin-selection AND position-management factors with zero omissions.
-- Runs a strict pre-flight zero-omission dependency audit before spawning live trading.
+- Unified Paper = Live engine: ``is_simulate`` controls the ONLY fork at the order execution gate
+  (``debug`` = dry-run target printout, ``simulate`` = native paper trading with identical strategies/factors,
+  ``none`` = real Binance live orders).
+- Uses untouched ``position_mgmt_trading/config.py``'s native ``config.json`` override hook inside an
+  isolated runtime directory so ``bmac_data_path`` (``preprocess_1h_resample``), ``bmac_exginfo_path``
+  (``exginfo``), and ``data_source_dict`` are computed natively from the user's ``realtime_data_path``
+  without triggering premature ``exit()`` on the hardcoded default Windows path.
+- Materializes complete ``factors/``, ``sections/``, ``positions/``, ``signals/``, and ``accounts/``
+  packages on ``PYTHONPATH`` so every parent and Windows ``spawn`` child worker resolves 100% of
+  coin-selection AND position-management factors with zero omissions.
 """
 from __future__ import annotations
 
@@ -91,7 +93,6 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
         if not init_f.exists():
             init_f.write_text("# Auto-generated isolated overlay package\n", encoding="utf-8")
 
-    # 1. Merge ALL time-series / OHLCV / BTC-relative / filter factors
     factor_sources: List[Tuple[Path, bool]] = [
         (primary_framework_dir / "factors", False),
         (POSITION_MGMT_TRADING_DIR / "factors", False),
@@ -119,14 +120,12 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
             seen_factors.add(stem)
             available_factors.append(stem)
 
-    # Synthesize OtherMarketNewCoin.py AND its Chinese alias 其他市场新币.py (used by 06_75107)
     for alias in ("OtherMarketNewCoin", "其他市场新币"):
         if alias not in seen_factors:
             (factors_dir / f"{alias}.py").write_text(_OTHER_MARKET_NEW_COIN_CODE, encoding="utf-8")
             seen_factors.add(alias)
             available_factors.append(alias)
 
-    # 2. Merge ALL cross-sectional factors into sections/
     section_sources = [
         primary_framework_dir / "sections",
         POSITION_MGMT_TRADING_DIR / "sections",
@@ -147,7 +146,6 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
             seen_sections.add(stem)
             available_sections.append(stem)
 
-    # 3. Copy positions/ and signals/ from primary live framework
     def _copy_pkg(src_dir: Path, dst_dir: Path) -> List[str]:
         names: List[str] = []
         if not src_dir.is_dir():
@@ -251,21 +249,34 @@ def audit_native_strategy_factors(
 
 
 def validate_local_data_path(path_str: str, kind: str = "trading") -> Dict[str, Any]:
-    """Validate a local Quantclass realtime data directory without loading it into RAM."""
+    """Validate a local Quantclass BMAC realtime data directory strictly matching ``position_mgmt_trading/config.py``."""
     raw = str(path_str or "").strip()
     if not raw:
-        return {"exists": False, "path": "", "summary": "路径为空，请填写本机 Quantclass 实时数据目录路径", "files": []}
+        return {
+            "exists": False,
+            "ready": False,
+            "path": "",
+            "expected_matched": [],
+            "summary": "路径为空，请填写本机 Quantclass 实时数据中心（BMAC）输出目录路径",
+            "files": [],
+        }
     p = Path(raw).expanduser()
     if not p.exists() or not p.is_dir():
         return {
             "exists": False,
+            "ready": False,
             "path": str(p),
+            "expected_matched": [],
             "summary": f"本机目录不存在：{p}（请确认已在本机启动工作台并填写正确磁盘路径）",
             "files": [],
         }
 
-    expected = ["spot", "swap", "data_ready"]
-    found_expected = [name for name in expected if (p / name).exists()]
+    # Exact subdirectories required by untouched position_mgmt_trading/config.py lines 253-277
+    required = ["preprocess_1h_resample", "exginfo"]
+    found_expected = [name for name in required if (p / name).exists()]
+    missing_req = [name for name in required if name not in found_expected]
+    ready = len(missing_req) == 0
+
     sample_files: List[Dict[str, Any]] = []
     total_size_mb = 0.0
     try:
@@ -277,18 +288,20 @@ def validate_local_data_path(path_str: str, kind: str = "trading") -> Dict[str, 
     except Exception:
         pass
 
+    summary = (
+        f"BMAC 实时数据目录就绪：已检测到 {', '.join(found_expected)}（满足原版 position_mgmt_trading 启动条件）"
+        if ready
+        else f"目录存在，但缺少原版实盘必需的子目录：{', '.join(missing_req)}（请先启动 Quantclass 实时数据中心完成数据初始化）"
+    )
+
     return {
         "exists": True,
+        "ready": ready,
         "path": str(p),
         "expected_matched": found_expected,
-        "ready": len(found_expected) > 0 or len(sample_files) > 0,
         "sample_total_mb": round(total_size_mb, 2),
         "files": sample_files[:12],
-        "summary": (
-            f"目录有效，已检测到实时数据目录项: {', '.join(found_expected)}（本机直读，零网络上传）"
-            if found_expected
-            else f"目录存在（含 {len(sample_files)} 项），请确认目录内包含 Quantclass 实时数据"
-        ),
+        "summary": summary,
     }
 
 
@@ -374,11 +387,14 @@ def get_native_trading_status() -> Dict[str, Any]:
     global _TRADING_PROC
     meta: Dict[str, Any] = {
         "realtime_data_path": "",
-        "is_simulate": "debug",
+        "is_simulate": "simulate",
         "exchange_name": "binance",
         "preset_id": "crypto_82694_qinyueyin",
         "hold_period": "1H",
         "leverage": 0.5,
+        "position_strategy": "FixedRatioStrategy",
+        "rotation_factor": "PctChange",
+        "rotation_param": 24,
         "started_at": None,
         "factor_audit": None,
     }
@@ -420,12 +436,15 @@ def get_native_trading_status() -> Dict[str, Any]:
 
 def start_native_trading(
     realtime_data_path: str,
-    is_simulate: str = "debug",
+    is_simulate: str = "simulate",
     exchange_name: str = "binance",
     preset_id: str = "crypto_82694_qinyueyin",
     hold_period: str = "1H",
     leverage: float = 0.5,
     confirm_real_trading: bool = False,
+    position_strategy: str = "FixedRatioStrategy",
+    rotation_factor: str = "PctChange",
+    rotation_param: int = 24,
 ) -> Dict[str, Any]:
     """Spawn the untouched ``backend/frameworks/position_mgmt_trading/startup.py`` as a managed subprocess."""
     global _TRADING_PROC
@@ -434,10 +453,12 @@ def start_native_trading(
 
     sim_mode = is_simulate.strip().lower()
     if sim_mode not in ("debug", "simulate", "none"):
-        raise ValueError("is_simulate 仅支持 debug（预演）/ simulate（模拟盘）/ none（实盘）")
+        raise ValueError("is_simulate 仅支持 debug（预演）/ simulate（原版模拟盘）/ none（真实实盘）")
 
     check = validate_local_data_path(realtime_data_path, kind="trading")
     if not check["exists"]:
+        raise ValueError(check["summary"])
+    if not check["ready"]:
         raise ValueError(check["summary"])
 
     creds = _load_binance_credentials()
@@ -449,7 +470,7 @@ def start_native_trading(
 
     with _LOCK:
         if _TRADING_PROC is not None and _TRADING_PROC.poll() is None:
-            raise ValueError("原生实盘引擎进程已在运行中，请先停止后再重新启动")
+            raise ValueError("原生实盘/模拟盘引擎进程已在运行中，请先停止后再重新启动")
 
     NATIVE_TRADING_ROOT.mkdir(parents=True, exist_ok=True)
     runtime_dir = NATIVE_TRADING_ROOT / "runtime"
@@ -458,13 +479,33 @@ def start_native_trading(
     accounts_dir.mkdir(parents=True, exist_ok=True)
 
     inventory = _materialize_native_overlay_packages(runtime_dir, POSITION_MGMT_TRADING_DIR)
-    _, strat_cfg, strat_pool = _preset_to_native_strategy_pool(preset_id, hold_period=hold_period, leverage=leverage)
+    _, strat_cfg, strat_pool = _preset_to_native_strategy_pool(
+        preset_id,
+        hold_period=hold_period,
+        leverage=leverage,
+        position_strategy=position_strategy,
+        rotation_factor=rotation_factor,
+        rotation_param=rotation_param,
+    )
 
     factor_audit = audit_native_strategy_factors(strat_cfg, strat_pool, inventory)
     if not factor_audit["all_present"]:
         raise ValueError(
-            "实盘策略因子完整性校验未通过，已拦截启动：" + "；".join(factor_audit["missing_items"])
+            "策略因子完整性校验未通过，已拦截启动：" + "；".join(factor_audit["missing_items"])
         )
+
+    resolved_rt_path = str(Path(realtime_data_path).expanduser())
+
+    # Write native config.json in runtime_dir — untouched position_mgmt_trading/config.py natively
+    # loads config.json at line 126 BEFORE validating bmac_data_path & bmac_exginfo_path at line 275!
+    runtime_cfg_json = {
+        "realtime_data_path": resolved_rt_path,
+        "exchange_data_paths": {exchange_name.lower(): resolved_rt_path},
+        "is_simulate": sim_mode,
+    }
+    (runtime_dir / "config.json").write_text(
+        json.dumps(runtime_cfg_json, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
 
     acct_cfg = {
         "apiKey": creds.get("api_key", ""),
@@ -490,9 +531,20 @@ def start_native_trading(
     ]
     account_file.write_text("\n".join(account_lines) + "\n", encoding="utf-8")
 
+    # Overlay config.py patches path_kit.get_file_path('config.json') BEFORE exec_module(_orig),
+    # so untouched position_mgmt_trading/config.py natively uses resolved_rt_path & sim_mode without exit()!
     override_lines = [
         "import importlib.util as _ilu",
         "from pathlib import Path as _Path",
+        "import core.utils.path_kit as _pk",
+        f"_RUNTIME_DIR = _Path({str(runtime_dir)!r})",
+        "_orig_get_file_path = _pk.get_file_path",
+        "def _overlay_get_file_path(*paths, as_path_type=False, **kwargs):",
+        "    if paths == ('config.json',):",
+        "        p = _RUNTIME_DIR / 'config.json'",
+        "        return p if as_path_type else str(p)",
+        "    return _orig_get_file_path(*paths, as_path_type=as_path_type, **kwargs)",
+        "_pk.get_file_path = _overlay_get_file_path",
         f"_orig_cfg_path = _Path({str(POSITION_MGMT_TRADING_DIR / 'config.py')!r})",
         "_spec = _ilu.spec_from_file_location('_orig_pmt_config', str(_orig_cfg_path))",
         "_orig = _ilu.module_from_spec(_spec)",
@@ -500,9 +552,6 @@ def start_native_trading(
         "for _k in dir(_orig):",
         "    if not _k.startswith('__'):",
         "        globals()[_k] = getattr(_orig, _k)",
-        f"realtime_data_path = {str(Path(realtime_data_path).expanduser())!r}",
-        f"is_simulate = {sim_mode!r}",
-        f"is_debug = {sim_mode != 'none'!r}",
         f"exchange_name = {exchange_name.lower()!r}",
         f"leverage = {float(leverage)!r}",
     ]
@@ -548,8 +597,8 @@ def _overlay_run_account_exec(account_path, run_time, *args):
 _am.run_account_exec = _overlay_run_account_exec
 
 print(
-    f"[Workbench] Live Factor & Position-Mgmt Audit OK: "
-    f"available_factors={factor_audit['total_available_factors']}, "
+    f"[Workbench] Factor & Position-Mgmt Audit OK: "
+    f"mode={sim_mode}, available_factors={factor_audit['total_available_factors']}, "
     f"coin_factors={factor_audit['coin_factors']}, "
     f"position_factors={factor_audit['position_factors']}",
     flush=True,
@@ -561,12 +610,15 @@ runpy.run_path({str(POSITION_MGMT_TRADING_DIR / "startup.py")!r}, run_name="__ma
     wrapper_path.write_text(wrapper_code, encoding="utf-8")
 
     meta = {
-        "realtime_data_path": str(Path(realtime_data_path).expanduser()),
+        "realtime_data_path": resolved_rt_path,
         "is_simulate": sim_mode,
         "exchange_name": exchange_name.lower(),
         "preset_id": preset_id,
         "hold_period": hold_period,
         "leverage": leverage,
+        "position_strategy": position_strategy,
+        "rotation_factor": rotation_factor,
+        "rotation_param": rotation_param,
         "factor_audit": factor_audit,
         "started_at": _utc_now(),
     }

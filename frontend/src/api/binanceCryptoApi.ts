@@ -359,6 +359,17 @@ export interface NativePathCheckResult {
   summary: string
 }
 
+export interface NativeFactorAudit {
+  all_present: boolean
+  missing_items: string[]
+  coin_factors: string[]
+  position_factors: string[]
+  position_strategies: string[]
+  timing_signals?: string[]
+  total_available_factors?: number
+  total_available_sections?: number
+}
+
 export interface NativeTradingStatus {
   framework_present: boolean
   running: boolean
@@ -370,6 +381,10 @@ export interface NativeTradingStatus {
   preset_id: string
   hold_period: string
   leverage: number
+  position_strategy?: 'FixedRatioStrategy' | 'RotationStrategy' | string
+  rotation_factor?: string
+  rotation_param?: number
+  factor_audit?: NativeFactorAudit | null
   started_at: string | null
   logs_tail: string
 }
@@ -578,6 +593,9 @@ export const binanceCryptoApi = {
     hold_period: string
     leverage: number
     confirm_real_trading?: boolean
+    position_strategy?: 'FixedRatioStrategy' | 'RotationStrategy'
+    rotation_factor?: string
+    rotation_param?: number
   }) =>
     fetchJson<NativeTradingStatus>('/api/binance/crypto/native/trading/start', {
       method: 'POST',

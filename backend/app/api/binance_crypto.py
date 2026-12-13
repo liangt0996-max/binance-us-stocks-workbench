@@ -478,12 +478,15 @@ class NativePathCheckRequest(BaseModel):
 
 class NativeTradingStartRequest(BaseModel):
     realtime_data_path: str
-    is_simulate: str = "debug"
+    is_simulate: str = "simulate"
     exchange_name: str = "binance"
     preset_id: str = "crypto_82694_qinyueyin"
     hold_period: str = "1H"
     leverage: float = 0.5
     confirm_real_trading: bool = False
+    position_strategy: str = "FixedRatioStrategy"
+    rotation_factor: str = "PctChange"
+    rotation_param: int = 24
 
 
 @router.post("/native/check-path")
@@ -510,6 +513,9 @@ def post_native_trading_start(req: NativeTradingStartRequest) -> Dict[str, Any]:
             hold_period=req.hold_period,
             leverage=req.leverage,
             confirm_real_trading=req.confirm_real_trading,
+            position_strategy=req.position_strategy,
+            rotation_factor=req.rotation_factor,
+            rotation_param=req.rotation_param,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
