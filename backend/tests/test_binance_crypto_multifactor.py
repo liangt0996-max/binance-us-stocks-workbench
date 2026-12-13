@@ -164,3 +164,66 @@ def test_multi_factor_backtest_with_mocked_market_data(monkeypatch):
     assert res_ls["config"]["direction"] == "long_short"
     assert len(res_ls["factor_diagnostics"]) == 3
     assert any(d["is_cross"] for d in res_ls["factor_diagnostics"])
+
+
+def test_crypto_paper_long_short_and_rebalance(tmp_path):
+    from app.binance_crypto.crypto_client import submit_crypto_live_order
+    from app.binance_crypto.crypto_paper import (
+        get_crypto_paper_summary,
+        place_crypto_paper_order,
+        rebalance_crypto_paper_to_weights,
+        reset_crypto_paper_account,
+    )
+
+    ledger = tmp_path / "crypto_paper.json"
+    s0 = reset_crypto_paper_account(initial_usdt=10000.0, ledger_path=ledger)
+    assert s0["equity_usdt"] == 10000.0
+
+    # Open SHORT on swap (pure-short strategy leg)
+    r1 = place_crypto_paper_order(
+        symbol="SOL-USDT",
+        market_type="swap",
+        side="SELL",
+        notional_usdt=2000.0,
+        leverage=2.0,
+        price_override=200.0,
+        ledger_path=ledger,
+    )
+    assert r1["trade"]["side"] == "SELL"
+    assert len(r1["summary"]["positions"]) == 1
+    assert r1["summary"]["positions"][0]["side"] == "SHORT"
+    assert r1["summary"]["positions"][0]["qty"] == 10.0
+
+    # Price drops from 200 -> 180 => SHORT gains +200 USDT unrealized
+    s_mark = get_crypto_paper_summary(price_overrides={"SOL-USDT": 180.0}, ledger_path=ledger)
+    assert s_mark["unrealized_pnl_usdt"] == 200.0
+
+    # Spot shorting must be rejected
+    with pytest.raises(ValueError, match="现货模式不支持做空"):
+        place_crypto_paper_order(
+            symbol="BTC-USDT",
+            market_type="spot",
+            side="SELL",
+            notional_usdt=1000.0,
+            price_override=80000.0,
+            ledger_path=ledger,
+        )
+
+    # One-click rebalance to signed LONG/SHORT weights
+    reb = rebalance_crypto_paper_to_weights(
+        target_weights={"BTC-USDT": 0.4, "ETH-USDT": -0.3},
+        market_type="swap",
+        leverage=1.0,
+        source_strategy="test_multifactor",
+        price_overrides={"SOL-USDT": 180.0, "BTC-USDT": 80000.0, "ETH-USDT": 3000.0},
+        ledger_path=ledger,
+    )
+    assert reb["executed_count"] == 3  # close SOL, open BTC LONG, open ETH SHORT
+    pos_by_sym = {p["symbol"]: p for p in reb["summary"]["positions"]}
+    assert "SOL-USDT" not in pos_by_sym
+    assert pos_by_sym["BTC-USDT"]["side"] == "LONG"
+    assert pos_by_sym["ETH-USDT"]["side"] == "SHORT"
+    assert reb["summary"]["realized_pnl_usdt"] == 200.0
+
+    # Live order dry_run preview (does not require API key)
+    # Monkeypatch-free check using real price or fallback: just verify dry_run structure via monkeypatch in next test

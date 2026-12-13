@@ -29,6 +29,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { Modal } from '@/components/Modal'
 import { StrategyExecutionPanel } from './StrategyExecutionPanel'
 import { TokenizedPaperPanel } from '@/components/binance/TokenizedPaperPanel'
+import { CryptoPaperAndTradePanel } from '@/components/binance/CryptoPaperAndTradePanel'
 import { executionApi, executionListKey } from './executionClient'
 
 const ORDER_TYPE_LABEL: Record<string, string> = {
@@ -2554,11 +2555,24 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
 
 
 export function Paper() {
-  const [mode, setMode] = useState<'us-24x7' | 'legacy'>('us-24x7')
+  const initialMarket =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('market') === 'crypto'
+      ? 'crypto-24x7'
+      : 'us-24x7'
+  const [mode, setMode] = useState<'crypto-24x7' | 'us-24x7' | 'legacy'>(initialMarket)
   return (
     <div className="flex min-h-full flex-col bg-base">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/60 px-4 py-2">
         <div className="inline-flex items-center gap-1 rounded-btn border border-border bg-base p-0.5">
+          <button
+            type="button"
+            onClick={() => setMode('crypto-24x7')}
+            className={`rounded-[5px] px-3 py-1 text-xs font-medium transition ${
+              mode === 'crypto-24x7' ? 'bg-emerald-600 text-white shadow-sm' : 'text-secondary hover:text-foreground'
+            }`}
+          >
+            币安加密货币 24×7 模拟盘（现货/合约多空）
+          </button>
           <button
             type="button"
             onClick={() => setMode('us-24x7')}
@@ -2579,10 +2593,18 @@ export function Paper() {
           </button>
         </div>
         <span className="text-[11px] text-muted">
-          {mode === 'us-24x7' ? 'USDC 碎股 · 买卖价差撮合 · 24×7 全天候成交' : '传统多账户对比视图'}
+          {mode === 'crypto-24x7'
+            ? 'USDT 保证金 · 支持做多/做空/纯空 · 一键同步多因子回测权重'
+            : mode === 'us-24x7'
+              ? 'USDC 碎股 · 买卖价差撮合 · 24×7 全天候成交'
+              : '传统多账户对比视图'}
         </span>
       </div>
-      {mode === 'us-24x7' ? (
+      {mode === 'crypto-24x7' ? (
+        <main className="min-h-0 flex-1 p-3 lg:p-4">
+          <CryptoPaperAndTradePanel defaultMode="paper" />
+        </main>
+      ) : mode === 'us-24x7' ? (
         <main className="min-h-0 flex-1 p-3 lg:p-4">
           <TokenizedPaperPanel />
         </main>

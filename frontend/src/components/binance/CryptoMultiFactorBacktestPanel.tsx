@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   AlertTriangle,
@@ -129,6 +129,8 @@ export function CryptoMultiFactorBacktestPanel() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [result, setResult] = useState<CryptoBacktestResult | null>(null)
+  const [syncing, setSyncing] = useState(false)
+  const [syncMsg, setSyncMsg] = useState<string | null>(null)
 
   const applyPreset = (p: CryptoPreset) => {
     setSelectedPresetId(p.id)
@@ -247,6 +249,30 @@ export function CryptoMultiFactorBacktestPanel() {
       setLoading(false)
     }
   }
+
+  const handleSyncToPaper = async () => {
+    if (!result || result.latest_positions.length === 0) return
+    setSyncing(true)
+    setSyncMsg(null)
+    try {
+      const weights: Record<string, number> = {}
+      for (const pos of result.latest_positions) {
+        weights[pos.symbol] = pos.weight
+      }
+      const res = await binanceCryptoApi.rebalancePaper({
+        target_weights: weights,
+        market_type: marketType,
+        leverage: Math.max(1, leverage),
+        source_strategy: selectedPresetId || 'custom_multifactor',
+      })
+      setSyncMsg(`已同步 ${res.executed_count} 笔多空目标持仓至加密货币模拟盘（最新净值 ${res.summary.equity_usdt} USDT）`)
+    } catch (err) {
+      setSyncMsg(`同步失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
 
   return (
     <div className="space-y-4">
@@ -792,9 +818,29 @@ export function CryptoMultiFactorBacktestPanel() {
           {/* Latest target weights & Factor diagnostics */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <div className="rounded-lg border border-border bg-surface p-4">
-              <h3 className="mb-2.5 text-xs font-semibold text-foreground">
-                最新目标持仓权重（多/空明细 · 可用于下一步模拟盘/实盘调仓）
-              </h3>
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-foreground">
+                  最新目标持仓权重（多/空明细）
+                </h3>
+                {result.latest_positions.length > 0 && (
+                  <button
+                    type="button"
+                    disabled={syncing}
+                    onClick={handleSyncToPaper}
+                    className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {syncing ? '同步中…' : '一键同步到加密货币模拟盘'}
+                  </button>
+                )}
+              </div>
+              {syncMsg && (
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                  <span>{syncMsg}</span>
+                  <Link to="/paper?market=crypto" className="underline hover:text-white">
+                    查看模拟盘持仓 →
+                  </Link>
+                </div>
+              )}
               {result.latest_positions.length === 0 ? (
                 <p className="text-xs text-secondary">当前处于空仓/择时防守状态。</p>
               ) : (

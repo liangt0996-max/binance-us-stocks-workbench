@@ -1,4 +1,4 @@
-/** Typed API client for Binance Cryptocurrency (Spot + USDT-M Futures) Quantclass Multi-Factor Engine. */
+/** Typed API client for Binance Cryptocurrency (Spot + USDT-M Futures) Multi-Factor, Paper & Live Trading. */
 
 export interface CryptoFactorMeta {
   name: string
@@ -128,6 +128,75 @@ export interface CryptoBacktestResult {
   }
 }
 
+export interface CryptoTickerItem {
+  symbol: string
+  raw_symbol: string
+  last_price: number
+  price_change_pct: number
+  high_24h: number
+  low_24h: number
+  quote_volume_24h: number
+}
+
+export interface CryptoPaperPosition {
+  symbol: string
+  market_type: 'swap' | 'spot'
+  side: 'LONG' | 'SHORT'
+  qty: number
+  signed_qty: number
+  avg_entry: number
+  mark_price: number
+  notional_usdt: number
+  margin_usdt: number
+  leverage: number
+  unrealized_pnl_usdt: number
+  unrealized_pnl_pct: number
+  updated_at: string
+}
+
+export interface CryptoPaperTrade {
+  id: string
+  time: string
+  symbol: string
+  market_type: string
+  side: 'BUY' | 'SELL'
+  qty: number
+  price: number
+  notional_usdt: number
+  fee_usdt: number
+  realized_pnl_usdt: number
+  note: string
+}
+
+export interface CryptoPaperSummary {
+  initial_usdt: number
+  cash_usdt: number
+  equity_usdt: number
+  available_margin_usdt: number
+  used_margin_usdt: number
+  unrealized_pnl_usdt: number
+  realized_pnl_usdt: number
+  total_fees_usdt: number
+  total_return_pct: number
+  long_notional_usdt: number
+  short_notional_usdt: number
+  gross_exposure_usdt: number
+  net_exposure_usdt: number
+  leverage_ratio: number
+  positions: CryptoPaperPosition[]
+  trades: CryptoPaperTrade[]
+  updated_at: string
+}
+
+export interface CryptoLiveStatus {
+  configured: boolean
+  credential_source: string
+  api_key_masked: string
+  spot_base_url: string
+  fapi_base_url: string
+  supported_markets: string[]
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const resp = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
@@ -157,8 +226,64 @@ export const binanceCryptoApi = {
     fetchJson<{ symbols: string[]; intervals: string[]; markets: Array<{ id: string; label: string }> }>(
       '/api/binance/crypto/universe',
     ),
+  getTickers: (marketType: 'swap' | 'spot' = 'swap') =>
+    fetchJson<{ tickers: CryptoTickerItem[]; source: string; warnings: string[] }>(
+      `/api/binance/crypto/tickers?market_type=${encodeURIComponent(marketType)}`,
+    ),
   runBacktest: (payload: CryptoBacktestRequest) =>
     fetchJson<CryptoBacktestResult>('/api/binance/crypto/backtest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getPaperSummary: () => fetchJson<CryptoPaperSummary>('/api/binance/crypto/paper/summary'),
+  placePaperOrder: (payload: {
+    symbol: string
+    market_type: 'swap' | 'spot'
+    side: 'BUY' | 'SELL'
+    notional_usdt?: number
+    qty?: number
+    leverage?: number
+    reduce_only?: boolean
+    note?: string
+  }) =>
+    fetchJson<{ trade: CryptoPaperTrade; summary: CryptoPaperSummary }>('/api/binance/crypto/paper/order', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  rebalancePaper: (payload: {
+    target_weights: Record<string, number>
+    market_type: 'swap' | 'spot'
+    leverage?: number
+    source_strategy?: string
+  }) =>
+    fetchJson<{
+      executed_count: number
+      executed_trades: CryptoPaperTrade[]
+      skipped_symbols: string[]
+      summary: CryptoPaperSummary
+    }>('/api/binance/crypto/paper/rebalance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  resetPaper: (initialUsdt = 10000) =>
+    fetchJson<CryptoPaperSummary>('/api/binance/crypto/paper/reset', {
+      method: 'POST',
+      body: JSON.stringify({ initial_usdt: initialUsdt }),
+    }),
+  getLiveStatus: () => fetchJson<CryptoLiveStatus>('/api/binance/crypto/live/status'),
+  placeLiveOrder: (payload: {
+    symbol: string
+    market_type: 'swap' | 'spot'
+    side: 'BUY' | 'SELL'
+    order_type?: 'MARKET' | 'LIMIT'
+    quantity?: number
+    quote_order_qty?: number
+    price?: number
+    leverage?: number
+    reduce_only?: boolean
+    dry_run?: boolean
+  }) =>
+    fetchJson<Record<string, unknown>>('/api/binance/crypto/live/order', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

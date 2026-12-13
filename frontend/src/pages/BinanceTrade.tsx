@@ -20,11 +20,12 @@ import {
 } from '@/lib/binanceApi'
 import { toggleColorScheme, useColorScheme } from '@/lib/colorScheme'
 import { AutoTradePanel } from '@/components/binance/AutoTradePanel'
+import { CryptoPaperAndTradePanel } from '@/components/binance/CryptoPaperAndTradePanel'
 import { USFinancialsCard } from '@/components/binance/USFinancialsCard'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 
-type MainTab = 'equity' | 'options' | 'auto'
+type MainTab = 'crypto' | 'equity' | 'options' | 'auto'
 type EquitySubTab = 'positions' | 'open' | 'history' | 'trades'
 type OptionSubTab = 'positions' | 'open' | 'exercisable' | 'history'
 
@@ -45,7 +46,8 @@ export function BinanceTrade() {
   const [searchParams] = useSearchParams()
   const initialSym = (searchParams.get('symbol') || 'NVDA').trim().toUpperCase()
   const colorScheme = useColorScheme()
-  const [mainTab, setMainTab] = useState<MainTab>('equity')
+  const initialTab = (searchParams.get('tab') === 'crypto' ? 'crypto' : 'equity') as MainTab
+  const [mainTab, setMainTab] = useState<MainTab>(initialTab)
   const [configOpen, setConfigOpen] = useState(false)
 
   // API 配置表单
@@ -443,6 +445,18 @@ export function BinanceTrade() {
         <div className="flex items-center gap-6">
           <button
             type="button"
+            onClick={() => setMainTab('crypto')}
+            className={cn(
+              'relative pb-2.5 text-sm font-semibold transition',
+              mainTab === 'crypto'
+                ? 'text-emerald-400 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-emerald-400'
+                : 'text-muted hover:text-foreground',
+            )}
+          >
+            币安加密货币 (现货/合约)
+          </button>
+          <button
+            type="button"
             onClick={() => setMainTab('equity')}
             className={cn(
               'relative pb-2.5 text-sm font-semibold transition',
@@ -488,6 +502,8 @@ export function BinanceTrade() {
       {/* ================================================================ */}
       {/* Tab 1: 美股正股 / ETF 交易台                                      */}
       {/* ================================================================ */}
+      {mainTab === 'crypto' && <CryptoPaperAndTradePanel defaultMode="live" />}
+
       {mainTab === 'equity' && (
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* 左侧：标的搜索清单 */}
