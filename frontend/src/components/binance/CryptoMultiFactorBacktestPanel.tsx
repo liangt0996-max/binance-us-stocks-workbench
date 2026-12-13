@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import {
   binanceCryptoApi,
+  type BridgeAuditResult,
   type CryptoBacktestResult,
   type CryptoFactorItem,
   type CryptoFactorMeta,
@@ -131,6 +132,9 @@ export function CryptoMultiFactorBacktestPanel() {
   const [result, setResult] = useState<CryptoBacktestResult | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [syncMsg, setSyncMsg] = useState<string | null>(null)
+  const [auditRes, setAuditRes] = useState<BridgeAuditResult | null>(null)
+  const [exportedCode, setExportedCode] = useState<string | null>(null)
+  const [loadingUniverse, setLoadingUniverse] = useState(false)
 
   const applyPreset = (p: CryptoPreset) => {
     setSelectedPresetId(p.id)
@@ -215,7 +219,76 @@ export function CryptoMultiFactorBacktestPanel() {
     [factors],
   )
 
+  const precheckError = useMemo(() => {
+    const d0 = new Date(startDate)
+    const d1 = new Date(endDate)
+    if (Number.isNaN(d0.getTime()) || Number.isNaN(d1.getTime())) {
+      return '日期格式无效，请选择正确的开始与结束日期。'
+    }
+    if (d0 >= d1) {
+      return `开始日期 (${startDate}) 必须早于结束日期 (${endDate})。`
+    }
+    const spanDays = Math.round((d1.getTime() - d0.getTime()) / (24 * 3600 * 1000))
+    if (interval === '1h' && spanDays > 120) {
+      return `1h 周期单次回测区间为 ${spanDays} 天（约 ${spanDays * 24} 根K线/币），超过上限 120 天。请缩短日期至 120 天内，或将 K 线周期切换为 4h / 1d。`
+    }
+    if (interval === '4h' && spanDays > 540) {
+      return `4h 周期单次回测区间为 ${spanDays} 天，超过上限 540 天。请缩短日期至 540 天内，或切换为 1d 日线。`
+    }
+    if (interval === '1d' && spanDays > 3650) {
+      return `1d 周期单次回测区间超过 10 年（3650 天）上限。`
+    }
+    const usesTwoRisk =
+      factorList.some(f => f.name === 'ClassicTwoRiskResidual') ||
+      filterList.some(f => f.name === 'ClassicTwoRiskResidual') ||
+      filterListPost.some(f => f.name === 'ClassicTwoRiskResidual')
+    if (usesTwoRisk && interval !== '1h') {
+      return '截面因子 ClassicTwoRiskResidual 源码要求 1h 小时线周期，请将 K 线周期切换为 1h（并将日期控制在 120 天内）。'
+    }
+    return null
+  }, [startDate, endDate, interval, factorList, filterList, filterListPost])
+
+  const handleLoadDynamicUniverse = async (topN: number) => {
+    setLoadingUniverse(true)
+    try {
+      const res = await binanceCryptoApi.getDynamicUniverse(topN)
+      setSymbolsText(res.symbols.join(', '))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setLoadingUniverse(false)
+    }
+  }
+
+  const handleRunAuditAndExport = async () => {
+    setError(null)
+    try {
+      const payload = {
+        strategy_name: selectedPresetId || 'custom_quantclass_crypto',
+        market_type: marketType,
+        interval,
+        direction,
+        leverage,
+        select_coin_num: selectCoinNum,
+        hold_period_bars: holdPeriodBars,
+        offset_count: offsetCount,
+        factor_list: factorList,
+        filter_list: filterList,
+        filter_list_post: filterListPost,
+      }
+      const [aRes, eRes] = await Promise.all([
+        binanceCryptoApi.auditBridge(payload),
+        binanceCryptoApi.exportQuantclassConfig(payload),
+      ])
+      setAuditRes(aRes)
+      setExportedCode(eRes.code)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
   const handleRun = async () => {
+    if (precheckError) { setError(precheckError); return }
     setLoading(true)
     setError(null)
     try {
@@ -293,15 +366,24 @@ export function CryptoMultiFactorBacktestPanel() {
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={handleRun}
-            disabled={loading || factorList.length === 0}
-            className="inline-flex items-center gap-1.5 rounded-btn bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
-          >
-            {loading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-            {loading ? '正在拉取币安 K 线并回测…' : '运行多因子回测'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleRunAuditAndExport}
+              className="rounded-btn border border-border bg-surface px-3 py-2 text-xs font-medium text-foreground hover:bg-elevated"
+            >
+              沧浪亭实盘自检 & 导出 config.py
+            </button>
+            <button
+              type="button"
+              onClick={handleRun}
+              disabled={loading || factorList.length === 0 || Boolean(precheckError)}
+              className="inline-flex items-center gap-1.5 rounded-btn bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {loading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              {loading ? '正在拉取币安 K 线并回测…' : '运行多因子回测'}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -478,7 +560,27 @@ export function CryptoMultiFactorBacktestPanel() {
           </div>
 
           <label className="block space-y-1 text-xs">
-            <span className="text-secondary">交易币池（逗号分隔，自动注入 BTC-USDT 基准）</span>
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="text-secondary">交易币池（自动注入 BTC-USDT 基准）</span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={loadingUniverse}
+                  onClick={() => handleLoadDynamicUniverse(30)}
+                  className="rounded border border-border bg-base px-1.5 py-0.5 text-[10px] text-emerald-400 hover:bg-elevated"
+                >
+                  载入币安 Top 30
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingUniverse}
+                  onClick={() => handleLoadDynamicUniverse(60)}
+                  className="rounded border border-border bg-base px-1.5 py-0.5 text-[10px] text-sky-400 hover:bg-elevated"
+                >
+                  载入币安 Top 60
+                </button>
+              </div>
+            </div>
             <textarea
               rows={2}
               value={symbolsText}
@@ -735,6 +837,70 @@ export function CryptoMultiFactorBacktestPanel() {
           </div>
         </div>
       </div>
+
+      {precheckError && (
+        <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-300">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>参数预检拦截：{precheckError}</span>
+        </div>
+      )}
+
+      {auditRes && (
+        <div className="space-y-3 rounded-lg border border-sky-500/30 bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">
+              沧浪亭 position-mgmt-trading v2.4.1 上实盘前自检（阻塞项 {auditRes.blockers} · 提醒 {auditRes.warnings}）
+            </span>
+            <span
+              className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                auditRes.ready_for_live
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-amber-500/15 text-amber-300'
+              }`}
+            >
+              {auditRes.ready_for_live ? '已满足实盘运行条件' : '模拟盘就绪 / 实盘需补齐提醒项'}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {auditRes.checks.map((c, idx) => (
+              <div key={idx} className="rounded border border-border bg-base/60 p-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-foreground">{c.item}</span>
+                  <span
+                    className={
+                      c.status === 'PASS'
+                        ? 'text-emerald-400'
+                        : c.status === 'WARN'
+                          ? 'text-amber-300'
+                          : 'text-rose-400'
+                    }
+                  >
+                    {c.status}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-secondary">{c.detail}</p>
+              </div>
+            ))}
+          </div>
+          {exportedCode && (
+            <div>
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11px] text-secondary">导出的沧浪亭标准策略配置（可直接粘贴到 position-mgmt-trading 配置中）</span>
+                <button
+                  type="button"
+                  onClick={() => navigator.clipboard?.writeText(exportedCode)}
+                  className="rounded border border-border px-2 py-0.5 text-[11px] text-emerald-400 hover:bg-elevated"
+                >
+                  复制代码
+                </button>
+              </div>
+              <pre className="max-h-56 overflow-auto rounded border border-border bg-base p-2.5 font-mono text-[11px] text-secondary">
+                {exportedCode}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 p-3 text-xs text-danger">

@@ -45,6 +45,7 @@ import { DEFAULT_ROUTING, buildProviderRouting } from '@/lib/provider-routing'
 import { toast } from '@/components/Toast'
 import { PluginMetadata } from '@/components/data/PluginMetadata'
 import { USPrimaryDataSourceCard } from '@/components/binance/USPrimaryDataSourceCard'
+import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
 import { DataSourceEditor } from './DataSourceEditor'
 import { TickFlowKeySection, TierHelpPopover, useInvalidateTierRelated } from './Keys'
 
@@ -712,6 +713,9 @@ export function SettingsDataSourcesPanel({ highlight }: { highlight?: string } =
     <div className="space-y-5 max-w-5xl">
       {/* ===== 顶区: Binance + yfinance 默认美股主数据源 ===== */}
       <USPrimaryDataSourceCard />
+
+      {/* ===== 币安 API 统一设置与现货/合约真实账户看板 ===== */}
+      <BinanceApiSettingsCard />
 
       {/* ===== 上区: 扩展能力路由 (第三方插件/自定义源可选覆盖) ===== */}
       <CapabilityRoutingSection />

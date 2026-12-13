@@ -8,6 +8,7 @@ import {
   Coins,
   RefreshCw,
   RotateCcw,
+  KeyRound,
   ShieldCheck,
   Wallet,
 } from 'lucide-react'
@@ -17,6 +18,7 @@ import {
   type CryptoPaperSummary,
   type CryptoTickerItem,
 } from '@/api/binanceCryptoApi'
+import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
 
 interface Props {
   defaultMode?: 'paper' | 'live'
@@ -24,6 +26,7 @@ interface Props {
 
 export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [mode, setMode] = useState<'paper' | 'live'>(defaultMode)
+  const [showApiCard, setShowApiCard] = useState(defaultMode === 'live')
   const [marketType, setMarketType] = useState<'swap' | 'spot'>('swap')
   const [tickers, setTickers] = useState<CryptoTickerItem[]>([])
   const [tickerSource, setTickerSource] = useState('')
@@ -220,6 +223,18 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               实盘下单 (API)
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowApiCard(v => !v)}
+            className={`inline-flex items-center gap-1 rounded-btn border px-2.5 py-1.5 text-xs font-medium ${
+              showApiCard
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                : 'border-border bg-surface text-amber-300 hover:border-amber-500/50'
+            }`}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            {showApiCard ? '收起币安 API & 账户' : '币安 API 设置 & 账户'}
+          </button>
           <Link
             to="/backtest?market=crypto"
             className="rounded-btn border border-border bg-surface px-2.5 py-1.5 text-xs text-secondary hover:text-foreground"
@@ -235,6 +250,8 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </button>
         </div>
       </div>
+
+      {showApiCard && <BinanceApiSettingsCard />}
 
       {tickerWarnings.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">

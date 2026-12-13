@@ -129,6 +129,36 @@ class FactorSpec:
         }
 
 
+
+_LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "listings_all.csv"
+_OKX_LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "okx_spot_listing.csv"
+_OTHER_MARKET_BASES_CACHE: Optional[set[str]] = None
+
+
+def _load_other_market_bases() -> set[str]:
+    global _OTHER_MARKET_BASES_CACHE
+    if _OTHER_MARKET_BASES_CACHE is not None:
+        return _OTHER_MARKET_BASES_CACHE
+    bases: set[str] = set()
+    for csv_path in (_LISTING_CSV_PATH, _OKX_LISTING_CSV_PATH):
+        if not csv_path.exists():
+            continue
+        try:
+            df = pd.read_csv(csv_path)
+            for col in df.columns:
+                if "symbol" in col.lower() or "coin" in col.lower() or "base" in col.lower():
+                    for val in df[col].dropna().astype(str):
+                        s = val.strip().upper().replace("/", "-").replace("_", "-")
+                        base = s.split("-")[0]
+                        if base.endswith("USDT") and len(base) > 4:
+                            base = base[:-4]
+                        if base:
+                            bases.add(base)
+        except Exception:
+            continue
+    _OTHER_MARKET_BASES_CACHE = bases
+    return bases
+
 _REGISTRY_CACHE: Optional[Dict[str, FactorSpec]] = None
 _MODULE_CACHE: Dict[str, Any] = {}
 
@@ -185,6 +215,19 @@ def discover_all_factors(force_refresh: bool = False) -> Dict[str, FactorSpec]:
                 description=desc,
             )
 
+    if _LISTING_CSV_PATH.exists() or _OKX_LISTING_CSV_PATH.exists():
+        registry["OtherMarketNewCoin"] = FactorSpec(
+            name="OtherMarketNewCoin",
+            file_path=_LISTING_CSV_PATH if _LISTING_CSV_PATH.exists() else _OKX_LISTING_CSV_PATH,
+            category="strategy_75107",
+            category_label="06_75107 向东流专属因子 (外部上市表)",
+            source_package="short_strategy_75107",
+            is_cross=False,
+            needs_btc=False,
+            needs_eth=False,
+            default_param=1,
+            description="基于 06_75107 原包 listings_all.csv / okx_spot_listing.csv 标记其他交易所新上线币种（1=命中，0=未命中）",
+        )
     _REGISTRY_CACHE = registry
     return registry
 
@@ -238,6 +281,26 @@ def compute_factor_matrix(
     Handles both time-series factors (``is_cross=False``) and cross-sectional panel factors
     (``is_cross=True``, e.g. ``ClassicTwoRiskResidual``). Never applies ``bfill()``.
     """
+    if factor_name == "OtherMarketNewCoin":
+        bases = _load_other_market_bases()
+        series_map: Dict[str, pd.Series] = {}
+        for sym in symbols:
+            df = panel.get(sym)
+            if df is None or df.empty:
+                continue
+            base = sym.split("-")[0].upper()
+            flag = 1.0 if base in bases else 0.0
+            series_map[sym] = pd.Series(flag, index=pd.DatetimeIndex(df["candle_begin_time"]), dtype=float)
+        mat = pd.DataFrame(series_map).sort_index() if series_map else pd.DataFrame(columns=symbols)
+        return mat, {
+            "name": "OtherMarketNewCoin",
+            "param": _coerce_param(param, 1),
+            "category": "strategy_75107",
+            "is_cross": False,
+            "needs_btc": False,
+            "valid_ratio_pct": 100.0 if not mat.empty else 0.0,
+        }
+
     mod, spec = load_factor_module(factor_name)
     eff_param = _coerce_param(param, spec.default_param)
     col_name = f"{factor_name}_{eff_param}"

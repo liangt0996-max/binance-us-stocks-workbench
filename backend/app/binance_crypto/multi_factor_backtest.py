@@ -259,6 +259,38 @@ def run_crypto_multi_factor_backtest(
     eff_pre_filters = filter_list if filter_list is not None else preset.get("filter_list", [])
     eff_post_filters = filter_list_post if filter_list_post is not None else preset.get("filter_list_post", [])
 
+    # Pre-check date range & bar count to prevent timeouts / opaque errors
+    if start_date and end_date:
+        try:
+            d0 = pd.to_datetime(start_date)
+            d1 = pd.to_datetime(end_date)
+        except Exception:
+            raise ValueError("日期格式无效，请使用 YYYY-MM-DD 格式（如 2025-06-01）")
+        if d0 >= d1:
+            raise ValueError(f"开始日期 ({start_date}) 必须早于结束日期 ({end_date})")
+        span_days = int((d1 - d0).days)
+        if eff_interval == "1h" and span_days > 120:
+            raise ValueError(
+                f"1h 周期单次回测区间 ({span_days} 天，约 {span_days * 24} 根K线/币) 超过上限（120 天）。"
+                "请缩短日期至 120 天内，或将 K 线周期切换为 4h / 1d。"
+            )
+        if eff_interval == "4h" and span_days > 540:
+            raise ValueError(
+                f"4h 周期单次回测区间 ({span_days} 天，约 {span_days * 6} 根K线/币) 超过上限（540 天）。"
+                "请缩短日期至 540 天内，或将 K 线周期切换为 1d。"
+            )
+        if eff_interval == "1d" and span_days > 3650:
+            raise ValueError(f"1d 周期单次回测区间 ({span_days} 天) 超过上限（10 年 / 3650 天）。")
+
+    # Check ClassicTwoRiskResidual 1h requirement early
+    all_factor_names_pre = (
+        [f["name"] for f in eff_factors]
+        + [f["name"] for f in eff_pre_filters]
+        + [f["name"] for f in eff_post_filters]
+    )
+    if "ClassicTwoRiskResidual" in all_factor_names_pre and eff_interval != "1h":
+        raise ValueError("截面因子 ClassicTwoRiskResidual 仅支持 1h 小时线周期，请将 K 线周期切换为 1h（并将日期范围控制在 120 天内）。")
+
     # Determine whether ETH is required (e.g. ClassicTwoRiskResidual)
     reg = discover_all_factors()
     all_factor_names = (

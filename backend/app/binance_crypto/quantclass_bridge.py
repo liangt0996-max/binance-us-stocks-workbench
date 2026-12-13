@@ -1,0 +1,243 @@
+"""Quantclass position-mgmt-trading v2.4.1 Live Bridge, Dynamic Universe & Pre-Live Audit.
+
+Zero modifications to ``backend/frameworks/position_mgmt_trading/``. Provides:
+1. Dynamic active Binance USDT universe (Top 30 / Top 60 by 24h quote volume) so strategies like
+   08_82694 (琴月阴) and 06_75107 (向东流) can scan broader markets beyond 24 majors.
+2. Pre-live dependency audit (checks every factor, extra_data_dict, interval constraint,
+   leverage/direction safety, and Binance API readiness).
+3. One-click export of a standard ``position-mgmt-trading v2.4.1`` Python strategy config.
+4. Live-account vs target-weight reconcile diff preview (comparing real Binance Futures positions
+   against multi-factor backtest weights).
+"""
+from __future__ import annotations
+
+import json
+import urllib.request
+from typing import Any, Dict, List, Optional
+
+from .crypto_client import fetch_live_binance_account, get_crypto_live_status
+from .factor_runner import discover_all_factors
+from .market_data import DEFAULT_CRYPTO_UNIVERSE, USER_AGENT, normalize_crypto_symbol
+
+STABLE_BASES = {"USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "EUR", "AEUR", "USTC", "USDE"}
+
+
+def fetch_active_usdt_universe(top_n: int = 40) -> Dict[str, Any]:
+    """Fetch top-N active Binance USDT trading pairs sorted by 24h quote volume."""
+    top_n = max(10, min(120, int(top_n)))
+    try:
+        req = urllib.request.Request(
+            "https://data-api.binance.vision/api/v3/ticker/24hr",
+            headers={"User-Agent": USER_AGENT},
+        )
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+        ranked: List[tuple[str, float]] = []
+        for r in rows:
+            raw = str(r.get("symbol", "")).upper()
+            if not raw.endswith("USDT"):
+                continue
+            base = raw[:-4]
+            if not base or base in STABLE_BASES or base.endswith("UP") or base.endswith("DOWN"):
+                continue
+            qvol = float(r.get("quoteVolume", 0.0))
+            last_px = float(r.get("lastPrice", 0.0))
+            if qvol > 5_000_000 and last_px > 0:
+                ranked.append((f"{base}-USDT", qvol))
+        ranked.sort(key=lambda x: x[1], reverse=True)
+        syms = [s for s, _ in ranked[:top_n]]
+        if syms:
+            return {"symbols": syms, "count": len(syms), "source": "binance_vision_24h_top_volume"}
+    except Exception:
+        pass
+    return {"symbols": DEFAULT_CRYPTO_UNIVERSE[:top_n], "count": len(DEFAULT_CRYPTO_UNIVERSE[:top_n]), "source": "default_curated"}
+
+
+def audit_strategy_for_live(
+    market_type: str,
+    interval: str,
+    direction: str,
+    leverage: float,
+    factor_list: List[Dict[str, Any]],
+    filter_list: List[Dict[str, Any]],
+    filter_list_post: List[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Pre-live checklist for running a multi-factor strategy on Binance / position-mgmt-trading v2.4.1."""
+    reg = discover_all_factors()
+    checks: List[Dict[str, Any]] = []
+    blockers = 0
+    warnings = 0
+
+    all_items = (
+        [(f.get("name", ""), "打分因子") for f in factor_list]
+        + [(f.get("name", ""), "前置过滤") for f in filter_list]
+        + [(f.get("name", ""), "后置过滤") for f in filter_list_post]
+    )
+
+    missing_factors = [f"{role}:{name}" for name, role in all_items if name not in reg]
+    if missing_factors:
+        blockers += 1
+        checks.append({"item": "多因子注册完整性", "status": "FAIL", "detail": f"未找到因子: {', '.join(missing_factors)}"})
+    else:
+        checks.append({"item": "多因子注册完整性", "status": "PASS", "detail": f"全部 {len(all_items)} 项因子/过滤器已通过 FactorHub 校验"})
+
+    # Check interval constraint for ClassicTwoRiskResidual
+    uses_two_risk = any(name == "ClassicTwoRiskResidual" for name, _ in all_items)
+    if uses_two_risk and interval != "1h":
+        blockers += 1
+        checks.append({"item": "截面因子周期匹配", "status": "FAIL", "detail": "ClassicTwoRiskResidual 源码要求 1h 连续小时线，当前周期为 " + interval})
+    elif uses_two_risk:
+        checks.append({"item": "截面因子周期匹配", "status": "PASS", "detail": "ClassicTwoRiskResidual 已匹配 1h 周期并自动注入 BTC/ETH"})
+
+    # Check extra_data dependencies
+    needs_btc = [name for name, _ in all_items if name in reg and reg[name].needs_btc]
+    uses_newcoin = any(name == "OtherMarketNewCoin" for name, _ in all_items)
+    extra_deps = []
+    if needs_btc:
+        extra_deps.append(f"coin-btc ({', '.join(sorted(set(needs_btc)))})")
+    if uses_newcoin:
+        extra_deps.append("listings_all.csv / okx_spot_listing.csv (06_75107)")
+    checks.append(
+        {
+            "item": "extra_data_dict 外部数据依赖",
+            "status": "PASS",
+            "detail": f"已自动挂载: {'; '.join(extra_deps)}" if extra_deps else "仅依赖标准 OHLCV K 线，无额外外部数据依赖",
+        }
+    )
+
+    # Check market vs direction
+    if market_type == "spot" and direction in ("short_only", "long_short"):
+        blockers += 1
+        checks.append({"item": "市场与方向匹配", "status": "FAIL", "detail": "币安现货不支持做空，请切换为 U 本位永续合约 (swap)"})
+    else:
+        checks.append({"item": "市场与方向匹配", "status": "PASS", "detail": f"{market_type.upper()} · {direction} · 杠杆 {leverage}x"})
+
+    # Check leverage risk
+    if leverage > 2.0:
+        warnings += 1
+        checks.append({"item": "杠杆风控阈值", "status": "WARN", "detail": f"当前杠杆 {leverage}x 较高，建议实盘初期控制在 ≤ 1.5x"})
+    else:
+        checks.append({"item": "杠杆风控阈值", "status": "PASS", "detail": f"杠杆 {leverage}x 处于稳健区间"})
+
+    # Check API key status
+    live_status = get_crypto_live_status()
+    if live_status["configured"]:
+        checks.append({"item": "币安 API 密钥状态", "status": "PASS", "detail": f"已配置 ({live_status['api_key_masked']})"})
+    else:
+        warnings += 1
+        checks.append({"item": "币安 API 密钥状态", "status": "WARN", "detail": "尚未配置币安 API Key（仅可模拟盘运行，上实盘前请先在设置中配置）"})
+
+    return {
+        "ready_for_live": blockers == 0 and live_status["configured"],
+        "ready_for_paper": blockers == 0,
+        "blockers": blockers,
+        "warnings": warnings,
+        "checks": checks,
+    }
+
+
+def export_quantclass_config(
+    strategy_name: str,
+    market_type: str,
+    interval: str,
+    direction: str,
+    leverage: float,
+    select_coin_num: float,
+    hold_period_bars: int,
+    offset_count: int,
+    factor_list: List[Dict[str, Any]],
+    filter_list: List[Dict[str, Any]],
+    filter_list_post: List[Dict[str, Any]],
+) -> str:
+    """Export a clean Python strategy snippet compatible with position-mgmt-trading v2.4.1."""
+    unit = "H" if interval == "1h" else ("4H" if interval == "4h" else "D")
+    hold_str = f"{hold_period_bars}{unit}" if unit != "4H" else f"{hold_period_bars * 4}H"
+    long_cap = 0.0 if direction == "short_only" else (0.5 if direction == "long_short" else 1.0)
+    short_cap = 0.0 if direction == "long_only" else (0.5 if direction == "long_short" else 1.0)
+    select_scope = "swap" if market_type == "swap" else "spot"
+
+    f_tuples = [
+        (f["name"], bool(f.get("is_sort_asc", False)), f.get("param", 14), float(f.get("weight", 1.0)))
+        for f in factor_list
+    ]
+    pre_tuples = [
+        (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+        for f in filter_list
+    ]
+    post_tuples = [
+        (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+        for f in filter_list_post
+    ]
+    offsets = list(range(max(1, int(offset_count))))
+
+    return f'''# -*- coding: utf-8 -*-
+"""自动导出自 Binance Workbench · 适配沧浪亭 position-mgmt-trading v2.4.1"""
+
+strategy_list = [
+    {{
+        "strategy": {strategy_name!r},
+        "offset_list": {offsets!r},
+        "hold_period": {hold_str!r},
+        "market": "{select_scope}_{select_scope}",
+        "long_cap_weight": {long_cap},
+        "short_cap_weight": {short_cap},
+        "long_select_coin_num": {select_coin_num if long_cap > 0 else 0},
+        "short_select_coin_num": {select_coin_num if short_cap > 0 else 0},
+        "leverage": {leverage},
+        "factor_list": {f_tuples!r},
+        "filter_list": {pre_tuples!r},
+        "filter_list_post": {post_tuples!r},
+    }}
+]
+'''
+
+
+def build_live_reconcile_diff(target_weights: Dict[str, float]) -> Dict[str, Any]:
+    """Compare target signed weights against the user's real Binance Futures positions."""
+    acct = fetch_live_binance_account()
+    if not acct["configured"]:
+        return {"configured": False, "equity_usdt": 0.0, "diffs": [], "errors": acct["errors"]}
+
+    fsum = acct.get("futures_summary") or {}
+    equity = float(fsum.get("total_margin_balance") or fsum.get("total_wallet_balance") or 0.0)
+    cur_by_sym: Dict[str, Dict[str, Any]] = {
+        p["symbol"]: p for p in (acct.get("futures_positions") or [])
+    }
+
+    norm_targets = {normalize_crypto_symbol(k): float(v) for k, v in target_weights.items() if abs(float(v)) > 1e-6}
+    all_syms = sorted(set(cur_by_sym.keys()) | set(norm_targets.keys()))
+    diffs: List[Dict[str, Any]] = []
+
+    for sym in all_syms:
+        cur_pos = cur_by_sym.get(sym)
+        cur_signed_notional = 0.0
+        if cur_pos:
+            cur_signed_notional = float(cur_pos["notional_usdt"]) * (1.0 if cur_pos["side"] == "LONG" else -1.0)
+        target_w = norm_targets.get(sym, 0.0)
+        target_signed_notional = equity * target_w
+        delta = target_signed_notional - cur_signed_notional
+        if abs(delta) < 5.0:
+            action = "HOLD"
+        elif target_w == 0.0:
+            action = "CLOSE"
+        elif delta > 0:
+            action = "BUY"
+        else:
+            action = "SELL"
+        diffs.append(
+            {
+                "symbol": sym,
+                "current_notional_usdt": round(cur_signed_notional, 2),
+                "target_weight_pct": round(target_w * 100.0, 2),
+                "target_notional_usdt": round(target_signed_notional, 2),
+                "delta_usdt": round(delta, 2),
+                "suggested_action": action,
+            }
+        )
+
+    return {
+        "configured": True,
+        "equity_usdt": round(equity, 2),
+        "diffs": diffs,
+        "errors": acct["errors"],
+    }

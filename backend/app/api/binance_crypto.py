@@ -1,4 +1,4 @@
-"""FastAPI routes for Binance Cryptocurrency (Spot + USDT-M Futures) Multi-Factor, Paper & Live Trading."""
+"""FastAPI routes for Binance Cryptocurrency (Spot + USDT-M Futures) Multi-Factor, Paper, Live API & Quantclass Bridge."""
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
@@ -8,8 +8,11 @@ from pydantic import BaseModel, Field
 
 from app.binance_crypto.crypto_client import (
     fetch_crypto_tickers,
+    fetch_live_binance_account,
     get_crypto_live_status,
+    save_binance_api_config,
     submit_crypto_live_order,
+    test_binance_connectivity,
 )
 from app.binance_crypto.crypto_paper import (
     get_crypto_paper_summary,
@@ -22,6 +25,12 @@ from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_IN
 from app.binance_crypto.multi_factor_backtest import (
     list_crypto_presets,
     run_crypto_multi_factor_backtest,
+)
+from app.binance_crypto.quantclass_bridge import (
+    audit_strategy_for_live,
+    build_live_reconcile_diff,
+    export_quantclass_config,
+    fetch_active_usdt_universe,
 )
 
 router = APIRouter(prefix="/api/binance/crypto", tags=["binance-crypto"])
@@ -83,6 +92,15 @@ class CryptoPaperResetRequest(BaseModel):
     initial_usdt: float = 10000.0
 
 
+class CryptoLiveConfigRequest(BaseModel):
+    api_key: Optional[str] = None
+    api_secret: Optional[str] = None
+    spot_base_url: Optional[str] = None
+    fapi_base_url: Optional[str] = None
+    http_proxy: Optional[str] = None
+    clear_keys: bool = False
+
+
 class CryptoLiveOrderRequest(BaseModel):
     symbol: str
     market_type: str = "swap"
@@ -96,9 +114,27 @@ class CryptoLiveOrderRequest(BaseModel):
     dry_run: bool = True
 
 
+class BridgeAuditRequest(BaseModel):
+    strategy_name: str = "quantclass_crypto_strategy"
+    market_type: str = "swap"
+    interval: str = "1d"
+    direction: str = "short_only"
+    leverage: float = 0.5
+    select_coin_num: float = 0.25
+    hold_period_bars: int = 1
+    offset_count: int = 1
+    factor_list: List[FactorItemRequest] = []
+    filter_list: List[FilterItemRequest] = []
+    filter_list_post: List[FilterItemRequest] = []
+
+
+class BridgeReconcileRequest(BaseModel):
+    target_weights: Dict[str, float]
+
+
 @router.get("/factors")
 def get_crypto_factors() -> Dict[str, Any]:
-    """List all unified Quantclass factors across all untouched framework packages."""
+    """List all unified Quantclass factors (75 total including 06_75107 OtherMarketNewCoin)."""
     factors = list_all_factors_metadata()
     by_category: Dict[str, int] = {}
     for f in factors:
@@ -131,6 +167,12 @@ def get_crypto_universe() -> Dict[str, Any]:
     }
 
 
+@router.get("/universe/dynamic")
+def get_dynamic_universe(top_n: int = Query(default=40, ge=10, le=120)) -> Dict[str, Any]:
+    """Fetch top-N active Binance USDT pairs by 24h quote volume."""
+    return fetch_active_usdt_universe(top_n=top_n)
+
+
 @router.get("/tickers")
 def get_crypto_tickers(
     market_type: str = Query(default="swap"),
@@ -143,7 +185,7 @@ def get_crypto_tickers(
 
 @router.post("/backtest")
 def post_crypto_backtest(req: CryptoBacktestRequest) -> Dict[str, Any]:
-    """Run a Quantclass multi-factor Binance crypto backtest with pre/post filters and data_audit."""
+    """Run a Quantclass multi-factor Binance crypto backtest with bar-count pre-check and data_audit."""
     try:
         return run_crypto_multi_factor_backtest(
             preset_id=req.preset_id,
@@ -225,8 +267,33 @@ def post_paper_reset(req: CryptoPaperResetRequest) -> Dict[str, Any]:
 
 @router.get("/live/status")
 def get_live_status() -> Dict[str, Any]:
-    """Check Binance Crypto API key readiness for live Spot/Futures trading."""
+    """Check Binance Crypto API key readiness & endpoint configuration."""
     return get_crypto_live_status()
+
+
+@router.post("/live/config")
+def post_live_config(req: CryptoLiveConfigRequest) -> Dict[str, Any]:
+    """Save Binance API key/secret, custom Spot/Futures base URLs, and optional HTTP proxy locally."""
+    return save_binance_api_config(
+        api_key=req.api_key,
+        api_secret=req.api_secret,
+        spot_base_url=req.spot_base_url,
+        fapi_base_url=req.fapi_base_url,
+        http_proxy=req.http_proxy,
+        clear_keys=req.clear_keys,
+    )
+
+
+@router.post("/live/test")
+def post_live_test() -> Dict[str, Any]:
+    """Test connectivity to Binance public & authenticated Spot/Futures endpoints."""
+    return test_binance_connectivity()
+
+
+@router.get("/live/account")
+def get_live_account() -> Dict[str, Any]:
+    """Fetch real Binance Spot balances and USDT-M Futures wallet & open positions."""
+    return fetch_live_binance_account()
 
 
 @router.post("/live/order")
@@ -249,3 +316,42 @@ def post_live_order(req: CryptoLiveOrderRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"币安加密货币实盘下单失败: {exc}")
+
+
+@router.post("/bridge/audit")
+def post_bridge_audit(req: BridgeAuditRequest) -> Dict[str, Any]:
+    """Pre-live audit for Quantclass position-mgmt-trading v2.4.1."""
+    return audit_strategy_for_live(
+        market_type=req.market_type,
+        interval=req.interval,
+        direction=req.direction,
+        leverage=req.leverage,
+        factor_list=[f.model_dump() for f in req.factor_list],
+        filter_list=[f.model_dump() for f in req.filter_list],
+        filter_list_post=[f.model_dump() for f in req.filter_list_post],
+    )
+
+
+@router.post("/bridge/export-config")
+def post_bridge_export(req: BridgeAuditRequest) -> Dict[str, Any]:
+    """Export standard position-mgmt-trading v2.4.1 Python strategy config."""
+    code = export_quantclass_config(
+        strategy_name=req.strategy_name,
+        market_type=req.market_type,
+        interval=req.interval,
+        direction=req.direction,
+        leverage=req.leverage,
+        select_coin_num=req.select_coin_num,
+        hold_period_bars=req.hold_period_bars,
+        offset_count=req.offset_count,
+        factor_list=[f.model_dump() for f in req.factor_list],
+        filter_list=[f.model_dump() for f in req.filter_list],
+        filter_list_post=[f.model_dump() for f in req.filter_list_post],
+    )
+    return {"filename": f"{req.strategy_name}_quantclass_config.py", "code": code}
+
+
+@router.post("/bridge/reconcile-diff")
+def post_bridge_reconcile_diff(req: BridgeReconcileRequest) -> Dict[str, Any]:
+    """Compare target weights against the user's real Binance Futures positions."""
+    return build_live_reconcile_diff(req.target_weights)

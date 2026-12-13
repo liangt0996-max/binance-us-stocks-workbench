@@ -69,7 +69,8 @@ def test_symbol_normalization():
 
 def test_discover_all_74_quantclass_factors():
     reg = discover_all_factors(force_refresh=True)
-    assert len(reg) == 74
+    assert len(reg) == 75
+    assert 'OtherMarketNewCoin' in reg
     assert "ClassicBias" in reg
     assert "ClassicBTCAlpha" in reg
     assert reg["ClassicBTCAlpha"].needs_btc is True
@@ -80,7 +81,7 @@ def test_discover_all_74_quantclass_factors():
     assert "BTCBias" in reg
     assert "HoursSinceSpotAndSwap" in reg
     assert "Volume" in reg
-    assert len(list_all_factors_metadata()) == 74
+    assert len(list_all_factors_metadata()) == 75
 
 
 def test_filter_expressions():
@@ -227,3 +228,68 @@ def test_crypto_paper_long_short_and_rebalance(tmp_path):
 
     # Live order dry_run preview (does not require API key)
     # Monkeypatch-free check using real price or fallback: just verify dry_run structure via monkeypatch in next test
+
+
+def test_bar_count_precheck_and_quantclass_bridge(tmp_path, monkeypatch):
+    from app.binance_crypto.quantclass_bridge import audit_strategy_for_live, export_quantclass_config
+    from app.binance_crypto import crypto_client
+
+    # 1h > 120 days must be blocked early with Chinese error
+    with pytest.raises(ValueError, match="超过上限（120 天）"):
+        run_crypto_multi_factor_backtest(
+            preset_id="crypto_82694_qinyueyin",
+            interval="1h",
+            start_date="2025-01-01",
+            end_date="2026-01-01",
+        )
+
+    # ClassicTwoRiskResidual on 1d must be blocked early with Chinese error
+    with pytest.raises(ValueError, match="仅支持 1h 小时线周期"):
+        run_crypto_multi_factor_backtest(
+            interval="1d",
+            start_date="2025-06-01",
+            end_date="2025-12-01",
+            factor_list=[{"name": "ClassicTwoRiskResidual", "param": 14, "is_sort_asc": False, "weight": 1.0}],
+        )
+
+    # Pre-live audit + Quantclass config export
+    audit = audit_strategy_for_live(
+        market_type="swap",
+        interval="1d",
+        direction="short_only",
+        leverage=0.5,
+        factor_list=[{"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 1.0}],
+        filter_list=[{"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>0", "ascending": True}],
+        filter_list_post=[{"name": "BTCBias", "param": 20, "expr": "val:>0", "ascending": True}],
+    )
+    assert audit["blockers"] == 0
+    assert audit["ready_for_paper"] is True
+
+    code = export_quantclass_config(
+        strategy_name="qinyueyin_test",
+        market_type="swap",
+        interval="1d",
+        direction="short_only",
+        leverage=0.5,
+        select_coin_num=0.25,
+        hold_period_bars=1,
+        offset_count=1,
+        factor_list=[{"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 1.0}],
+        filter_list=[],
+        filter_list_post=[],
+    )
+    assert "strategy_list" in code
+    assert "UpVolumeRatio" in code
+
+    # Local API config persistence (isolated tmp path)
+    monkeypatch.setattr(crypto_client, "CONFIG_PATH", tmp_path / "binance_api_config.json")
+    st1 = crypto_client.save_binance_api_config(
+        api_key="test_binance_key_123456",
+        api_secret="test_binance_secret_7890",
+        http_proxy="http://127.0.0.1:7890",
+    )
+    assert st1["configured"] is True
+    assert st1["http_proxy"] == "http://127.0.0.1:7890"
+    assert "123456" not in st1["api_key_masked"] or "…" in st1["api_key_masked"]
+    st2 = crypto_client.save_binance_api_config(clear_keys=True)
+    assert st2["configured"] is False

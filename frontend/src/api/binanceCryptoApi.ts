@@ -1,4 +1,4 @@
-/** Typed API client for Binance Cryptocurrency (Spot + USDT-M Futures) Multi-Factor, Paper & Live Trading. */
+/** Typed API client for Binance Cryptocurrency (Spot + USDT-M Futures) Multi-Factor, Paper, Live API & Quantclass Bridge. */
 
 export interface CryptoFactorMeta {
   name: string
@@ -194,7 +194,52 @@ export interface CryptoLiveStatus {
   api_key_masked: string
   spot_base_url: string
   fapi_base_url: string
+  http_proxy: string
   supported_markets: string[]
+}
+
+export interface CryptoConnectivityResult {
+  configured: boolean
+  public_vision_spot: { ok: boolean; detail: string }
+  spot_endpoint: { ok: boolean; detail: string }
+  fapi_endpoint: { ok: boolean; detail: string }
+  auth_spot: { ok: boolean; detail: string }
+  auth_fapi: { ok: boolean; detail: string }
+}
+
+export interface LiveBinanceAccount {
+  configured: boolean
+  spot_balances: Array<{ asset: string; free: number; locked: number; total: number }>
+  futures_summary: {
+    total_wallet_balance: number
+    total_margin_balance: number
+    available_balance: number
+    total_unrealized_profit: number
+    total_maint_margin: number
+    can_trade: boolean
+  } | null
+  futures_positions: Array<{
+    symbol: string
+    raw_symbol: string
+    side: 'LONG' | 'SHORT'
+    qty: number
+    signed_qty: number
+    entry_price: number
+    mark_price: number
+    notional_usdt: number
+    unrealized_pnl: number
+    liquidation_price: number
+    leverage: number
+  }>
+  errors: string[]
+}
+
+export interface BridgeAuditResult {
+  ready_for_live: boolean
+  ready_for_paper: boolean
+  blockers: number
+  warnings: number
+  checks: Array<{ item: string; status: 'PASS' | 'WARN' | 'FAIL'; detail: string }>
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -225,6 +270,10 @@ export const binanceCryptoApi = {
   getUniverse: () =>
     fetchJson<{ symbols: string[]; intervals: string[]; markets: Array<{ id: string; label: string }> }>(
       '/api/binance/crypto/universe',
+    ),
+  getDynamicUniverse: (topN = 40) =>
+    fetchJson<{ symbols: string[]; count: number; source: string }>(
+      `/api/binance/crypto/universe/dynamic?top_n=${topN}`,
     ),
   getTickers: (marketType: 'swap' | 'spot' = 'swap') =>
     fetchJson<{ tickers: CryptoTickerItem[]; source: string; warnings: string[] }>(
@@ -271,6 +320,21 @@ export const binanceCryptoApi = {
       body: JSON.stringify({ initial_usdt: initialUsdt }),
     }),
   getLiveStatus: () => fetchJson<CryptoLiveStatus>('/api/binance/crypto/live/status'),
+  saveLiveConfig: (payload: {
+    api_key?: string
+    api_secret?: string
+    spot_base_url?: string
+    fapi_base_url?: string
+    http_proxy?: string
+    clear_keys?: boolean
+  }) =>
+    fetchJson<CryptoLiveStatus>('/api/binance/crypto/live/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testLiveConnectivity: () =>
+    fetchJson<CryptoConnectivityResult>('/api/binance/crypto/live/test', { method: 'POST' }),
+  getLiveAccount: () => fetchJson<LiveBinanceAccount>('/api/binance/crypto/live/account'),
   placeLiveOrder: (payload: {
     symbol: string
     market_type: 'swap' | 'spot'
@@ -286,5 +350,56 @@ export const binanceCryptoApi = {
     fetchJson<Record<string, unknown>>('/api/binance/crypto/live/order', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+  auditBridge: (payload: {
+    strategy_name: string
+    market_type: string
+    interval: string
+    direction: string
+    leverage: number
+    select_coin_num: number
+    hold_period_bars: number
+    offset_count: number
+    factor_list: CryptoFactorItem[]
+    filter_list: CryptoFilterItem[]
+    filter_list_post: CryptoFilterItem[]
+  }) =>
+    fetchJson<BridgeAuditResult>('/api/binance/crypto/bridge/audit', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  exportQuantclassConfig: (payload: {
+    strategy_name: string
+    market_type: string
+    interval: string
+    direction: string
+    leverage: number
+    select_coin_num: number
+    hold_period_bars: number
+    offset_count: number
+    factor_list: CryptoFactorItem[]
+    filter_list: CryptoFilterItem[]
+    filter_list_post: CryptoFilterItem[]
+  }) =>
+    fetchJson<{ filename: string; code: string }>('/api/binance/crypto/bridge/export-config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  reconcileLiveDiff: (targetWeights: Record<string, number>) =>
+    fetchJson<{
+      configured: boolean
+      equity_usdt: number
+      diffs: Array<{
+        symbol: string
+        current_notional_usdt: number
+        target_weight_pct: number
+        target_notional_usdt: number
+        delta_usdt: number
+        suggested_action: string
+      }>
+      errors: string[]
+    }>('/api/binance/crypto/bridge/reconcile-diff', {
+      method: 'POST',
+      body: JSON.stringify({ target_weights: targetWeights }),
     }),
 }
