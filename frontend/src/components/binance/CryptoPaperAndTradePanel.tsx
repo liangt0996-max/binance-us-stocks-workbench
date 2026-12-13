@@ -19,6 +19,8 @@ import {
   type CryptoPreset,
   type CryptoSchedulerStatus,
   type CryptoTickerItem,
+  type NativePathCheckResult,
+  type NativeTradingStatus,
 } from '@/api/binanceCryptoApi'
 import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
 
@@ -56,14 +58,27 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [sched, setSched] = useState<CryptoSchedulerStatus | null>(null)
   const [schedBusy, setSchedBusy] = useState(false)
 
+  // Native Quantclass position_mgmt_trading v2.4.1 (startup.py) subprocess state
+  const [nativeTrading, setNativeTrading] = useState<NativeTradingStatus | null>(null)
+  const [nativeRtPath, setNativeRtPath] = useState('D:\\coin-realtime-data\\data')
+  const [nativeRtCheck, setNativeRtCheck] = useState<NativePathCheckResult | null>(null)
+  const [nativeRtChecking, setNativeRtChecking] = useState(false)
+  const [nativeSimMode, setNativeSimMode] = useState<'debug' | 'simulate' | 'none'>('debug')
+  const [nativeTradingPreset, setNativeTradingPreset] = useState('crypto_82694_qinyueyin')
+  const [nativeTradingHold, setNativeTradingHold] = useState<'1H' | '4H' | '1D'>('1H')
+  const [nativeTradingLev, setNativeTradingLev] = useState(1.0)
+  const [confirmRealTrading, setConfirmRealTrading] = useState(false)
+  const [nativeTradingBusy, setNativeTradingBusy] = useState(false)
+
   const refreshAll = useCallback(async () => {
     try {
-      const [tRes, pRes, lRes, prRes, scRes] = await Promise.all([
+      const [tRes, pRes, lRes, prRes, scRes, ntRes] = await Promise.all([
         binanceCryptoApi.getTickers(marketType),
         binanceCryptoApi.getPaperSummary(),
         binanceCryptoApi.getLiveStatus(),
         binanceCryptoApi.getPresets(),
         binanceCryptoApi.getSchedulerStatus(),
+        binanceCryptoApi.getNativeTradingStatus(),
       ])
       setTickers(tRes.tickers)
       setTickerSource(tRes.source)
@@ -72,6 +87,8 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       setLiveStatus(lRes)
       setPresets(prRes.presets)
       setSched(scRes)
+      setNativeTrading(ntRes)
+      if (ntRes.realtime_data_path) setNativeRtPath(ntRes.realtime_data_path)
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
@@ -235,6 +252,81 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
+  useEffect(() => {
+    if (!nativeTrading?.running) return
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await binanceCryptoApi.getNativeTradingStatus()
+        setNativeTrading(st)
+      } catch {
+        // ignore transient poll error
+      }
+    }, 3000)
+    return () => window.clearInterval(timer)
+  }, [nativeTrading?.running])
+
+  const handleCheckNativeRtPath = async () => {
+    setNativeRtChecking(true)
+    setFeedback(null)
+    try {
+      const res = await binanceCryptoApi.checkNativePath(nativeRtPath, 'trading')
+      setNativeRtCheck(res)
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setNativeRtChecking(false)
+    }
+  }
+
+  const handleStartNativeTrading = async () => {
+    setNativeTradingBusy(true)
+    setFeedback(null)
+    try {
+      const st = await binanceCryptoApi.startNativeTrading({
+        realtime_data_path: nativeRtPath,
+        is_simulate: nativeSimMode,
+        exchange_name: 'binance',
+        preset_id: nativeTradingPreset,
+        hold_period: nativeTradingHold,
+        leverage: nativeTradingLev,
+        confirm_real_trading: confirmRealTrading,
+      })
+      setNativeTrading(st)
+      setFeedback({
+        kind: 'ok',
+        text: `原生沧浪亭实盘引擎 (position_mgmt_trading/startup.py) 已启动（模式: ${st.is_simulate}，PID: ${st.pid ?? '-'}）`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setNativeTradingBusy(false)
+    }
+  }
+
+  const handleStopNativeTrading = async () => {
+    setNativeTradingBusy(true)
+    setFeedback(null)
+    try {
+      const st = await binanceCryptoApi.stopNativeTrading()
+      setNativeTrading(st)
+      setFeedback({ kind: 'ok', text: '原生沧浪亭实盘引擎进程已停止。' })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setNativeTradingBusy(false)
+    }
+  }
+
+  const handleRefreshNativeTrading = async () => {
+    try {
+      const st = await binanceCryptoApi.getNativeTradingStatus()
+      setNativeTrading(st)
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+
   return (
     <div className="space-y-4">
       {/* Top Header & Mode Switch */}
@@ -302,6 +394,174 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       </div>
 
       {showApiCard && <BinanceApiSettingsCard />}
+
+      {/* Native Quantclass Live Trading Engine Card (position_mgmt_trading v2.4.1 / startup.py) */}
+      <div className="space-y-3 rounded-lg border border-amber-500/40 bg-surface p-4 text-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground">
+              原生沧浪亭实盘引擎（直调原版 <code className="font-mono text-amber-400">position_mgmt_trading/startup.py</code> v2.4.1）
+            </h3>
+            <p className="mt-0.5 text-[11px] leading-5 text-secondary">
+              零修改原框架，以本机独立子进程直接启动你上传的原版沧浪亭实盘框架（自动注入币安 API 密钥与全部 75 个因子），直读本机实时数据中心目录（
+              <code className="font-mono">realtime_data_path</code>），默认 <code className="font-mono">debug</code> 安全预演不下单。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                nativeTrading?.running
+                  ? 'bg-emerald-500/15 text-emerald-400'
+                  : 'bg-elevated text-secondary'
+              }`}
+            >
+              {nativeTrading?.running ? `运行中 (PID ${nativeTrading.pid})` : '未启动'}
+            </span>
+            <button
+              type="button"
+              onClick={handleRefreshNativeTrading}
+              className="rounded-btn border border-border bg-base px-2.5 py-1 text-[11px] text-secondary hover:text-foreground"
+            >
+              刷新日志
+            </button>
+            {nativeTrading?.running ? (
+              <button
+                type="button"
+                disabled={nativeTradingBusy}
+                onClick={handleStopNativeTrading}
+                className="rounded-btn bg-rose-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              >
+                {nativeTradingBusy ? '停止中…' : '停止实盘进程'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={
+                  nativeTradingBusy ||
+                  !nativeRtPath.trim() ||
+                  (nativeSimMode === 'none' && !confirmRealTrading)
+                }
+                onClick={handleStartNativeTrading}
+                className="rounded-btn bg-amber-600 px-3 py-1 text-[11px] font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                {nativeTradingBusy ? '启动中…' : '启动原生 startup.py'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-end gap-2 rounded-lg border border-border bg-base/60 p-2.5">
+          <label className="min-w-[260px] flex-1 space-y-1">
+            <span className="text-secondary">
+              本机实时数据目录（<code className="font-mono">realtime_data_path</code>，本机直读）
+            </span>
+            <input
+              type="text"
+              value={nativeRtPath}
+              onChange={e => setNativeRtPath(e.target.value)}
+              placeholder="例如 D:\coin-realtime-data\data"
+              className="w-full rounded border border-border bg-base px-2.5 py-1.5 font-mono text-foreground"
+            />
+          </label>
+          <button
+            type="button"
+            disabled={nativeRtChecking}
+            onClick={handleCheckNativeRtPath}
+            className="rounded-btn border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+          >
+            {nativeRtChecking ? '检测中…' : '检测路径'}
+          </button>
+        </div>
+
+        {nativeRtCheck && (
+          <div
+            className={`rounded border px-2.5 py-1.5 text-[11px] ${
+              nativeRtCheck.exists
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+            }`}
+          >
+            {nativeRtCheck.summary}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="space-y-1">
+            <span className="text-secondary">原版实盘模式 (is_simulate)</span>
+            <select
+              value={nativeSimMode}
+              onChange={e => {
+                const v = e.target.value as 'debug' | 'simulate' | 'none'
+                setNativeSimMode(v)
+                if (v !== 'none') setConfirmRealTrading(false)
+              }}
+              className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+            >
+              <option value="debug">debug（安全预演 · 仅打印目标单不下单）</option>
+              <option value="simulate">simulate（本地模拟撮合）</option>
+              <option value="none">none（币安真实实盘下单 · 高风险）</option>
+            </select>
+          </label>
+          <label className="space-y-1 lg:col-span-2">
+            <span className="text-secondary">执行策略预设</span>
+            <select
+              value={nativeTradingPreset}
+              onChange={e => setNativeTradingPreset(e.target.value)}
+              className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+            >
+              {presets.map(pr => (
+                <option key={pr.id} value={pr.id}>
+                  {pr.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-secondary">持仓周期 (hold_period)</span>
+            <select
+              value={nativeTradingHold}
+              onChange={e => setNativeTradingHold(e.target.value as '1H' | '4H' | '1D')}
+              className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+            >
+              <option value="1H">1H（小时线）</option>
+              <option value="4H">4H（4小时）</option>
+              <option value="1D">1D（日线）</option>
+            </select>
+          </label>
+          <label className="space-y-1">
+            <span className="text-secondary">实盘总杠杆</span>
+            <input
+              type="number"
+              step="0.1"
+              min="0.1"
+              max="5"
+              value={nativeTradingLev}
+              onChange={e => setNativeTradingLev(Number(e.target.value) || 1)}
+              className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+            />
+          </label>
+        </div>
+
+        {nativeSimMode === 'none' && (
+          <label className="inline-flex items-center gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
+            <input
+              type="checkbox"
+              checked={confirmRealTrading}
+              onChange={e => setConfirmRealTrading(e.target.checked)}
+            />
+            我已确认将向币安交易所发送真实资金订单（已核对上方 API 密钥、本机实时数据与杠杆参数）
+          </label>
+        )}
+
+        {nativeTrading?.logs_tail && (
+          <div>
+            <div className="mb-1 text-[11px] text-secondary">原版 position_mgmt_trading 实时日志（尾部）</div>
+            <pre className="max-h-48 overflow-auto rounded border border-border bg-black/50 p-2.5 font-mono text-[11px] leading-4 text-emerald-300/90 whitespace-pre-wrap">
+              {nativeTrading.logs_tail}
+            </pre>
+          </div>
+        )}
+      </div>
 
       {tickerWarnings.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">

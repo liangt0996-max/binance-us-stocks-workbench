@@ -444,3 +444,59 @@ def test_1h_kline_portfolio_and_live_scheduler(monkeypatch, tmp_path):
     out = sched.run_scheduler_cycle_now(mode="dry_run", interval="1h")
     assert out["log"]["status"] == "OK"
     assert out["log"]["interval"] == "1h"
+
+
+def test_native_quantclass_runner_validation_and_guards(tmp_path):
+    from app.binance_crypto.native_quantclass_runner import (
+        _preset_to_native_strategy_pool,
+        get_native_trading_status,
+        start_native_backtest,
+        start_native_trading,
+        validate_local_data_path,
+    )
+
+    # 1. Non-existent path check
+    missing = validate_local_data_path(str(tmp_path / "does_not_exist"), kind="backtest")
+    assert missing["exists"] is False
+
+    # 2. Existing Quantclass preprocess directory check
+    data_dir = tmp_path / "binance_spot_swap_preprocess_1h"
+    data_dir.mkdir()
+    (data_dir / "market_pivot_swap.pkl").write_bytes(b"stub")
+    (data_dir / "swap_dict.pkl").write_bytes(b"stub")
+    ok = validate_local_data_path(str(data_dir), kind="backtest")
+    assert ok["exists"] is True
+    assert ok["ready"] is True
+    assert "market_pivot_swap.pkl" in ok["expected_matched"]
+
+    # 3. Preset -> native strategy_pool mapping supports 1H
+    name, strategy_cfg, pool = _preset_to_native_strategy_pool("crypto_82694_qinyueyin", hold_period="1H")
+    assert name == "crypto_82694_qinyueyin"
+    assert strategy_cfg["hold_period"] == "1H"
+    assert len(pool) == 1
+    st0 = pool[0]["strategy_list"][0]
+    assert st0["hold_period"] == "1H"
+    assert st0["long_select_coin_num"] == 0
+    assert st0["short_select_coin_num"] > 0
+
+    # 4. Native trading status reports untouched framework present
+    nt = get_native_trading_status()
+    assert nt["framework_present"] is True
+    assert nt["running"] is False
+
+    # 5. Safety guards
+    with pytest.raises(ValueError, match="不存在"):
+        start_native_backtest(pre_data_path=str(tmp_path / "missing_dir"))
+
+    with pytest.raises(ValueError, match="confirm_real_trading"):
+        start_native_trading(
+            realtime_data_path=str(data_dir),
+            is_simulate="none",
+            confirm_real_trading=False,
+        )
+
+    with pytest.raises(ValueError, match="不存在"):
+        start_native_trading(
+            realtime_data_path=str(tmp_path / "missing_rt"),
+            is_simulate="debug",
+        )

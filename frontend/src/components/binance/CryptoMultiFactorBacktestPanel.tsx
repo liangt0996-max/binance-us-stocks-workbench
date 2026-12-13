@@ -22,6 +22,8 @@ import {
   type CryptoPortfolioResult,
   type CryptoPreset,
   type LiveReconcileDiffResult,
+  type NativeBacktestRun,
+  type NativePathCheckResult,
 } from '@/api/binanceCryptoApi'
 
 const DEFAULT_START = '2025-06-01'
@@ -114,7 +116,23 @@ export function CryptoMultiFactorBacktestPanel() {
   const [slippageBps, setSlippageBps] = useState(2.0)
   const [enableFundingRate, setEnableFundingRate] = useState(true)
   const [equityMaWindow, setEquityMaWindow] = useState(0)
-  const [subMode, setSubMode] = useState<'single' | 'portfolio'>('single')
+  const [subMode, setSubMode] = useState<'native' | 'single' | 'portfolio'>('native')
+
+  // Native Quantclass position_mgmt v2.3.0 subprocess state (local multi-GB disk direct read)
+  const [nativePreDataPath, setNativePreDataPath] = useState('D:\\历史数据\\binance_spot_swap_preprocess_1h')
+  const [nativePathCheck, setNativePathCheck] = useState<NativePathCheckResult | null>(null)
+  const [nativeCheckingPath, setNativeCheckingPath] = useState(false)
+  const [nativePresetId, setNativePresetId] = useState('crypto_82694_qinyueyin')
+  const [nativeHoldPeriod, setNativeHoldPeriod] = useState<'1H' | '4H' | '1D'>('1H')
+  const [nativeStartDate, setNativeStartDate] = useState('2025-01-01')
+  const [nativeEndDate, setNativeEndDate] = useState('2026-06-01')
+  const [nativeLeverage, setNativeLeverage] = useState(1.0)
+  const [nativeUseOriginalConfig, setNativeUseOriginalConfig] = useState(false)
+  const [nativeStarting, setNativeStarting] = useState(false)
+  const [nativeStopping, setNativeStopping] = useState(false)
+  const [nativeActiveRun, setNativeActiveRun] = useState<NativeBacktestRun | null>(null)
+  const [nativeRuns, setNativeRuns] = useState<NativeBacktestRun[]>([])
+  const [nativeError, setNativeError] = useState<string | null>(null)
 
   // Gap 1: Live Reconcile Diff state
   const [reconciling, setReconciling] = useState(false)
@@ -200,6 +218,7 @@ export function CryptoMultiFactorBacktestPanel() {
         if (urlFactor) {
           const matchedFactor = fRes.factors.find(f => f.name === urlFactor)
           if (matchedFactor) {
+            setSubMode('single')
             setSelectedPresetId('')
             setMarketType('swap')
             setInterval(matchedFactor.is_cross ? '1h' : '1d')
@@ -414,6 +433,90 @@ export function CryptoMultiFactorBacktestPanel() {
   }
 
 
+  // Load existing native runs on mount
+  useEffect(() => {
+    binanceCryptoApi
+      .listNativeBacktests()
+      .then(res => {
+        setNativeRuns(res.runs || [])
+        if (res.runs && res.runs.length > 0 && !nativeActiveRun) {
+          setNativeActiveRun(res.runs[0])
+        }
+      })
+      .catch(() => {
+        // ignore on initial load
+      })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Poll active native run every 2s while running
+  useEffect(() => {
+    if (!nativeActiveRun || nativeActiveRun.status !== 'running') return
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await binanceCryptoApi.getNativeBacktest(nativeActiveRun.run_id)
+        setNativeActiveRun(updated)
+        setNativeRuns(prev => {
+          const others = prev.filter(r => r.run_id !== updated.run_id)
+          return [updated, ...others]
+        })
+      } catch {
+        // transient poll error
+      }
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [nativeActiveRun])
+
+  const handleCheckNativePath = async () => {
+    setNativeCheckingPath(true)
+    setNativeError(null)
+    try {
+      const res = await binanceCryptoApi.checkNativePath(nativePreDataPath, 'backtest')
+      setNativePathCheck(res)
+    } catch (err) {
+      setNativeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setNativeCheckingPath(false)
+    }
+  }
+
+  const handleStartNativeBacktest = async () => {
+    setNativeStarting(true)
+    setNativeError(null)
+    try {
+      const run = await binanceCryptoApi.startNativeBacktest({
+        pre_data_path: nativePreDataPath,
+        preset_id: nativePresetId,
+        start_date: nativeStartDate,
+        end_date: nativeEndDate,
+        hold_period: nativeHoldPeriod,
+        leverage: nativeLeverage,
+        use_original_config_only: nativeUseOriginalConfig,
+      })
+      setNativeActiveRun(run)
+      setNativeRuns(prev => [run, ...prev.filter(r => r.run_id !== run.run_id)])
+    } catch (err) {
+      setNativeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setNativeStarting(false)
+    }
+  }
+
+  const handleStopNativeBacktest = async () => {
+    if (!nativeActiveRun) return
+    setNativeStopping(true)
+    try {
+      const stopped = await binanceCryptoApi.stopNativeBacktest(nativeActiveRun.run_id)
+      setNativeActiveRun(stopped)
+      setNativeRuns(prev => [stopped, ...prev.filter(r => r.run_id !== stopped.run_id)])
+    } catch (err) {
+      setNativeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setNativeStopping(false)
+    }
+  }
+
+
   return (
     <div className="space-y-4">
       {/* Header banner */}
@@ -434,7 +537,16 @@ export function CryptoMultiFactorBacktestPanel() {
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-btn border border-border bg-base p-0.5 text-xs">
+            <div className="inline-flex flex-wrap rounded-btn border border-border bg-base p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setSubMode('native')}
+                className={`rounded px-2.5 py-1 font-semibold ${
+                  subMode === 'native' ? 'bg-amber-600 text-white' : 'text-secondary hover:text-foreground'
+                }`}
+              >
+                原生沧浪亭引擎 (position_mgmt v2.3 · 全市场大包)
+              </button>
               <button
                 type="button"
                 onClick={() => setSubMode('single')}
@@ -442,7 +554,7 @@ export function CryptoMultiFactorBacktestPanel() {
                   subMode === 'single' ? 'bg-emerald-600 text-white' : 'text-secondary hover:text-foreground'
                 }`}
               >
-                单策略多因子
+                在线轻量预览 (24币)
               </button>
               <button
                 type="button"
@@ -451,7 +563,7 @@ export function CryptoMultiFactorBacktestPanel() {
                   subMode === 'portfolio' ? 'bg-sky-600 text-white' : 'text-secondary hover:text-foreground'
                 }`}
               >
-                多子策略组合 (仓位管理 v2.3)
+                在线多子策略组合
               </button>
             </div>
             <button
@@ -473,6 +585,267 @@ export function CryptoMultiFactorBacktestPanel() {
           </div>
         </div>
       </div>
+
+      {subMode === 'native' && (
+        <div className="space-y-4 rounded-lg border border-amber-500/40 bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">
+                原生沧浪亭回测引擎（直调原版 <code className="font-mono text-amber-400">position_mgmt/backtest.py</code> v2.3.0）
+              </h3>
+              <p className="mt-1 text-[11px] leading-5 text-secondary">
+                直接在本机以独立子进程执行你上传的原版沧浪亭回测框架，零修改原框架代码。直接读取本机磁盘上的数 GB 预处理数据包（
+                <code className="font-mono">binance_spot_swap_preprocess_1h</code>
+                ），<strong>不经浏览器上传、不卡工作台</strong>，支持全市场 400~800+ 币种（含退市币）、自动注入全部 75 个已上传因子、实时流式查看回测日志与资金曲线。
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {nativeActiveRun?.status === 'running' ? (
+                <button
+                  type="button"
+                  disabled={nativeStopping}
+                  onClick={handleStopNativeBacktest}
+                  className="inline-flex items-center gap-1.5 rounded-btn bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+                >
+                  {nativeStopping ? '正在停止…' : '停止原生回测'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={nativeStarting || !nativePreDataPath.trim()}
+                  onClick={handleStartNativeBacktest}
+                  className="inline-flex items-center gap-1.5 rounded-btn bg-amber-600 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+                >
+                  {nativeStarting ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                  {nativeStarting ? '正在启动原版进程…' : '启动原生 position_mgmt/backtest.py'}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Local multi-GB data path input & check */}
+          <div className="rounded-lg border border-border bg-base/60 p-3 space-y-2">
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="min-w-[280px] flex-1 space-y-1">
+                <span className="text-secondary">
+                  本机预处理数据包路径（<code className="font-mono">pre_data_path</code>，本机磁盘直读，无需上传）
+                </span>
+                <input
+                  type="text"
+                  value={nativePreDataPath}
+                  onChange={e => setNativePreDataPath(e.target.value)}
+                  placeholder="例如 D:\历史数据\binance_spot_swap_preprocess_1h"
+                  className="w-full rounded border border-border bg-base px-2.5 py-1.5 font-mono text-foreground"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={nativeCheckingPath}
+                onClick={handleCheckNativePath}
+                className="rounded-btn border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+              >
+                {nativeCheckingPath ? '检测中…' : '检测本机数据包'}
+              </button>
+            </div>
+            {nativePathCheck && (
+              <div
+                className={`rounded border px-2.5 py-2 text-[11px] ${
+                  nativePathCheck.exists
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                <div className="font-medium">{nativePathCheck.summary}</div>
+                {nativePathCheck.files.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10px] text-secondary">
+                    {nativePathCheck.files.slice(0, 8).map(f => (
+                      <span key={f.name} className="rounded bg-base/80 px-1.5 py-0.5">
+                        {f.name}
+                        {f.is_dir ? '/' : ` (${f.size_mb} MB)`}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Native run parameters */}
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+            <label className="space-y-1 lg:col-span-2">
+              <span className="text-secondary">映射策略预设</span>
+              <select
+                value={nativePresetId}
+                disabled={nativeUseOriginalConfig}
+                onChange={e => setNativePresetId(e.target.value)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground disabled:opacity-50"
+              >
+                {presets.map(pr => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">持仓周期 (hold_period)</span>
+              <select
+                value={nativeHoldPeriod}
+                disabled={nativeUseOriginalConfig}
+                onChange={e => setNativeHoldPeriod(e.target.value as '1H' | '4H' | '1D')}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground disabled:opacity-50"
+              >
+                <option value="1H">1H（小时线）</option>
+                <option value="4H">4H（4小时）</option>
+                <option value="1D">1D（日线）</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">开始日期</span>
+              <input
+                type="date"
+                value={nativeStartDate}
+                onChange={e => setNativeStartDate(e.target.value)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">结束日期</span>
+              <input
+                type="date"
+                value={nativeEndDate}
+                onChange={e => setNativeEndDate(e.target.value)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">账户总杠杆</span>
+              <input
+                type="number"
+                step="0.1"
+                min="0.1"
+                max="10"
+                disabled={nativeUseOriginalConfig}
+                value={nativeLeverage}
+                onChange={e => setNativeLeverage(Number(e.target.value) || 1)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground disabled:opacity-50"
+              />
+            </label>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-[11px] text-amber-300">
+            <input
+              type="checkbox"
+              checked={nativeUseOriginalConfig}
+              onChange={e => setNativeUseOriginalConfig(e.target.checked)}
+            />
+            100% 沿用原包 <code className="font-mono">position_mgmt/config.py</code> 默认策略池（仅覆盖数据路径与日期区间，用于与你本机原跑结果逐字节对数）
+          </label>
+
+          {nativeError && (
+            <div className="rounded border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-300">{nativeError}</div>
+          )}
+
+          {/* Active run status, logs, and parsed native output */}
+          {nativeActiveRun && (
+            <div className="space-y-3 rounded-lg border border-border bg-base/70 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`rounded px-2 py-0.5 text-[11px] font-semibold ${
+                      nativeActiveRun.status === 'completed'
+                        ? 'bg-emerald-500/15 text-emerald-400'
+                        : nativeActiveRun.status === 'running'
+                        ? 'bg-amber-500/15 text-amber-300'
+                        : 'bg-rose-500/15 text-rose-400'
+                    }`}
+                  >
+                    {nativeActiveRun.status === 'running'
+                      ? '原版进程运行中…'
+                      : nativeActiveRun.status === 'completed'
+                      ? '回测已完成'
+                      : nativeActiveRun.status === 'stopped'
+                      ? '已手动停止'
+                      : `运行失败 (exit=${nativeActiveRun.exit_code})`}
+                  </span>
+                  <span className="font-mono text-foreground">{nativeActiveRun.backtest_name}</span>
+                  <span className="text-secondary">
+                    PID: {nativeActiveRun.pid ?? '-'} · 耗时 {nativeActiveRun.elapsed_sec}s
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const u = await binanceCryptoApi.getNativeBacktest(nativeActiveRun.run_id)
+                      setNativeActiveRun(u)
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="rounded border border-border bg-surface px-2 py-1 text-[11px] text-secondary hover:text-foreground"
+                >
+                  刷新日志
+                </button>
+              </div>
+
+              {nativeActiveRun.parsed_output && (
+                <div className="space-y-3">
+                  {Object.keys(nativeActiveRun.parsed_output.metrics).length > 0 && (
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-6">
+                      {Object.entries(nativeActiveRun.parsed_output.metrics)
+                        .slice(0, 12)
+                        .map(([k, v]) => (
+                          <div key={k} className="rounded border border-border bg-surface p-2">
+                            <div className="truncate text-[10px] text-secondary">{k}</div>
+                            <div className="mt-0.5 font-mono text-xs font-semibold text-foreground">{v}</div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                  {nativeActiveRun.parsed_output.equity_curve.length > 0 && (
+                    <div className="rounded border border-border bg-surface p-2.5">
+                      <div className="mb-1 text-[11px] font-medium text-foreground">
+                        原版 position_mgmt 资金曲线（{nativeActiveRun.parsed_output.output_dir}）
+                      </div>
+                      <CryptoNavSvgChart data={nativeActiveRun.parsed_output.equity_curve} />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div>
+                <div className="mb-1 text-[11px] text-secondary">原版框架实时输出日志（尾部）</div>
+                <pre className="max-h-64 overflow-auto rounded border border-border bg-black/50 p-2.5 font-mono text-[11px] leading-4 text-emerald-300/90 whitespace-pre-wrap">
+                  {nativeActiveRun.logs_tail || '等待原版进程输出日志…'}
+                </pre>
+              </div>
+            </div>
+          )}
+
+          {nativeRuns.length > 1 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-medium text-secondary">历史原生回测任务</div>
+              <div className="flex flex-wrap gap-1.5">
+                {nativeRuns.slice(0, 8).map(r => (
+                  <button
+                    key={r.run_id}
+                    type="button"
+                    onClick={() => setNativeActiveRun(r)}
+                    className={`rounded border px-2 py-1 font-mono text-[11px] ${
+                      nativeActiveRun?.run_id === r.run_id
+                        ? 'border-amber-500 bg-amber-500/15 text-amber-300'
+                        : 'border-border bg-base text-secondary hover:text-foreground'
+                    }`}
+                  >
+                    {r.backtest_name} [{r.status}]
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {subMode === 'portfolio' && (
         <div className="space-y-4 rounded-lg border border-sky-500/30 bg-surface p-4 text-xs">
