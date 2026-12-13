@@ -11,6 +11,7 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import itertools
 import logging
 import math
@@ -26,7 +27,12 @@ from app.binance_equity.us_strategy_hub import fetch_us_ohlcv_bundle
 
 logger = logging.getLogger(__name__)
 
-FRAMEWORK_ROOT = Path(__file__).resolve().parents[2] / "frameworks" / "position_mgmt"
+FRAMEWORKS_DIR = Path(__file__).resolve().parents[2] / "frameworks"
+FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt"
+TRADING_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt_trading"
+BABIQ_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "babiq_rotation"
+MOMENTUM_FACTORS_ROOT = FRAMEWORKS_DIR / "momentum_factors_69" / "factors"
+_FACTOR_MOD_CACHE: dict[str, Any] = {}
 
 DEFAULT_PM_UNIVERSE: list[str] = [
     "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA",
@@ -34,6 +40,45 @@ DEFAULT_PM_UNIVERSE: list[str] = [
 ]
 
 DEFAULT_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "babiq_qqq_brkb_rotation",
+        "name": "巴比Q轮动 (QQQ ↔ BRK.B · 9组Bias多因子轮动)",
+        "description": "复刻 巴比Q轮动回测包：使用 9 组 Bias 周期等权平均，在纳指 QQQ 与巴菲特 BRK.B 之间强弱轮动（MultiRotationStrategy）。",
+        "position_strategy": "MultiRotationStrategy",
+        "rotation_lookback": 60,
+        "rate_limit": 1.0,
+        "initial_cash_usdc": 10000.0,
+        "fee_bps": 6.0,
+        "slippage_bps": 4.0,
+        "days": 365,
+        "capital_flow": {"name": "none"},
+        "strategy_pool": [
+            {
+                "name": "QQQ单标的",
+                "factor_type": "only_symbol",
+                "lookback_days": 20,
+                "hold_days": 2,
+                "top_n": 1,
+                "cap_weight": 0.50,
+                "exit_cooldown": 0,
+                "max_hold_days": 0,
+                "re_timing_ma": 0,
+                "symbols": ["QQQ"],
+            },
+            {
+                "name": "BRK.B单标的",
+                "factor_type": "only_symbol",
+                "lookback_days": 20,
+                "hold_days": 2,
+                "top_n": 1,
+                "cap_weight": 0.50,
+                "exit_cooldown": 0,
+                "max_hold_days": 0,
+                "re_timing_ma": 0,
+                "symbols": ["BRK.B"],
+            },
+        ],
+    },
     {
         "id": "us_balanced_drawdown_add",
         "name": "美股科技+防御 固定比例 + 均线再择时 + 回撤加仓",
@@ -162,25 +207,58 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
             return []
         return sorted(f.stem for f in p.glob("*.py") if not f.name.startswith("_"))
 
+    momentum_factors = (
+        sorted(f.stem for f in MOMENTUM_FACTORS_ROOT.glob("*.py") if not f.name.startswith("_"))
+        if MOMENTUM_FACTORS_ROOT.exists()
+        else []
+    )
     return {
-        "framework_version": "position-mgmt v2.3.0 (US Tokenized 24x7 Adapter)",
+        "framework_version": "position-mgmt v2.3.0 + trading v2.4.1 + BabiQ + 69 Momentum Factors",
         "framework_installed": FRAMEWORK_ROOT.exists(),
+        "installed_packages": {
+            "position_mgmt": FRAMEWORK_ROOT.exists(),
+            "position_mgmt_trading": TRADING_FRAMEWORK_ROOT.exists(),
+            "babiq_rotation": BABIQ_FRAMEWORK_ROOT.exists(),
+            "momentum_factors_69": len(momentum_factors),
+        },
         "modules": {
-            "positions": _scan("positions"),
+            "positions": sorted(set(_scan("positions") + (["MultiRotationStrategy"] if BABIQ_FRAMEWORK_ROOT.exists() else []))),
             "signals": _scan("signals"),
             "capital_flows": _scan("capital_flows"),
             "factors": _scan("factors"),
+            "momentum_factors": momentum_factors,
         },
         "default_universe": DEFAULT_PM_UNIVERSE,
         "presets": DEFAULT_PRESETS,
     }
 
 
-def _compute_factor_matrix(close_df: pd.DataFrame, factor_type: str, lookback: int) -> pd.DataFrame:
-    """计算子策略截面打分矩阵（值越大越优先入选）。"""
+def _load_momentum_factor_module(factor_name: str):
+    if factor_name in _FACTOR_MOD_CACHE:
+        return _FACTOR_MOD_CACHE[factor_name]
+    fp = MOMENTUM_FACTORS_ROOT / f"{factor_name}.py"
+    if not fp.exists():
+        return None
+    spec = importlib.util.spec_from_file_location(f"pm_mom_{factor_name}", fp)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _FACTOR_MOD_CACHE[factor_name] = mod
+    return mod
+
+
+def _compute_factor_matrix(
+    close_df: pd.DataFrame,
+    factor_type: str,
+    lookback: int,
+    ohlcv_map: dict[str, pd.DataFrame] | None = None,
+) -> pd.DataFrame:
+    """计算子策略截面打分矩阵（支持内置因子及动量江湖 69 个经典动量因子）。"""
     lb = max(2, int(lookback))
     returns = close_df.pct_change()
-    ft = (factor_type or "momentum").lower()
+    raw_ft = (factor_type or "momentum").strip()
+    ft = raw_ft.lower()
 
     if ft == "low_vol":
         vol = returns.rolling(lb, min_periods=max(2, lb // 2)).std()
@@ -191,8 +269,35 @@ def _compute_factor_matrix(close_df: pd.DataFrame, factor_type: str, lookback: i
     if ft == "mean_reversion":
         return -(close_df / close_df.shift(lb) - 1.0)
     if ft == "only_symbol":
-        # 恒定等权持有全部配置标的
         return pd.DataFrame(1.0, index=close_df.index, columns=close_df.columns)
+
+    # 尝试从动量江湖 69 因子库动态加载（零改动直接调用原 signal 函数）
+    mod = _load_momentum_factor_module(raw_ft)
+    if mod is not None and hasattr(mod, "signal"):
+        cols: dict[str, pd.Series] = {}
+        for sym in close_df.columns:
+            src_df = (ohlcv_map or {}).get(sym)
+            if src_df is not None and not src_df.empty:
+                df_in = src_df.copy()
+                df_in.index = pd.to_datetime(df_in.index).tz_localize(None)
+                df_in = df_in[~df_in.index.duplicated(keep="last")].reindex(close_df.index).ffill().bfill()
+            else:
+                df_in = pd.DataFrame({"close": close_df[sym]}, index=close_df.index)
+            for col_name in ("open", "high", "low"):
+                if col_name not in df_in.columns:
+                    df_in[col_name] = df_in["close"]
+            if "volume" not in df_in.columns:
+                df_in["volume"] = 1.0
+            if "quote_volume" not in df_in.columns:
+                df_in["quote_volume"] = df_in["close"] * df_in["volume"]
+            try:
+                out_df = mod.signal(df_in.reset_index(drop=True), lb, "__fac__")
+                cols[sym] = pd.Series(out_df["__fac__"].values, index=close_df.index, dtype=float)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Momentum factor %s failed on %s: %s", raw_ft, sym, exc)
+                cols[sym] = close_df[sym] / close_df[sym].shift(lb) - 1.0
+        return pd.DataFrame(cols, index=close_df.index)
+
     # 默认 momentum
     return close_df / close_df.shift(lb) - 1.0
 
@@ -201,6 +306,7 @@ def _run_single_sub_strategy(
     close_df: pd.DataFrame,
     spec: dict[str, Any],
     cost_rate: float,
+    ohlcv_map: dict[str, pd.DataFrame] | None = None,
 ) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
     """运行单个子策略：选股 + 冷却/最大持仓期 + 资金曲线 + 均线再择时。
 
@@ -216,7 +322,7 @@ def _run_single_sub_strategy(
         allowed_syms = all_syms
 
     sub_close = close_df[allowed_syms]
-    factor_df = _compute_factor_matrix(sub_close, spec.get("factor_type", "momentum"), int(spec.get("lookback_days", 20)))
+    factor_df = _compute_factor_matrix(sub_close, spec.get("factor_type", "momentum"), int(spec.get("lookback_days", 20)), ohlcv_map=ohlcv_map)
 
     hold_days = max(1, int(spec.get("hold_days", 5)))
     top_n = max(1, min(len(allowed_syms), int(spec.get("top_n", 3))))
@@ -303,6 +409,28 @@ def _calc_portfolio_ratios(
     dates = sub_navs[0].index
     if n == 1:
         return pd.DataFrame(1.0, index=dates, columns=[0])
+
+    if position_strategy == "MultiRotationStrategy":
+        # 复刻 巴比Q轮动 MultiRotationStrategy.py：9 组 Bias 周期等权平均轮动
+        bias_windows = [40, 50, 60, 70, 80, 90, 100, 110, 120]
+        total_weights = pd.DataFrame(0.0, index=dates, columns=range(n))
+        for w_days in bias_windows:
+            fac = pd.DataFrame(index=dates, columns=range(n), dtype=float)
+            for idx, nav in enumerate(sub_navs):
+                ma = nav.rolling(w_days, min_periods=max(5, w_days // 4)).mean()
+                fac[idx] = (nav / ma - 1.0).shift(1)
+            step_w = pd.DataFrame(0.0, index=dates, columns=range(n))
+            for i in range(len(dates)):
+                row = fac.iloc[i].dropna()
+                if row.empty:
+                    step_w.iloc[i, :] = 1.0 / n
+                    continue
+                max_v = row.max()
+                winners = row[row == max_v].index.tolist()
+                for w_idx in winners:
+                    step_w.iat[i, w_idx] = 1.0 / len(winners)
+            total_weights = total_weights.add(step_w / len(bias_windows), fill_value=0.0)
+        return total_weights
 
     if position_strategy == "RotationStrategy":
         lb = max(2, int(rotation_lookback))
@@ -570,7 +698,7 @@ def run_position_mgmt_backtest(
     sub_summaries: list[dict[str, Any]] = []
 
     for idx, sp in enumerate(strategy_pool):
-        w_df, s_nav, s_lev = _run_single_sub_strategy(close_df, sp, cost_rate)
+        w_df, s_nav, s_lev = _run_single_sub_strategy(close_df, sp, cost_rate, ohlcv_map=ohlcv_map)
         sub_weights_list.append(w_df)
         sub_navs.append(s_nav)
         s_peak = s_nav.cummax()

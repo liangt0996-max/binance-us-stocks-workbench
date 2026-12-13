@@ -48,7 +48,7 @@ export function PositionMgmtBacktestPanel() {
   const [loadingCatalog, setLoadingCatalog] = useState(true)
   const [activePresetId, setActivePresetId] = useState<string>('')
 
-  const [positionStrategy, setPositionStrategy] = useState<'FixedRatioStrategy' | 'RotationStrategy'>('FixedRatioStrategy')
+  const [positionStrategy, setPositionStrategy] = useState<'FixedRatioStrategy' | 'RotationStrategy' | 'MultiRotationStrategy'>('FixedRatioStrategy')
   const [rotationLookback, setRotationLookback] = useState(20)
   const [rateLimit, setRateLimit] = useState(0.35)
   const [initialCash, setInitialCash] = useState(10000)
@@ -71,7 +71,7 @@ export function PositionMgmtBacktestPanel() {
 
   const applyPreset = (p: PositionMgmtPreset) => {
     setActivePresetId(p.id)
-    setPositionStrategy(p.position_strategy === 'RotationStrategy' ? 'RotationStrategy' : 'FixedRatioStrategy')
+    setPositionStrategy(p.position_strategy === 'RotationStrategy' ? 'RotationStrategy' : p.position_strategy === 'MultiRotationStrategy' ? 'MultiRotationStrategy' : 'FixedRatioStrategy')
     setRotationLookback(p.rotation_lookback ?? 20)
     setRateLimit(p.rate_limit ?? 0.35)
     setInitialCash(p.initial_cash_usdc ?? 10000)
@@ -235,7 +235,7 @@ export function PositionMgmtBacktestPanel() {
               </h2>
               {catalog?.framework_installed && (
                 <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-400">
-                  已集成至私有库
+                  回测 v2.3 · 实盘 v2.4.1 · 巴比Q轮动 · {catalog?.installed_packages?.momentum_factors_69 ?? 69} 动量因子
                 </span>
               )}
             </div>
@@ -297,11 +297,12 @@ export function PositionMgmtBacktestPanel() {
               <span className="text-muted">仓位策略</span>
               <select
                 value={positionStrategy}
-                onChange={e => setPositionStrategy(e.target.value as 'FixedRatioStrategy' | 'RotationStrategy')}
+                onChange={e => setPositionStrategy(e.target.value as 'FixedRatioStrategy' | 'RotationStrategy' | 'MultiRotationStrategy')}
                 className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
               >
                 <option value="FixedRatioStrategy">FixedRatioStrategy (固定比例)</option>
                 <option value="RotationStrategy">RotationStrategy (强弱轮动)</option>
+                <option value="MultiRotationStrategy">MultiRotationStrategy (巴比Q 9组Bias轮动)</option>
               </select>
             </label>
             {positionStrategy === 'RotationStrategy' && (
@@ -502,11 +503,20 @@ export function PositionMgmtBacktestPanel() {
                     <select
                       value={sub.factor_type}
                       onChange={e => updateSub(idx, { factor_type: e.target.value })}
-                      className="h-7 rounded border border-border bg-base px-1.5 text-xs text-foreground"
+                      className="h-7 max-w-[190px] rounded border border-border bg-base px-1.5 text-xs text-foreground"
                     >
-                      {Object.entries(FACTOR_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>{v}</option>
-                      ))}
+                      <optgroup label="内置基础因子">
+                        {Object.entries(FACTOR_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>{v}</option>
+                        ))}
+                      </optgroup>
+                      {(catalog?.modules?.momentum_factors?.length ?? 0) > 0 && (
+                        <optgroup label={`动量江湖 (${catalog?.modules?.momentum_factors?.length} 个经典因子)`}>
+                          {catalog?.modules?.momentum_factors?.map(f => (
+                            <option key={f} value={f}>{f}</option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
                   </td>
                   <td className="py-2 pr-2">

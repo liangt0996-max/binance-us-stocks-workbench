@@ -751,11 +751,18 @@ export interface PositionMgmtPreset {
 export interface PositionMgmtCatalogResponse {
   framework_version: string
   framework_installed: boolean
+  installed_packages?: {
+    position_mgmt: boolean
+    position_mgmt_trading: boolean
+    babiq_rotation: boolean
+    momentum_factors_69: number
+  }
   modules: {
     positions: string[]
     signals: string[]
     capital_flows: string[]
     factors: string[]
+    momentum_factors?: string[]
   }
   default_universe: string[]
   presets: PositionMgmtPreset[]

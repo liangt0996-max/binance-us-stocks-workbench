@@ -745,3 +745,74 @@ def test_position_mgmt_v23_engine_full_pipeline():
     )
     assert len(res_rot["capital_flow_events"]) == 5
     assert res_rot["metrics"]["total_invested_usdc"] == 12500.0
+
+
+def test_babiq_multirotation_and_69_momentum_factors():
+    import numpy as np
+    import pandas as pd
+    from app.binance_equity.position_mgmt_engine import (
+        get_position_mgmt_catalog,
+        run_position_mgmt_backtest,
+    )
+
+    catalog = get_position_mgmt_catalog()
+    pkgs = catalog["installed_packages"]
+    assert pkgs["position_mgmt"] is True
+    assert pkgs["position_mgmt_trading"] is True
+    assert pkgs["babiq_rotation"] is True
+    assert pkgs["momentum_factors_69"] == 64
+    assert "ClassicROC" in catalog["modules"]["momentum_factors"]
+    assert "ClassicRSI" in catalog["modules"]["momentum_factors"]
+    assert "MultiRotationStrategy" in catalog["modules"]["positions"]
+    assert any(p["id"] == "babiq_qqq_brkb_rotation" for p in catalog["presets"])
+
+    dates = pd.bdate_range("2025-01-02", periods=140)
+    t = np.arange(140, dtype=float)
+    ohlcv_map = {
+        "QQQ": pd.DataFrame({
+            "open": 480.0 * (1.0 + 0.002 * t),
+            "high": 485.0 * (1.0 + 0.002 * t),
+            "low": 475.0 * (1.0 + 0.002 * t),
+            "close": 480.0 * (1.0 + 0.002 * t),
+            "volume": 1_000_000.0,
+        }, index=dates),
+        "BRK.B": pd.DataFrame({
+            "open": 420.0 * (1.0 + 0.001 * t),
+            "high": 423.0 * (1.0 + 0.001 * t),
+            "low": 418.0 * (1.0 + 0.001 * t),
+            "close": 420.0 * (1.0 + 0.001 * t),
+            "volume": 500_000.0,
+        }, index=dates),
+        "NVDA": pd.DataFrame({
+            "open": 120.0 * (1.0 + 0.003 * t),
+            "high": 122.0 * (1.0 + 0.003 * t),
+            "low": 118.0 * (1.0 + 0.003 * t),
+            "close": 120.0 * (1.0 + 0.003 * t),
+            "volume": 2_000_000.0,
+        }, index=dates),
+        "SPY": pd.DataFrame({"close": 550.0 * (1.0 + 0.0012 * t)}, index=dates),
+    }
+
+    # Test BabiQ MultiRotationStrategy
+    res_babiq = run_position_mgmt_backtest(
+        strategy_pool=[
+            {"name": "QQQ单标的", "factor_type": "only_symbol", "lookback_days": 20, "hold_days": 2, "top_n": 1, "symbols": ["QQQ"]},
+            {"name": "BRK.B单标的", "factor_type": "only_symbol", "lookback_days": 20, "hold_days": 2, "top_n": 1, "symbols": ["BRK.B"]},
+        ],
+        position_strategy="MultiRotationStrategy",
+        rate_limit=1.0,
+        ohlcv_map=ohlcv_map,
+    )
+    assert res_babiq["metrics"]["cumulative_nav"] > 1.0
+    assert len(res_babiq["curve"]) == 140
+
+    # Test loading ClassicROC + ClassicRSI directly from untouched momentum_factors_69
+    res_mom = run_position_mgmt_backtest(
+        strategy_pool=[
+            {"name": "ClassicROC 选股", "factor_type": "ClassicROC", "lookback_days": 10, "hold_days": 5, "top_n": 1, "symbols": ["QQQ", "BRK.B", "NVDA"]},
+            {"name": "ClassicRSI 选股", "factor_type": "ClassicRSI", "lookback_days": 14, "hold_days": 5, "top_n": 1, "symbols": ["QQQ", "BRK.B", "NVDA"]},
+        ],
+        position_strategy="FixedRatioStrategy",
+        ohlcv_map=ohlcv_map,
+    )
+    assert res_mom["metrics"]["cumulative_nav"] > 1.0
