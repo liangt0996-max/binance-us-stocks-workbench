@@ -32,12 +32,8 @@ from app.binance_crypto.crypto_scheduler import (
     update_scheduler_config,
 )
 from app.binance_crypto.native_quantclass_runner import (
-    get_native_backtest_status,
     get_native_trading_status,
-    list_native_backtest_runs,
-    start_native_backtest,
     start_native_trading,
-    stop_native_backtest,
     stop_native_trading,
     validate_local_data_path,
 )
@@ -477,18 +473,7 @@ def get_crypto_env_diagnostics() -> Dict[str, Any]:
 
 class NativePathCheckRequest(BaseModel):
     path: str
-    kind: str = "backtest"
-
-
-class NativeBacktestStartRequest(BaseModel):
-    pre_data_path: str
-    preset_id: str = "crypto_82694_qinyueyin"
-    start_date: str = "2024-01-01 00:00:00"
-    end_date: str = "2026-06-01"
-    hold_period: str = "1H"
-    leverage: float = 1.0
-    backtest_name: Optional[str] = None
-    use_original_config_only: bool = False
+    kind: str = "trading"
 
 
 class NativeTradingStartRequest(BaseModel):
@@ -505,48 +490,6 @@ class NativeTradingStartRequest(BaseModel):
 def post_native_check_path(req: NativePathCheckRequest) -> Dict[str, Any]:
     """Validate local Quantclass preprocess/realtime directory (zero network upload)."""
     return validate_local_data_path(req.path, kind=req.kind)
-
-
-@router.post("/native/backtest/start")
-def post_native_backtest_start(req: NativeBacktestStartRequest) -> Dict[str, Any]:
-    """Launch untouched backend/frameworks/position_mgmt/backtest.py asynchronously."""
-    try:
-        return start_native_backtest(
-            pre_data_path=req.pre_data_path,
-            preset_id=req.preset_id,
-            start_date=req.start_date,
-            end_date=req.end_date,
-            hold_period=req.hold_period,
-            leverage=req.leverage,
-            backtest_name=req.backtest_name,
-            use_original_config_only=req.use_original_config_only,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-
-
-@router.get("/native/backtest/list")
-def get_native_backtest_list() -> Dict[str, Any]:
-    """List recent native position_mgmt/backtest.py runs."""
-    return {"runs": list_native_backtest_runs()}
-
-
-@router.get("/native/backtest/{run_id}")
-def get_native_backtest_detail(run_id: str) -> Dict[str, Any]:
-    """Poll status, live logs, and parsed native CSV outputs for a position_mgmt run."""
-    try:
-        return get_native_backtest_status(run_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
-
-
-@router.post("/native/backtest/{run_id}/stop")
-def post_native_backtest_stop(run_id: str) -> Dict[str, Any]:
-    """Terminate a running native position_mgmt/backtest.py subprocess."""
-    try:
-        return stop_native_backtest(run_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.get("/native/trading/status")

@@ -359,29 +359,6 @@ export interface NativePathCheckResult {
   summary: string
 }
 
-export interface NativeBacktestRun {
-  run_id: string
-  backtest_name: string
-  preset_id: string
-  pre_data_path: string
-  start_date: string
-  end_date: string
-  hold_period: string
-  leverage: number
-  use_original_config_only: boolean
-  started_at: string
-  status: 'running' | 'completed' | 'failed' | 'stopped'
-  exit_code: number | null
-  pid: number | null
-  elapsed_sec: number
-  logs_tail: string
-  parsed_output: {
-    output_dir: string
-    metrics: Record<string, string>
-    equity_curve: Array<{ date: string; nav: number; benchmark_nav: number; drawdown: number }>
-  } | null
-}
-
 export interface NativeTradingStatus {
   framework_present: boolean
   running: boolean
@@ -586,32 +563,10 @@ export const binanceCryptoApi = {
       },
     ),
   getEnvDiagnostics: () => fetchJson<CryptoEnvDiagnostics>('/api/binance/crypto/env/diagnostics'),
-  checkNativePath: (path: string, kind: 'backtest' | 'trading' = 'backtest') =>
+  checkNativePath: (path: string, kind: 'trading' = 'trading') =>
     fetchJson<NativePathCheckResult>('/api/binance/crypto/native/check-path', {
       method: 'POST',
       body: JSON.stringify({ path, kind }),
-    }),
-  startNativeBacktest: (payload: {
-    pre_data_path: string
-    preset_id: string
-    start_date: string
-    end_date: string
-    hold_period: string
-    leverage: number
-    backtest_name?: string
-    use_original_config_only?: boolean
-  }) =>
-    fetchJson<NativeBacktestRun>('/api/binance/crypto/native/backtest/start', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  listNativeBacktests: () =>
-    fetchJson<{ runs: NativeBacktestRun[] }>('/api/binance/crypto/native/backtest/list'),
-  getNativeBacktest: (runId: string) =>
-    fetchJson<NativeBacktestRun>(`/api/binance/crypto/native/backtest/${encodeURIComponent(runId)}`),
-  stopNativeBacktest: (runId: string) =>
-    fetchJson<NativeBacktestRun>(`/api/binance/crypto/native/backtest/${encodeURIComponent(runId)}/stop`, {
-      method: 'POST',
     }),
   getNativeTradingStatus: () =>
     fetchJson<NativeTradingStatus>('/api/binance/crypto/native/trading/status'),

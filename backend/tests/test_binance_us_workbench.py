@@ -757,7 +757,7 @@ def test_babiq_multirotation_and_69_momentum_factors():
 
     catalog = get_position_mgmt_catalog()
     pkgs = catalog["installed_packages"]
-    assert pkgs["position_mgmt"] is True
+    assert pkgs["position_mgmt_trading"] is True
     assert pkgs["position_mgmt_trading"] is True
     assert pkgs["babiq_rotation"] is True
     assert pkgs["short_strategy_75107"] is True

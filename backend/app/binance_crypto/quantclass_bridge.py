@@ -259,7 +259,6 @@ def get_environment_diagnostics() -> Dict[str, Any]:
     cache_root = Path(__file__).resolve().parents[2] / "data_cache"
 
     expected_packages = [
-        "position_mgmt",
         "position_mgmt_trading",
         "babiq_rotation",
         "momentum_factors_69",

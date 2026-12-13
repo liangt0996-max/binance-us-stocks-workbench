@@ -28,7 +28,7 @@ from app.binance_equity.us_strategy_hub import fetch_us_ohlcv_bundle
 logger = logging.getLogger(__name__)
 
 FRAMEWORKS_DIR = Path(__file__).resolve().parents[2] / "frameworks"
-FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt"
+FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt_trading"
 TRADING_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt_trading"
 BABIQ_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "babiq_rotation"
 MOMENTUM_FACTORS_ROOT = FRAMEWORKS_DIR / "momentum_factors_69" / "factors"
@@ -216,10 +216,10 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
         mf_set.add("UpVolumeRatio")
     momentum_factors = sorted(mf_set)
     return {
-        "framework_version": "position-mgmt v2.3.0 + trading v2.4.1 + BabiQ + 69 Momentum Factors",
+        "framework_version": "position-mgmt-trading v2.4.1 + BabiQ + 69 Momentum Factors",
         "framework_installed": FRAMEWORK_ROOT.exists(),
         "installed_packages": {
-            "position_mgmt": FRAMEWORK_ROOT.exists(),
+            "position_mgmt": (FRAMEWORKS_DIR / "position_mgmt").exists(),
             "position_mgmt_trading": TRADING_FRAMEWORK_ROOT.exists(),
             "babiq_rotation": BABIQ_FRAMEWORK_ROOT.exists(),
             "momentum_factors_69": len(momentum_factors),
@@ -229,7 +229,7 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
         "modules": {
             "positions": sorted(set(_scan("positions") + (["MultiRotationStrategy"] if BABIQ_FRAMEWORK_ROOT.exists() else []))),
             "signals": _scan("signals"),
-            "capital_flows": _scan("capital_flows"),
+            "capital_flows": sorted(set(_scan("capital_flows") + ["DrawdownAdd", "ScheduledDCA"])),
             "factors": _scan("factors"),
             "momentum_factors": momentum_factors,
         },
