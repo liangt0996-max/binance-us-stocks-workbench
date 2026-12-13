@@ -28,6 +28,7 @@ import { boardTag } from '@/components/stock-table/primitives'
 import { PageHeader } from '@/components/PageHeader'
 import { Modal } from '@/components/Modal'
 import { StrategyExecutionPanel } from './StrategyExecutionPanel'
+import { TokenizedPaperPanel } from '@/components/binance/TokenizedPaperPanel'
 import { executionApi, executionListKey } from './executionClient'
 
 const ORDER_TYPE_LABEL: Record<string, string> = {
@@ -2091,7 +2092,7 @@ function BatchCreateModal({ onClose, onCreated }: { onClose: () => void; onCreat
   )
 }
 
-export function Paper() {
+function LegacyPaper() {
   const qc = useQueryClient()
   // 新建账户草稿 id: 打开弹窗时生成, 关闭即丢弃, 不写任何持久状态。
   const [draftId, setDraftId] = useState<string | null>(null)
@@ -2546,6 +2547,47 @@ function AccountPanel({ acc, name, onDeleted }: { acc: string; name?: string; on
             onDeleted?.()
           }}
         />
+      )}
+    </div>
+  )
+}
+
+
+export function Paper() {
+  const [mode, setMode] = useState<'us-24x7' | 'legacy'>('us-24x7')
+  return (
+    <div className="flex min-h-full flex-col bg-base">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface/60 px-4 py-2">
+        <div className="inline-flex items-center gap-1 rounded-btn border border-border bg-base p-0.5">
+          <button
+            type="button"
+            onClick={() => setMode('us-24x7')}
+            className={`rounded-[5px] px-3 py-1 text-xs font-medium transition ${
+              mode === 'us-24x7' ? 'bg-accent text-white shadow-sm' : 'text-secondary hover:text-foreground'
+            }`}
+          >
+            币安 24×7 美股代币模拟盘
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('legacy')}
+            className={`rounded-[5px] px-3 py-1 text-xs font-medium transition ${
+              mode === 'legacy' ? 'bg-accent text-white shadow-sm' : 'text-secondary hover:text-foreground'
+            }`}
+          >
+            经典多账户模拟盘
+          </button>
+        </div>
+        <span className="text-[11px] text-muted">
+          {mode === 'us-24x7' ? 'USDC 碎股 · 买卖价差撮合 · 24×7 全天候成交' : '传统多账户对比视图'}
+        </span>
+      </div>
+      {mode === 'us-24x7' ? (
+        <main className="min-h-0 flex-1 p-3 lg:p-4">
+          <TokenizedPaperPanel />
+        </main>
+      ) : (
+        <LegacyPaper />
       )}
     </div>
   )

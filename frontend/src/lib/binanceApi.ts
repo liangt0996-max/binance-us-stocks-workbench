@@ -436,6 +436,40 @@ export const binanceApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  getTokenizedPaperAccount: () =>
+    binanceFetch<TokenizedPaperAccount>('/api/binance/paper/account'),
+  placeTokenizedPaperOrder: (body: {
+    symbol: string
+    side: 'BUY' | 'SELL'
+    notional_usdc?: number
+    quantity?: number
+    close_all?: boolean
+    reason?: string
+  }) =>
+    binanceFetch<{ status: string; fill: TokenizedPaperTrade; account: TokenizedPaperAccount }>('/api/binance/paper/order', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  rebalanceTokenizedPaper: (body: {
+    targets: Array<{ symbol: string; weight_pct: number }>
+    reason?: string
+  }) =>
+    binanceFetch<{ status: string; fills_count: number; fills: TokenizedPaperTrade[]; account: TokenizedPaperAccount }>('/api/binance/paper/rebalance', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  resetTokenizedPaperAccount: (body: {
+    initial_cash_usdc?: number
+    spread_bps?: number
+    slippage_bps?: number
+  }) =>
+    binanceFetch<TokenizedPaperAccount>('/api/binance/paper/reset', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reconcileAutoTradeFills: () =>
+    binanceFetch<AutoTradeReconcileResponse>('/api/binance/auto-trade/reconcile'),
 }
 
 export interface AutoTradeConfig {
@@ -837,5 +871,83 @@ export interface PositionMgmtRunReport {
     max_single_weight_pct: number
     cash_flow_usdc: number
     sub_navs: Record<string, number>
+  }>
+}
+
+
+export interface TokenizedPaperPosition {
+  symbol: string
+  token_symbol: string
+  quantity: number
+  avg_cost: number
+  mark_price: number
+  bid: number
+  ask: number
+  market_value_usdc: number
+  weight_pct: number
+  unrealized_pnl_usdc: number
+  unrealized_pnl_pct: number
+  trading_hours: string
+  quote_asset: string
+}
+
+export interface TokenizedPaperTrade {
+  order_id: string
+  timestamp: string
+  symbol: string
+  token_symbol: string
+  side: string
+  quantity: number
+  fill_price: number
+  notional_usdc: number
+  bid: number
+  ask: number
+  spread_bps: number
+  slippage_bps: number
+  fee_usdc: number
+  realized_pnl_usdc: number
+  quote_source: string
+  source: string
+  reason: string
+  status: string
+  trading_hours: string
+}
+
+export interface TokenizedPaperAccount {
+  account_name: string
+  quote_asset: string
+  trading_hours: string
+  initial_cash_usdc: number
+  cash_usdc: number
+  market_value_usdc: number
+  total_equity_usdc: number
+  realized_pnl_usdc: number
+  unrealized_pnl_usdc: number
+  total_pnl_usdc: number
+  total_return_pct: number
+  spread_bps: number
+  slippage_bps: number
+  fee_bps: number
+  positions: TokenizedPaperPosition[]
+  trades: TokenizedPaperTrade[]
+  updated_at?: string
+}
+
+export interface AutoTradeReconcileResponse {
+  checked_at: string
+  live_binance_checked: boolean
+  total_auto_logs: number
+  matched_live: number
+  matched_paper: number
+  dry_run_or_pending: number
+  paper_trade_count: number
+  records: Array<{
+    timestamp: string
+    symbol: string
+    token_symbol: string
+    side: string
+    notional_usd: number
+    client_order_id: string
+    reconcile_status: string
   }>
 }

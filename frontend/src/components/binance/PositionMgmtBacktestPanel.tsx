@@ -68,6 +68,8 @@ export function PositionMgmtBacktestPanel() {
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<PositionMgmtRunReport | null>(null)
+  const [syncingPaper, setSyncingPaper] = useState(false)
+  const [paperSyncMsg, setPaperSyncMsg] = useState<string | null>(null)
 
   const applyPreset = (p: PositionMgmtPreset) => {
     setActivePresetId(p.id)
@@ -783,10 +785,42 @@ export function PositionMgmtBacktestPanel() {
             </div>
 
             <div className="rounded-lg border border-border bg-surface p-4">
-              <div className="mb-2.5 flex items-center justify-between">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-semibold text-foreground">最新一期 24×7 美股代币目标持仓</h3>
-                <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent">USDC 结算 · 24×7</span>
+                <div className="flex items-center gap-2">
+                  {report.latest_holdings.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={syncingPaper}
+                      onClick={async () => {
+                        setSyncingPaper(true)
+                        setPaperSyncMsg(null)
+                        try {
+                          const r = await binanceApi.rebalanceTokenizedPaper({
+                            targets: report.latest_holdings.map(h => ({ symbol: h.symbol, weight_pct: h.weight_pct })),
+                            reason: `position_mgmt_${activePresetId || 'custom'}`,
+                          })
+                          setPaperSyncMsg(`已按目标权重调仓 24×7 模拟盘（成交 ${r.fills_count} 笔）`)
+                        } catch (e) {
+                          setPaperSyncMsg(e instanceof Error ? e.message : '同步模拟盘失败')
+                        } finally {
+                          setSyncingPaper(false)
+                        }
+                      }}
+                      className="inline-flex h-6 items-center gap-1 rounded bg-emerald-500/20 px-2 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-50"
+                    >
+                      {syncingPaper ? '调仓中…' : '一键同步到 24×7 模拟盘'}
+                    </button>
+                  )}
+                  <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[11px] text-accent">USDC 结算 · 24×7</span>
+                </div>
               </div>
+              {paperSyncMsg && (
+                <div className="mb-2 flex items-center justify-between rounded bg-emerald-500/10 px-2.5 py-1.5 text-[11px] text-emerald-300">
+                  <span>{paperSyncMsg}</span>
+                  <Link to="/paper" className="font-medium underline">查看 24×7 模拟盘 →</Link>
+                </div>
+              )}
               {report.latest_holdings.length === 0 ? (
                 <p className="text-xs text-muted">当前处于空仓防御状态（再择时信号为空仓）。</p>
               ) : (

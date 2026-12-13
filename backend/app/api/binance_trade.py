@@ -1043,3 +1043,86 @@ def api_run_position_mgmt(req: RunPositionMgmtRequest) -> dict[str, Any]:
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+# ================================================================
+# 币安 24×7 美股代币化模拟盘与自动交易对账闭环 API
+# ================================================================
+
+from app.binance_equity.tokenized_paper import (
+    get_tokenized_paper_account,
+    place_tokenized_paper_order,
+    rebalance_tokenized_paper,
+    reconcile_auto_trade_fills,
+    reset_tokenized_paper_account,
+)
+
+
+class TokenizedPaperOrderRequest(BaseModel):
+    symbol: str
+    side: str = Field(..., description="BUY / SELL")
+    notional_usdc: float | None = Field(default=None, gt=0)
+    quantity: float | None = Field(default=None, gt=0)
+    close_all: bool = False
+    reason: str = "manual"
+
+
+class TokenizedPaperResetRequest(BaseModel):
+    initial_cash_usdc: float = Field(default=100_000.0, ge=100.0, le=100_000_000.0)
+    spread_bps: float = Field(default=5.0, ge=0.0, le=200.0)
+    slippage_bps: float = Field(default=3.0, ge=0.0, le=200.0)
+
+
+class TokenizedPaperTargetItem(BaseModel):
+    symbol: str
+    weight_pct: float = Field(..., ge=0.0, le=100.0)
+
+
+class TokenizedPaperRebalanceRequest(BaseModel):
+    targets: list[TokenizedPaperTargetItem]
+    reason: str = "position_mgmt_rebalance"
+
+
+@router.get("/paper/account")
+def api_tokenized_paper_account() -> dict[str, Any]:
+    return get_tokenized_paper_account()
+
+
+@router.post("/paper/order")
+def api_tokenized_paper_order(req: TokenizedPaperOrderRequest) -> dict[str, Any]:
+    try:
+        return place_tokenized_paper_order(
+            symbol=req.symbol,
+            side=req.side,
+            notional_usdc=req.notional_usdc,
+            quantity=req.quantity,
+            close_all=req.close_all,
+            reason=req.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/paper/rebalance")
+def api_tokenized_paper_rebalance(req: TokenizedPaperRebalanceRequest) -> dict[str, Any]:
+    try:
+        return rebalance_tokenized_paper(
+            targets=[t.model_dump() for t in req.targets],
+            reason=req.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/paper/reset")
+def api_tokenized_paper_reset(req: TokenizedPaperResetRequest) -> dict[str, Any]:
+    return reset_tokenized_paper_account(
+        initial_cash_usdc=req.initial_cash_usdc,
+        spread_bps=req.spread_bps,
+        slippage_bps=req.slippage_bps,
+    )
+
+
+@router.get("/auto-trade/reconcile")
+def api_auto_trade_reconcile() -> dict[str, Any]:
+    return reconcile_auto_trade_fills()

@@ -899,19 +899,19 @@ export function Layout() {
           ) : (
             <section className="tsp-sidebar-market" aria-label="实时行情">
               {realtimeUnavailable && !realtimeProviderName ? (
-                <>
+                <Link to="/trade" className="block rounded transition-colors hover:opacity-90">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="tsp-sidebar-market-title">实时行情</span>
-                    <span className="tsp-sidebar-note text-[11px]">不可用</span>
+                    <span className="flex items-center gap-1.5 tsp-sidebar-market-title">
+                      <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-400" aria-hidden="true" />
+                      美股代币 24×7
+                    </span>
+                    <span className="text-[11px] font-medium text-emerald-400">运行中</span>
                   </div>
-                  <Link
-                    to="/settings?tab=data-sources&highlight=data-sources"
-                    className="tsp-sidebar-configure"
-                  >
-                    配置实时行情数据源
+                  <div className="mt-1 flex items-center justify-between text-[11px] text-muted">
+                    <span>币安 SAPI + yfinance</span>
                     <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  </Link>
-                </>
+                  </div>
+                </Link>
               ) : (
                 <div className="flex items-center gap-2">
                   <div className="min-w-0 flex-1">

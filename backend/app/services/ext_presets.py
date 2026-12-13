@@ -93,7 +93,7 @@ def _concept_preset() -> ExtConfig:
             response_path="data.item",
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
-            schedule_minutes=1440,
+            schedule_minutes=0,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",
@@ -140,7 +140,7 @@ def _industry_preset() -> ExtConfig:
             response_path="data.item",
             auth=_fuyao_auth(),
             timeout_seconds=int(_FUYAO_TIMEOUT_S),
-            schedule_minutes=1440,
+            schedule_minutes=0,
             enabled=True,
             fanout={
                 "url": f"{_FUYAO_BASE}{_FUYAO_CONSTITUENTS_PATH}",

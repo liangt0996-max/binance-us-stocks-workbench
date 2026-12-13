@@ -817,3 +817,50 @@ def test_babiq_multirotation_and_69_momentum_factors():
         ohlcv_map=ohlcv_map,
     )
     assert res_mom["metrics"]["cumulative_nav"] > 1.0
+
+
+def test_tokenized_24x7_paper_trading_and_rebalance_reconcile(tmp_path):
+    from app.binance_equity.tokenized_paper import (
+        get_tokenized_paper_account,
+        place_tokenized_paper_order,
+        rebalance_tokenized_paper,
+        reconcile_auto_trade_fills,
+        reset_tokenized_paper_account,
+    )
+
+    acct0 = reset_tokenized_paper_account(initial_cash_usdc=50000.0, spread_bps=6.0, slippage_bps=2.0, data_dir=tmp_path)
+    assert acct0["cash_usdc"] == 50000.0
+    assert acct0["trading_hours"] == "24x7"
+
+    # Fractional BUY with bid/ask spread + slippage
+    buy_res = place_tokenized_paper_order(
+        symbol="NVDA",
+        side="BUY",
+        notional_usdc=10000.0,
+        price_override=125.0,
+        data_dir=tmp_path,
+    )
+    fill = buy_res["fill"]
+    assert fill["token_symbol"] == "NVDAB"
+    assert fill["fill_price"] > 125.0  # ask + slippage
+    assert fill["status"] == "PAPER_FILLED"
+    assert len(buy_res["account"]["positions"]) == 1
+
+    # One-click rebalance to 50% QQQ + 30% BRK.B (sells NVDA, buys QQQ + BRK.B)
+    reb = rebalance_tokenized_paper(
+        targets=[
+            {"symbol": "QQQ", "weight_pct": 50.0},
+            {"symbol": "BRK.B", "weight_pct": 30.0},
+        ],
+        price_overrides={"NVDA": 130.0, "QQQ": 500.0, "BRK.B": 450.0},
+        data_dir=tmp_path,
+    )
+    assert reb["fills_count"] == 3
+    held_syms = {p["symbol"] for p in reb["account"]["positions"]}
+    assert held_syms == {"QQQ", "BRK.B"}
+    assert reb["account"]["realized_pnl_usdc"] > 0  # sold NVDA at 130 vs ~125
+
+    # Reconciliation summary
+    rec = reconcile_auto_trade_fills(data_dir=tmp_path)
+    assert rec["paper_trade_count"] == 4
+    assert "checked_at" in rec
