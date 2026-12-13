@@ -579,3 +579,84 @@ def test_us_scanner_movers_and_max_pain(monkeypatch):
     assert "低开跳空" in res["rows"][1]["tags"]
 
 
+
+
+# ================================================================
+# 6. 24x7 美股代币标的池 + 自研 Python 策略与回测框架导入执行测试
+# ================================================================
+
+def test_tokenized_universe_24x7_and_resolve():
+    from app.binance_equity.tokenized_universe import get_tokenized_universe, resolve_token_symbol
+
+    uni = get_tokenized_universe(query="NVDA")
+    assert uni["trading_hours"] == "24x7"
+    assert uni["quote_asset"] == "USDC"
+    assert any(x["symbol"] == "NVDA" and x["token_symbol"] == "NVDAB" for x in uni["items"])
+
+    tok = resolve_token_symbol("AAPL")
+    assert tok["symbol"] == "AAPL"
+    assert tok["token_symbol"] == "AAPLB"
+    assert tok["trading_hours"] == "24x7"
+
+
+def test_us_python_strategy_and_backtest_framework_end_to_end(tmp_path):
+    from app.binance_equity.us_backtest_hub import (
+        DEFAULT_US_BACKTEST_TEMPLATE,
+        import_us_framework,
+        list_us_frameworks,
+        run_us_framework_backtest,
+    )
+    from app.binance_equity.us_strategy_hub import (
+        DEFAULT_US_STRATEGY_TEMPLATE,
+        import_us_strategy,
+        list_us_strategies,
+        run_us_strategy,
+    )
+
+    # 1. AST 安全拦截测试
+    with pytest.raises(ValueError, match="安全拦截"):
+        import_us_strategy("import subprocess\nMETA={'id':'bad'}\ndef generate_signals(a,b,c): return []", data_dir=tmp_path)
+
+    with pytest.raises(ValueError, match="安全拦截"):
+        import_us_framework("import subprocess\nFRAMEWORK_META={'id':'bad'}\ndef run_backtest(a,b,c): return {}", data_dir=tmp_path)
+
+    # 2. 导入默认模板策略与回测框架
+    st = import_us_strategy(DEFAULT_US_STRATEGY_TEMPLATE, data_dir=tmp_path)
+    assert st["id"] == "us_momentum_breakout"
+    assert len(list_us_strategies(data_dir=tmp_path)) == 1
+
+    fw = import_us_framework(DEFAULT_US_BACKTEST_TEMPLATE, data_dir=tmp_path)
+    assert fw["id"] == "us_tokenized_24x7_bt"
+    assert len(list_us_frameworks(data_dir=tmp_path)) == 1
+
+    # 3. 构造模拟历史行情测试选股与回测全链路
+    fake_data = {}
+    for sym, base, step in [("SPY", 500.0, 0.5), ("NVDA", 100.0, 1.8), ("AAPL", 180.0, 0.9)]:
+        bars = []
+        for i in range(30):
+            px = base + i * step
+            bars.append({
+                "date": f"2026-10-{i+1:02d}",
+                "open": px - 0.5,
+                "high": px + 1.0,
+                "low": px - 1.0,
+                "close": px,
+                "volume": 1_000_000.0,
+            })
+        fake_data[sym] = bars
+
+    screen_res = run_us_strategy("us_momentum_breakout", market_data=fake_data, data_dir=tmp_path)
+    assert screen_res["trading_hours"] == "24x7"
+    assert screen_res["signal_count"] >= 2
+    assert screen_res["signals"][0]["token_symbol"].endswith("B")
+
+    bt_res = run_us_framework_backtest(
+        framework_id="us_tokenized_24x7_bt",
+        strategy_id="us_momentum_breakout",
+        market_data=fake_data,
+        data_dir=tmp_path,
+    )
+    assert bt_res["trading_hours"] == "24x7"
+    assert bt_res["metrics"]["trade_count"] >= 1
+    assert len(bt_res["equity_curve"]) == 30
+    assert bt_res["trades"][0]["token_symbol"].endswith("B")

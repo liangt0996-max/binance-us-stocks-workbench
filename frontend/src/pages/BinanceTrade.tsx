@@ -379,7 +379,7 @@ export function BinanceTrade() {
           <div>
             <h1 className="text-lg font-semibold text-foreground">币安美股与期权实盘工作台</h1>
             <p className="text-xs text-muted">
-              直连 Binance Stocks Trading API (/sapi/v1/equity/*) 与 Stock Options API (/sapi/v1/equity/option/*) · USDC 结算 · T+0 · 24×5
+              直连 Binance Stocks Trading API (/sapi/v1/equity/*) 与 Stock Options API (/sapi/v1/equity/option/*) · USDC 结算 · T+0 · 24×7
             </p>
           </div>
           {statusQuery.data && (
@@ -590,7 +590,7 @@ export function BinanceTrade() {
                 <div className="whitespace-nowrap"><span className="text-muted">昨收: </span><span className="font-mono">${fmtPrice(quote?.prev_close)}</span></div>
                 <div className="whitespace-nowrap"><span className="text-muted">今开: </span><span className="font-mono">${fmtPrice(quote?.open)}</span></div>
                 <div className="whitespace-nowrap"><span className="text-muted">最高/最低: </span><span className="font-mono">${fmtPrice(quote?.high)} / ${fmtPrice(quote?.low)}</span></div>
-                <div className="whitespace-nowrap"><span className="text-muted">最小金额: </span><span className="font-mono">${rules?.minNotional || '1.00'}</span></div>
+                <div className="whitespace-nowrap pl-2"><span className="text-muted">最小金额: </span><span className="font-mono">${rules?.minNotional || '1.00'}</span></div>
               </div>
             </div>
 
@@ -693,7 +693,7 @@ export function BinanceTrade() {
                       >
                         <option value="RTH">RTH (常规盘 09:30-16:00 ET)</option>
                         <option value="EXTENDED">EXTENDED (含盘前盘后)</option>
-                        <option value="24H">24H (含夜盘 24×5)</option>
+                        <option value="24H">24H (含夜盘 24×7)</option>
                       </select>
                     </label>
 

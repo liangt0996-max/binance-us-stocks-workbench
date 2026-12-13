@@ -171,6 +171,8 @@ def market_status() -> dict[str, Any]:
         "is_trading_day": trading_day_flag,
         "session": session,
         "session_label": _SESSION_LABELS.get(session, session),
+        "tokenized_24x7_open": True,
+        "tokenized_session_label": "币安美股代币 24×7 交易中",
         "binance_configured": client.has_api_key,
         "binance_trade_ready": client.has_trade_credentials,
     }
@@ -816,3 +818,162 @@ def api_trigger_auto_trade(req: AutoTradeSignalRequest) -> dict[str, Any]:
 def api_get_auto_trade_logs(limit: int = Query(50, ge=1, le=200)) -> dict[str, Any]:
     return {"logs": get_auto_trade_logs(limit=limit)}
 
+
+
+# ================================================================
+# 币安 24×7 美股代币标的池 & 自研 Python 策略 / 回测框架导入
+# ================================================================
+
+from app.binance_equity.tokenized_universe import get_tokenized_universe
+from app.binance_equity.us_backtest_hub import (
+    DEFAULT_US_BACKTEST_TEMPLATE,
+    delete_us_framework,
+    get_us_framework,
+    import_us_framework,
+    list_us_frameworks,
+    run_us_framework_backtest,
+)
+from app.binance_equity.us_strategy_hub import (
+    DEFAULT_US_STRATEGY_TEMPLATE,
+    delete_us_strategy,
+    get_us_strategy,
+    import_us_strategy,
+    list_us_strategies,
+    run_us_strategy,
+)
+
+
+class ImportPythonCodeRequest(BaseModel):
+    code: str
+    filename: str | None = None
+
+
+class RunUSStrategyRequest(BaseModel):
+    params: dict[str, Any] | None = None
+    symbols: list[str] | None = None
+    days: int = Field(default=60, ge=15, le=365)
+
+
+class RunUSFrameworkBacktestRequest(BaseModel):
+    framework_id: str
+    strategy_id: str
+    initial_cash_usd: float = Field(default=10000.0, ge=100.0, le=100_000_000.0)
+    slippage_bps: float = Field(default=5.0, ge=0.0, le=500.0)
+    max_positions: int = Field(default=5, ge=1, le=50)
+    hold_days: int = Field(default=5, ge=1, le=120)
+    benchmark: str = Field(default="SPY")
+    days: int = Field(default=90, ge=20, le=365)
+    symbols: list[str] | None = None
+    params: dict[str, Any] | None = None
+
+
+@router.get("/tokenized/universe")
+def api_tokenized_universe(
+    q: str = Query("", description="按美股代码、代币代码或名称搜索"),
+    only_tradable: bool = Query(True),
+) -> dict[str, Any]:
+    return get_tokenized_universe(query=q, only_tradable=only_tradable)
+
+
+@router.get("/us-strategies")
+def api_list_us_strategies() -> dict[str, Any]:
+    return {"items": list_us_strategies()}
+
+
+@router.get("/us-strategies/template")
+def api_us_strategy_template() -> dict[str, Any]:
+    return {"filename": "us_momentum_breakout.py", "code": DEFAULT_US_STRATEGY_TEMPLATE}
+
+
+@router.get("/us-strategies/{strategy_id}")
+def api_get_us_strategy(strategy_id: str) -> dict[str, Any]:
+    item = get_us_strategy(strategy_id)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"未找到美股策略: {strategy_id}")
+    return item
+
+
+@router.post("/us-strategies/import")
+def api_import_us_strategy(req: ImportPythonCodeRequest) -> dict[str, Any]:
+    try:
+        rec = import_us_strategy(req.code, filename=req.filename)
+        return {"status": "ok", "strategy": rec}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/us-strategies/{strategy_id}")
+def api_delete_us_strategy(strategy_id: str) -> dict[str, Any]:
+    ok = delete_us_strategy(strategy_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"未找到美股策略: {strategy_id}")
+    return {"status": "ok", "deleted": strategy_id}
+
+
+@router.post("/us-strategies/{strategy_id}/run")
+def api_run_us_strategy(strategy_id: str, req: RunUSStrategyRequest) -> dict[str, Any]:
+    try:
+        return run_us_strategy(
+            strategy_id,
+            params=req.params,
+            symbols=req.symbols,
+            days=req.days,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/us-backtest/frameworks")
+def api_list_us_frameworks() -> dict[str, Any]:
+    return {"items": list_us_frameworks()}
+
+
+@router.get("/us-backtest/template")
+def api_us_backtest_template() -> dict[str, Any]:
+    return {"filename": "us_tokenized_24x7_bt.py", "code": DEFAULT_US_BACKTEST_TEMPLATE}
+
+
+@router.get("/us-backtest/frameworks/{framework_id}")
+def api_get_us_framework(framework_id: str) -> dict[str, Any]:
+    item = get_us_framework(framework_id)
+    if not item:
+        raise HTTPException(status_code=404, detail=f"未找到回测框架: {framework_id}")
+    return item
+
+
+@router.post("/us-backtest/frameworks/import")
+def api_import_us_framework(req: ImportPythonCodeRequest) -> dict[str, Any]:
+    try:
+        rec = import_us_framework(req.code, filename=req.filename)
+        return {"status": "ok", "framework": rec}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.delete("/us-backtest/frameworks/{framework_id}")
+def api_delete_us_framework(framework_id: str) -> dict[str, Any]:
+    ok = delete_us_framework(framework_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"未找到回测框架: {framework_id}")
+    return {"status": "ok", "deleted": framework_id}
+
+
+@router.post("/us-backtest/run")
+def api_run_us_framework_backtest(req: RunUSFrameworkBacktestRequest) -> dict[str, Any]:
+    try:
+        return run_us_framework_backtest(
+            framework_id=req.framework_id,
+            strategy_id=req.strategy_id,
+            days=req.days,
+            symbols=req.symbols,
+            config={
+                "initial_cash_usd": req.initial_cash_usd,
+                "slippage_bps": req.slippage_bps,
+                "max_positions": req.max_positions,
+                "hold_days": req.hold_days,
+                "benchmark": req.benchmark,
+                "params": req.params or {},
+            },
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc

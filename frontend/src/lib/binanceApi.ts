@@ -367,6 +367,57 @@ export const binanceApi = {
     }),
   getAutoTradeLogs: (limit = 50) =>
     binanceFetch<{ logs: AutoTradeLogRow[] }>(`/api/binance/auto-trade/logs?limit=${limit}`),
+  getTokenizedUniverse: (q = '', onlyTradable = true) =>
+    binanceFetch<{ source: string; trading_hours: string; quote_asset: string; total: number; items: TokenizedAssetItem[] }>(
+      `/api/binance/tokenized/universe?q=${encodeURIComponent(q)}&only_tradable=${onlyTradable}`,
+    ),
+  listUSStrategies: () =>
+    binanceFetch<{ items: USStrategyMeta[] }>('/api/binance/us-strategies'),
+  getUSStrategyTemplate: () =>
+    binanceFetch<{ filename: string; code: string }>('/api/binance/us-strategies/template'),
+  importUSStrategy: (body: { code: string; filename?: string }) =>
+    binanceFetch<{ status: string; strategy: USStrategyMeta }>('/api/binance/us-strategies/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteUSStrategy: (id: string) =>
+    binanceFetch<{ status: string; deleted: string }>(`/api/binance/us-strategies/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  runUSStrategy: (id: string, body?: { params?: Record<string, unknown>; symbols?: string[]; days?: number }) =>
+    binanceFetch<USStrategyRunResult>(`/api/binance/us-strategies/${encodeURIComponent(id)}/run`, {
+      method: 'POST',
+      body: JSON.stringify(body || {}),
+    }),
+  listUSFrameworks: () =>
+    binanceFetch<{ items: USBacktestFrameworkMeta[] }>('/api/binance/us-backtest/frameworks'),
+  getUSBacktestTemplate: () =>
+    binanceFetch<{ filename: string; code: string }>('/api/binance/us-backtest/template'),
+  importUSFramework: (body: { code: string; filename?: string }) =>
+    binanceFetch<{ status: string; framework: USBacktestFrameworkMeta }>('/api/binance/us-backtest/frameworks/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteUSFramework: (id: string) =>
+    binanceFetch<{ status: string; deleted: string }>(`/api/binance/us-backtest/frameworks/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  runUSFrameworkBacktest: (body: {
+    framework_id: string
+    strategy_id: string
+    initial_cash_usd?: number
+    slippage_bps?: number
+    max_positions?: number
+    hold_days?: number
+    benchmark?: string
+    days?: number
+    symbols?: string[]
+    params?: Record<string, unknown>
+  }) =>
+    binanceFetch<USBacktestRunReport>('/api/binance/us-backtest/run', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    })
 }
 
 export interface AutoTradeConfig {
@@ -540,4 +591,104 @@ export interface USMarketRecapData {
   top_gainers: USMoverRow[]
   top_losers: USMoverRow[]
   markdown: string
+}
+
+
+export interface TokenizedAssetItem {
+  symbol: string
+  token_symbol: string
+  name: string
+  exchange: string
+  asset_type: string
+  multiplier: number
+  quote_asset: string
+  tradability: string
+  fractionable: boolean
+  trading_hours: string
+  tokenized: boolean
+}
+
+export interface USStrategyMeta {
+  id: string
+  name: string
+  version: string
+  description: string
+  market: string
+  timeframe: string
+  entry_fn: string
+  filename?: string
+  params?: Array<{ key: string; label?: string; type?: string; default?: unknown }>
+  created_at?: string
+  updated_at?: string
+}
+
+export interface USStrategySignal {
+  symbol: string
+  token_symbol: string
+  name: string
+  side: 'BUY' | 'SELL' | string
+  score: number | null
+  price: number | null
+  notional_usd: number
+  quantity: number | null
+  order_type: string
+  trading_session: string
+  trading_hours: string
+  reason: string
+}
+
+export interface USStrategyRunResult {
+  strategy_id: string
+  strategy_name: string
+  trading_hours: string
+  universe_count: number
+  signal_count: number
+  elapsed_ms: number
+  params: Record<string, unknown>
+  signals: USStrategySignal[]
+}
+
+export interface USBacktestFrameworkMeta {
+  id: string
+  name: string
+  version: string
+  description: string
+  supports_24x7: boolean
+  supports_fractional: boolean
+  filename?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface USBacktestRunReport {
+  framework_id: string
+  framework_name: string
+  strategy_id: string
+  strategy_name: string
+  trading_hours: string
+  universe_count: number
+  elapsed_ms: number
+  metrics: {
+    initial_cash_usd: number
+    final_equity_usd: number
+    total_return_pct: number
+    benchmark_return_pct: number
+    excess_return_pct: number
+    sharpe: number
+    max_drawdown_pct: number
+    win_rate_pct: number
+    trade_count: number
+  }
+  equity_curve: Array<{ date: string; equity: number; benchmark: number }>
+  trades: Array<{
+    date: string
+    symbol: string
+    token_symbol?: string
+    side: string
+    price: number
+    quantity: number
+    notional_usd: number
+    pnl_usd: number
+    reason: string
+  }>
 }

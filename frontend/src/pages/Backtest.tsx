@@ -1,17 +1,23 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookmarkCheck, FlaskConical, Info, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, BookmarkCheck, Code2, FlaskConical, Info, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
 import { StrategyBacktest } from './backtest/StrategyBacktest'
+import { USBacktestFrameworkPanel } from '@/components/binance/USBacktestFrameworkPanel'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 
-type Tab = 'strategy' | 'robustness'
+type Tab = 'python-us' | 'strategy' | 'robustness'
 
 const MODES: Record<Tab, { title: string; subtitle: string; icon: typeof FlaskConical }> = {
+  'python-us': {
+    title: '美股 Python 框架',
+    subtitle: '导入自研 Python 回测框架 · 24×7 美股代币',
+    icon: Code2,
+  },
   strategy: {
     title: '策略',
     subtitle: '现有策略评估与候选沉淀',
@@ -98,7 +104,7 @@ export function Backtest() {
 
   const activeTab: Tab = requestedTab && requestedTab in MODES
     ? requestedTab as Tab
-    : 'strategy'
+    : 'python-us'
 
   const changeTab = (tab: Tab) => {
     const next = new URLSearchParams(searchParams)
@@ -161,6 +167,7 @@ export function Backtest() {
             <strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。
           </span>
         </p>
+        {activeTab === 'python-us' && <USBacktestFrameworkPanel />}
         {activeTab === 'strategy' && (
           <StrategyBacktest
             loadCandidate={pendingLoad}
