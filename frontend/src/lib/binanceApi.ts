@@ -790,6 +790,7 @@ export interface PositionMgmtCatalogResponse {
     position_mgmt_trading: boolean
     babiq_rotation: boolean
     momentum_factors_69: number
+    short_strategy_75107?: boolean
   }
   modules: {
     positions: string[]

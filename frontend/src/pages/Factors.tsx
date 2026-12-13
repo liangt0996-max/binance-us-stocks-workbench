@@ -7,19 +7,21 @@
  */
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { BookmarkCheck, FlaskConical, LibrarySquare, Search } from 'lucide-react'
+import { BookmarkCheck, FlaskConical, LibrarySquare, Search, Sparkles } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResourceTransferButton } from '@/components/ResourceTransferDialog'
 import { FactorDiscovery } from './backtest/FactorDiscovery'
 import { FactorComposite } from './factors/FactorComposite'
 import { FactorEditor } from './factors/FactorEditor'
 import { FactorLibrary } from './factors/FactorLibrary'
+import { MomentumFactorsPanel } from '@/components/binance/MomentumFactorsPanel'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 
-type Tab = 'discover' | 'create' | 'library'
+type Tab = 'momentum' | 'discover' | 'create' | 'library'
 type CreateMode = 'editor' | 'composite'
 
 const TABS: Record<Tab, { title: string; icon: typeof Search; subtitle: string }> = {
+  momentum: { title: '动量江湖 69 因子', icon: Sparkles, subtitle: '69 个经典动量因子源码库 · 64 个单标的 OHLCV 因子直连 24×7 美股回测' },
   discover: { title: '发现', icon: Search, subtitle: '批量检验与挖掘: 哪些特征历史上与涨跌相关' },
   create: { title: '创建', icon: FlaskConical, subtitle: '写公式定义因子, 或勾选现有因子组合' },
   library: { title: '因子库', icon: LibrarySquare, subtitle: '因子注册表目录与生命周期管理' },
@@ -48,7 +50,7 @@ export function Factors() {
   const legacy = requestedTab ? LEGACY_TABS[requestedTab] : undefined
   const activeTab: Tab = requestedTab && requestedTab in TABS
     ? requestedTab as Tab
-    : legacy?.tab ?? 'discover'
+    : legacy?.tab ?? 'momentum'
   const requestedView = searchParams.get('view') ?? legacy?.view
   const discoverView = requestedView === 'single' || requestedView === 'mining' ? requestedView : 'batch'
   const requestedMode = (searchParams.get('mode') ?? legacy?.mode) as CreateMode | null
@@ -117,7 +119,10 @@ export function Factors() {
         )}
       />
 
-      <main className="min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 xl:overflow-hidden">
+      <main className={`min-h-0 flex-1 px-3 pb-3 pt-3 lg:px-4 lg:pb-4 ${activeTab === 'momentum' ? 'overflow-y-auto' : 'xl:overflow-hidden'}`}>
+        {activeTab === 'momentum' && (
+          <MomentumFactorsPanel />
+        )}
         {activeTab === 'discover' && (
           <FactorDiscovery focusFactor={focusFactor} initialView={discoverView} />
         )}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Activity,
   ArrowUpRight,
@@ -44,6 +44,7 @@ function fmtPct(v: number | null | undefined) {
 }
 
 export function PositionMgmtBacktestPanel() {
+  const [searchParams] = useSearchParams()
   const [catalog, setCatalog] = useState<PositionMgmtCatalogResponse | null>(null)
   const [loadingCatalog, setLoadingCatalog] = useState(true)
   const [activePresetId, setActivePresetId] = useState<string>('')
@@ -99,7 +100,27 @@ export function PositionMgmtBacktestPanel() {
         if (!alive) return
         setCatalog(data)
         if (data.presets?.length) {
-          applyPreset(data.presets[0])
+          const reqPreset = searchParams.get('preset')
+          const reqFactor = searchParams.get('factor')
+          const matchedPreset = reqPreset
+            ? data.presets.find(p => p.id === reqPreset)
+            : undefined
+          if (matchedPreset) {
+            applyPreset(matchedPreset)
+          } else if (reqFactor) {
+            const rotPreset =
+              data.presets.find(p => p.position_strategy === 'RotationStrategy') ??
+              data.presets[0]
+            applyPreset({
+              ...rotPreset,
+              position_strategy: 'RotationStrategy',
+              strategy_pool: rotPreset.strategy_pool.map((s, idx) =>
+                idx === 0 ? { ...s, factor_type: reqFactor } : s
+              ),
+            })
+          } else {
+            applyPreset(data.presets[0])
+          }
         }
       })
       .catch(err => {
@@ -244,6 +265,14 @@ export function PositionMgmtBacktestPanel() {
             <p className="mt-1 text-xs text-secondary">
               多子策略池 → 资金曲线均线再择时 → 固定比例/轮动仓位管理 → 单标上限 → 基金净值法加减仓（DrawdownAdd / ScheduledDCA）→ 溃疡指数与 24×7 目标持仓
             </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <Link to="/screener" className="inline-flex items-center gap-1 rounded border border-border bg-base px-2 py-0.5 text-secondary hover:border-accent/50 hover:text-foreground">
+                去「策略」栏挑选策略 →
+              </Link>
+              <Link to="/factors" className="inline-flex items-center gap-1 rounded border border-border bg-base px-2 py-0.5 text-secondary hover:border-accent/50 hover:text-foreground">
+                去「因子」栏浏览 69 动量因子 →
+              </Link>
+            </div>
           </div>
 
           <button

@@ -17,6 +17,7 @@ import { useQuoteStreamStatus } from '@/lib/useQuoteStream'
 import { storage } from '@/lib/storage'
 import { PageHeader } from '@/components/PageHeader'
 import { USStrategyImportPanel } from '@/components/binance/USStrategyImportPanel'
+import { IntegratedStrategiesPanel } from '@/components/binance/IntegratedStrategiesPanel'
 import { EmptyState } from '@/components/EmptyState'
 import { DatePicker } from '@/components/DatePicker'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
@@ -97,7 +98,7 @@ function TradingDayArrow({ direction, date, onChange }: {
 }
 
 export function Screener() {
-  const [screenerMode, setScreenerMode] = useState<'us-python' | 'sql'>('us-python')
+  const [screenerMode, setScreenerMode] = useState<'integrated' | 'us-python' | 'sql'>('integrated')
 
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   // 周期显示筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池和执行;
@@ -1311,7 +1312,18 @@ export function Screener() {
         }
       />
       <div className="px-3 pt-3 lg:px-5">
-        <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface p-1">
+        <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-border bg-surface p-1">
+          <button
+            type="button"
+            onClick={() => setScreenerMode('integrated')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              screenerMode === 'integrated'
+                ? 'bg-emerald-500 text-black font-semibold'
+                : 'text-secondary hover:text-foreground'
+            }`}
+          >
+            已集成策略库（巴比Q · 仓位管理 · 空头 75107）
+          </button>
           <button
             type="button"
             onClick={() => setScreenerMode('us-python')}
@@ -1321,7 +1333,7 @@ export function Screener() {
                 : 'text-secondary hover:text-foreground'
             }`}
           >
-            美股代币 Python 策略（导入/选股/下单）
+            自研 Python 策略（导入/选股/下单）
           </button>
           <button
             type="button"
@@ -1332,11 +1344,15 @@ export function Screener() {
                 : 'text-secondary hover:text-foreground'
             }`}
           >
-            内置 SQL 策略引擎
+            内置异动扫描
           </button>
         </div>
       </div>
-      {screenerMode === 'us-python' ? (
+      {screenerMode === 'integrated' ? (
+        <div className="p-3 lg:p-5">
+          <IntegratedStrategiesPanel />
+        </div>
+      ) : screenerMode === 'us-python' ? (
         <div className="p-3 lg:p-5">
           <USStrategyImportPanel />
         </div>
