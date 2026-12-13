@@ -760,6 +760,7 @@ def test_babiq_multirotation_and_69_momentum_factors():
     assert pkgs["position_mgmt"] is True
     assert pkgs["position_mgmt_trading"] is True
     assert pkgs["babiq_rotation"] is True
+    assert pkgs["short_strategy_75107"] is True
     assert pkgs["momentum_factors_69"] == 64
     assert "ClassicROC" in catalog["modules"]["momentum_factors"]
     assert "ClassicRSI" in catalog["modules"]["momentum_factors"]

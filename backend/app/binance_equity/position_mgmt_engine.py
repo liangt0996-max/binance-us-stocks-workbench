@@ -32,6 +32,7 @@ FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt"
 TRADING_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt_trading"
 BABIQ_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "babiq_rotation"
 MOMENTUM_FACTORS_ROOT = FRAMEWORKS_DIR / "momentum_factors_69" / "factors"
+SHORT_STRATEGY_75107_ROOT = FRAMEWORKS_DIR / "short_strategy_75107"
 _FACTOR_MOD_CACHE: dict[str, Any] = {}
 
 DEFAULT_PM_UNIVERSE: list[str] = [
@@ -220,6 +221,7 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
             "position_mgmt_trading": TRADING_FRAMEWORK_ROOT.exists(),
             "babiq_rotation": BABIQ_FRAMEWORK_ROOT.exists(),
             "momentum_factors_69": len(momentum_factors),
+            "short_strategy_75107": SHORT_STRATEGY_75107_ROOT.exists(),
         },
         "modules": {
             "positions": sorted(set(_scan("positions") + (["MultiRotationStrategy"] if BABIQ_FRAMEWORK_ROOT.exists() else []))),
