@@ -235,11 +235,11 @@ def test_bar_count_precheck_and_quantclass_bridge(tmp_path, monkeypatch):
     from app.binance_crypto import crypto_client
 
     # 1h > 120 days must be blocked early with Chinese error
-    with pytest.raises(ValueError, match="超过上限（120 天）"):
+    with pytest.raises(ValueError, match="超过上限（365 天"):
         run_crypto_multi_factor_backtest(
             preset_id="crypto_82694_qinyueyin",
             interval="1h",
-            start_date="2025-01-01",
+            start_date="2024-01-01",
             end_date="2026-01-01",
         )
 
@@ -400,3 +400,47 @@ def test_gap5_environment_diagnostics():
     assert diag["frameworks_intact"] is True
     assert diag["launcher_scripts_present"] is True
     assert diag["cache_writable"] is True
+
+
+def test_1h_kline_portfolio_and_live_scheduler(monkeypatch, tmp_path):
+    import app.binance_crypto.multi_factor_backtest as mfb
+    import app.binance_crypto.crypto_scheduler as sched
+    from app.binance_crypto.portfolio_combiner import run_crypto_portfolio_backtest
+
+    panel = _make_synthetic_panel(n_bars=72, freq="1h")
+    audit = {
+        "market_type": "swap",
+        "interval": "1h",
+        "sources": ["synthetic_1h"],
+        "requested_start": "2026-05-01",
+        "requested_end": "2026-05-04",
+        "actual_start": "2026-05-01 00:00",
+        "actual_end": "2026-05-03 23:00",
+        "total_bars": 72,
+        "symbols_requested": len(panel),
+        "symbols_loaded": len(panel),
+        "btc_aligned": True,
+        "no_lookahead_bfill": True,
+        "survivorship_audit": {"includes_delisted": False, "offline_data_dir": "", "note": "1h test"},
+        "coverage_by_symbol": {s: 100.0 for s in panel},
+        "warnings": [],
+    }
+    monkeypatch.setattr(mfb, "fetch_crypto_ohlcv_bundle", lambda **kwargs: (panel, audit))
+    monkeypatch.setattr(mfb, "fetch_funding_rate_series", lambda *a, **kw: (pd.Series(dtype=float), "model_estimate"))
+
+    port = run_crypto_portfolio_backtest(
+        preset_ids=["crypto_82694_qinyueyin", "crypto_75107_xiangdongliu"],
+        allocation_mode="fixed_ratio",
+        interval="1h",
+    )
+    assert port["interval"] == "1h"
+    assert len(port["equity_curve"]) >= 48
+    assert ":" in port["equity_curve"][0]["date"]  # full hourly timestamp preserved
+
+    monkeypatch.setattr(sched, "STATE_PATH", tmp_path / "sched_1h.json")
+    st = sched.update_scheduler_config(enabled=False, mode="dry_run", interval="1h", interval_hours=1)
+    assert st["interval"] == "1h"
+    assert st["interval_hours"] == 1
+    out = sched.run_scheduler_cycle_now(mode="dry_run", interval="1h")
+    assert out["log"]["status"] == "OK"
+    assert out["log"]["interval"] == "1h"

@@ -127,6 +127,7 @@ export function CryptoMultiFactorBacktestPanel() {
     'crypto_btc_alpha_long',
   ])
   const [portMode, setPortMode] = useState<'fixed_ratio' | 'rotation'>('fixed_ratio')
+  const [portInterval, setPortInterval] = useState<'1h' | '4h' | '1d'>('1h')
   const [portTopK, setPortTopK] = useState(1)
   const [portLookback, setPortLookback] = useState(20)
   const [portLoading, setPortLoading] = useState(false)
@@ -250,8 +251,8 @@ export function CryptoMultiFactorBacktestPanel() {
       return `开始日期 (${startDate}) 必须早于结束日期 (${endDate})。`
     }
     const spanDays = Math.round((d1.getTime() - d0.getTime()) / (24 * 3600 * 1000))
-    if (interval === '1h' && spanDays > 120) {
-      return `1h 周期单次回测区间为 ${spanDays} 天（约 ${spanDays * 24} 根K线/币），超过上限 120 天。请缩短日期至 120 天内，或将 K 线周期切换为 4h / 1d。`
+    if (interval === '1h' && spanDays > 365) {
+      return `1h 周期单次回测区间为 ${spanDays} 天（约 ${spanDays * 24} 根K线/币），超过上限 365 天（1 整年）。请缩短日期至 365 天内，或将 K 线周期切换为 4h / 1d。`
     }
     if (interval === '4h' && spanDays > 540) {
       return `4h 周期单次回测区间为 ${spanDays} 天，超过上限 540 天。请缩短日期至 540 天内，或切换为 1d 日线。`
@@ -264,7 +265,7 @@ export function CryptoMultiFactorBacktestPanel() {
       filterList.some(f => f.name === 'ClassicTwoRiskResidual') ||
       filterListPost.some(f => f.name === 'ClassicTwoRiskResidual')
     if (usesTwoRisk && interval !== '1h') {
-      return '截面因子 ClassicTwoRiskResidual 源码要求 1h 小时线周期，请将 K 线周期切换为 1h（并将日期控制在 120 天内）。'
+      return '截面因子 ClassicTwoRiskResidual 源码要求 1h 小时线周期，请将 K 线周期切换为 1h（并将日期控制在 365 天内）。'
     }
     return null
   }, [startDate, endDate, interval, factorList, filterList, filterListPost])
@@ -397,7 +398,7 @@ export function CryptoMultiFactorBacktestPanel() {
         top_k: portTopK,
         rotation_lookback_bars: portLookback,
         equity_ma_window: equityMaWindow,
-        interval: '1d',
+        interval: portInterval,
         start_date: startDate,
         end_date: endDate,
         initial_capital: 10000,
@@ -526,7 +527,19 @@ export function CryptoMultiFactorBacktestPanel() {
             })}
           </div>
 
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
+            <label className="space-y-1">
+              <span className="text-secondary">组合 K 线周期</span>
+              <select
+                value={portInterval}
+                onChange={e => setPortInterval(e.target.value as '1h' | '4h' | '1d')}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              >
+                <option value="1h">1h（小时线）</option>
+                <option value="4h">4h（4小时）</option>
+                <option value="1d">1d（日线）</option>
+              </select>
+            </label>
             <label className="space-y-1">
               <span className="text-secondary">仓位分配模式</span>
               <select

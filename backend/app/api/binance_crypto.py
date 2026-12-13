@@ -391,6 +391,7 @@ class CryptoSchedulerConfigRequest(BaseModel):
     enabled: Optional[bool] = None
     mode: Optional[str] = None
     preset_id: Optional[str] = None
+    interval: Optional[str] = None
     interval_hours: Optional[int] = None
     leverage: Optional[float] = None
     allow_live_orders: Optional[bool] = None
@@ -399,6 +400,7 @@ class CryptoSchedulerConfigRequest(BaseModel):
 class CryptoSchedulerRunRequest(BaseModel):
     preset_id: Optional[str] = None
     mode: Optional[str] = None
+    interval: Optional[str] = None
 
 
 @router.post("/portfolio/backtest")
@@ -439,6 +441,7 @@ def post_crypto_scheduler_config(req: CryptoSchedulerConfigRequest) -> Dict[str,
             enabled=req.enabled,
             mode=req.mode,
             preset_id=req.preset_id,
+            interval=req.interval,
             interval_hours=req.interval_hours,
             leverage=req.leverage,
             allow_live_orders=req.allow_live_orders,
@@ -451,7 +454,7 @@ def post_crypto_scheduler_config(req: CryptoSchedulerConfigRequest) -> Dict[str,
 def post_crypto_scheduler_run_now(req: CryptoSchedulerRunRequest) -> Dict[str, Any]:
     """Trigger one immediate scheduler cycle (paper, dry_run, or guarded live)."""
     try:
-        return run_scheduler_cycle_now(preset_id=req.preset_id, mode=req.mode)
+        return run_scheduler_cycle_now(preset_id=req.preset_id, mode=req.mode, interval=req.interval)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

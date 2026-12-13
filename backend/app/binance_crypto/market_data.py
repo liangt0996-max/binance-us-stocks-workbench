@@ -132,16 +132,55 @@ def _get_saved_proxy_and_fapi() -> Tuple[str, Optional[str]]:
     return proxy, fapi
 
 
-def _http_get_json(url: str, timeout: float = 12.0, retries: int = 2) -> Any:
+import threading
+
+_TLS_HTTP = threading.local()
+
+
+def _get_httpx_client(proxy: str, timeout: float) -> Any:
+    try:
+        import httpx
+    except ImportError:
+        return None
+    cached_proxy = getattr(_TLS_HTTP, "proxy", None)
+    client = getattr(_TLS_HTTP, "client", None)
+    if client is None or cached_proxy != proxy:
+        if client is not None:
+            try:
+                client.close()
+            except Exception:
+                pass
+        kwargs: Dict[str, Any] = {
+            "headers": {"User-Agent": USER_AGENT},
+            "timeout": timeout,
+            "limits": httpx.Limits(max_connections=16, max_keepalive_connections=8),
+        }
+        if proxy:
+            kwargs["proxy"] = proxy
+        client = httpx.Client(**kwargs)
+        _TLS_HTTP.client = client
+        _TLS_HTTP.proxy = proxy
+    return client
+
+
+def _http_get_json(url: str, timeout: float = 15.0, retries: int = 3) -> Any:
     proxy, _ = _get_saved_proxy_and_fapi()
-    opener = (
-        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
-        if proxy
-        else urllib.request.build_opener()
-    )
+    hx_client = _get_httpx_client(proxy, timeout)
     last_exc: Optional[Exception] = None
+
     for attempt in range(retries + 1):
         try:
+            if hx_client is not None:
+                resp = hx_client.get(url, timeout=timeout)
+                if resp.status_code in (403, 451):
+                    raise urllib.error.HTTPError(url, resp.status_code, f"HTTP {resp.status_code}", {}, None)
+                resp.raise_for_status()
+                return resp.json()
+            opener = (
+                urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+                if proxy
+                else urllib.request.build_opener()
+            )
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
             with opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
@@ -152,7 +191,7 @@ def _http_get_json(url: str, timeout: float = 12.0, retries: int = 2) -> Any:
         except Exception as e:
             last_exc = e
         if attempt < retries:
-            time.sleep(0.35 * (attempt + 1))
+            time.sleep(0.3 * (attempt + 1))
     assert last_exc is not None
     raise last_exc
 

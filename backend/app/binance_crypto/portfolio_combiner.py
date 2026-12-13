@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from .multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+from .multi_factor_backtest import CRYPTO_PRESETS, _bars_per_year, run_crypto_multi_factor_backtest
 
 
 def run_crypto_portfolio_backtest(
@@ -68,7 +68,7 @@ def run_crypto_portfolio_backtest(
         sub_results.append(res)
         eq = res["equity_curve"]
         ser = pd.Series(
-            {pt["date"][:10]: float(pt["nav"]) for pt in eq},
+            {pt["date"]: float(pt["nav"]) for pt in eq},
             dtype=float,
         ).sort_index()
         nav_series_map[pid] = ser
@@ -82,7 +82,7 @@ def run_crypto_portfolio_backtest(
     n_bars = len(dates)
 
     # Benchmark from first sub-strategy
-    bench_map = {pt["date"][:10]: float(pt["benchmark_nav"]) for pt in sub_results[0]["equity_curve"]}
+    bench_map = {pt["date"]: float(pt["benchmark_nav"]) for pt in sub_results[0]["equity_curve"]}
     bench_series = pd.Series([bench_map.get(d, np.nan) for d in dates], index=dates).ffill().fillna(1.0)
     if bench_series.iloc[0] > 0:
         bench_series = bench_series / bench_series.iloc[0]
@@ -156,14 +156,15 @@ def run_crypto_portfolio_backtest(
     combined_weights = {k: round(v, 4) for k, v in sorted(combined_weights.items(), key=lambda kv: abs(kv[1]), reverse=True) if abs(v) > 1e-4}
 
     # Metrics
-    years = max(1e-4, (n_bars - 1) / 365.0) if n_bars > 1 else 1.0
+    ann_factor = _bars_per_year(interval)
+    years = max(1e-4, (n_bars - 1) / ann_factor) if n_bars > 1 else 1.0
     total_ret = (port_nav - 1.0) * 100.0
     ann_ret = (math.pow(max(port_nav, 1e-6), 1.0 / years) - 1.0) * 100.0
     max_dd = min((pt["drawdown"] for pt in equity_curve), default=0.0)
     arr = np.array(port_rets, dtype=float)
     std = float(np.std(arr, ddof=1)) if len(arr) > 1 else 0.0
     mean_r = float(np.mean(arr)) if len(arr) > 0 else 0.0
-    sharpe = (mean_r / std) * math.sqrt(365.0) if std > 1e-12 else 0.0
+    sharpe = (mean_r / std) * math.sqrt(ann_factor) if std > 1e-12 else 0.0
     calmar = (ann_ret / abs(max_dd)) if abs(max_dd) > 1e-6 else 0.0
 
     # Pairwise correlation matrix
@@ -190,6 +191,7 @@ def run_crypto_portfolio_backtest(
 
     return {
         "allocation_mode": mode,
+        "interval": interval,
         "preset_ids": clean_ids,
         "metrics": {
             "total_return_pct": round(total_ret, 2),

@@ -199,6 +199,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     enabled?: boolean
     mode?: 'paper' | 'dry_run' | 'live'
     preset_id?: string
+    interval?: '1h' | '4h' | '1d'
     interval_hours?: number
     leverage?: number
     allow_live_orders?: boolean
@@ -764,7 +765,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-5">
             <label className="space-y-1">
               <span className="text-secondary">调度策略预设</span>
               <select
@@ -777,6 +778,20 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     {pr.name}
                   </option>
                 ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">信号 K 线周期</span>
+              <select
+                value={sched.interval || '1h'}
+                onChange={e =>
+                  handleUpdateScheduler({ interval: e.target.value as '1h' | '4h' | '1d' })
+                }
+                className="w-full rounded border border-border bg-base px-2 py-1 text-foreground"
+              >
+                <option value="1h">1h 小时线（实盘推荐）</option>
+                <option value="4h">4h 4小时线</option>
+                <option value="1d">1d 日线</option>
               </select>
             </label>
             <label className="space-y-1">
@@ -833,7 +848,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                   {sched.logs.slice(0, 5).map((lg, i) => (
                     <tr key={i} className="border-b border-border/40">
                       <td className="py-1 font-mono text-secondary">{lg.time}</td>
-                      <td className="py-1 font-mono text-foreground">{lg.mode}</td>
+                      <td className="py-1 font-mono text-foreground">{lg.mode} · {lg.interval || '1h'}</td>
                       <td className={`py-1 font-semibold ${lg.status === 'OK' ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {lg.status}
                       </td>

@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -38,7 +38,8 @@ def _default_state() -> Dict[str, Any]:
         "enabled": False,
         "mode": "paper",  # paper | dry_run | live
         "preset_id": "crypto_82694_qinyueyin",
-        "interval_hours": 24,
+        "interval": "1h",
+        "interval_hours": 1,
         "leverage": 0.5,
         "allow_live_orders": False,
         "last_run_at": None,
@@ -71,24 +72,34 @@ def _save_state(state: Dict[str, Any]) -> None:
 def run_scheduler_cycle_now(
     preset_id: Optional[str] = None,
     mode: Optional[str] = None,
+    interval: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute one immediate rebalance/reconcile cycle and persist the execution log."""
     with _LOCK:
         state = _load_state()
         eff_preset = preset_id or state["preset_id"]
         eff_mode = (mode or state["mode"]).lower()
+        eff_interval = (interval or state.get("interval") or "1h").lower()
         if eff_preset not in CRYPTO_PRESETS:
             raise ValueError(f"未知的加密货币预设策略: {eff_preset}")
         if eff_mode not in ("paper", "dry_run", "live"):
             raise ValueError("调度模式仅支持 paper / dry_run / live")
+        if eff_interval not in ("1h", "4h", "1d"):
+            raise ValueError("K 线周期仅支持 1h / 4h / 1d")
 
         preset = CRYPTO_PRESETS[eff_preset]
         ts = _utc_now()
         try:
-            # Compute latest target weights using recent window (fast & deterministic)
+            # Fast rolling lookback window tailored for 1h / 4h / 1d live & paper signals
+            now_utc = datetime.now(timezone.utc)
+            lookback_days = 35 if eff_interval == "1h" else (90 if eff_interval == "4h" else 180)
+            start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+            end_str = now_utc.strftime("%Y-%m-%d")
             bt = run_crypto_multi_factor_backtest(
                 preset_id=eff_preset,
-                interval="1d",
+                interval=eff_interval,
+                start_date=start_str,
+                end_date=end_str,
                 leverage=float(state.get("leverage") or preset.get("leverage", 0.5)),
             )
             target_weights = {
@@ -142,6 +153,7 @@ def run_scheduler_cycle_now(
             log_entry = {
                 "time": ts,
                 "preset_id": eff_preset,
+                "interval": eff_interval,
                 "mode": eff_mode,
                 "status": "OK",
                 "target_count": len(target_weights),
@@ -158,6 +170,7 @@ def run_scheduler_cycle_now(
             log_entry = {
                 "time": ts,
                 "preset_id": eff_preset,
+                "interval": eff_interval,
                 "mode": eff_mode,
                 "status": "ERROR",
                 "target_count": 0,
@@ -216,6 +229,7 @@ def update_scheduler_config(
     enabled: Optional[bool] = None,
     mode: Optional[str] = None,
     preset_id: Optional[str] = None,
+    interval: Optional[str] = None,
     interval_hours: Optional[int] = None,
     leverage: Optional[float] = None,
     allow_live_orders: Optional[bool] = None,
@@ -231,6 +245,11 @@ def update_scheduler_config(
             if m not in ("paper", "dry_run", "live"):
                 raise ValueError("调度模式仅支持 paper / dry_run / live")
             state["mode"] = m
+        if interval is not None:
+            iv = interval.lower()
+            if iv not in ("1h", "4h", "1d"):
+                raise ValueError("K 线周期仅支持 1h / 4h / 1d")
+            state["interval"] = iv
         if interval_hours is not None:
             state["interval_hours"] = max(1, min(168, int(interval_hours)))
         if leverage is not None:
@@ -244,7 +263,7 @@ def update_scheduler_config(
                     raise ValueError("启用实盘自动调度前，必须先配置币安 API Key 并开启 allow_live_orders")
             state["enabled"] = bool(enabled)
             state["last_message"] = (
-                f"调度器已启动（每 {state['interval_hours']} 小时执行一次 · 模式 {state['mode']}）"
+                f"调度器已启动（{state.get('interval', '1h')} K线 · 每 {state['interval_hours']} 小时执行一次 · 模式 {state['mode']}）"
                 if state["enabled"]
                 else "调度器已停止"
             )

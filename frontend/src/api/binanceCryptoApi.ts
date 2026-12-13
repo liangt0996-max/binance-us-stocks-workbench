@@ -312,6 +312,7 @@ export interface CryptoSchedulerStatus {
   worker_alive: boolean
   mode: 'paper' | 'dry_run' | 'live'
   preset_id: string
+  interval?: '1h' | '4h' | '1d'
   interval_hours: number
   leverage: number
   allow_live_orders: boolean
@@ -321,6 +322,7 @@ export interface CryptoSchedulerStatus {
   logs: Array<{
     time: string
     preset_id: string
+    interval?: string
     mode: string
     status: string
     target_count: number
@@ -517,6 +519,7 @@ export const binanceCryptoApi = {
     enabled?: boolean
     mode?: 'paper' | 'dry_run' | 'live'
     preset_id?: string
+    interval?: '1h' | '4h' | '1d'
     interval_hours?: number
     leverage?: number
     allow_live_orders?: boolean
@@ -525,7 +528,7 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  runSchedulerNow: (payload?: { preset_id?: string; mode?: 'paper' | 'dry_run' | 'live' }) =>
+  runSchedulerNow: (payload?: { preset_id?: string; mode?: 'paper' | 'dry_run' | 'live'; interval?: '1h' | '4h' | '1d' }) =>
     fetchJson<{ log: CryptoSchedulerStatus['logs'][number]; status: CryptoSchedulerStatus }>(
       '/api/binance/crypto/scheduler/run-now',
       {
