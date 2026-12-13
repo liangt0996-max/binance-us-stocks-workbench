@@ -15,6 +15,9 @@ const BTC_BENCHMARK_FACTORS = [
   { name: 'Cci_v3', path: 'factors_need_btc_close/Cci_v3.py', note: '需 BTC 基准收盘价（CCI 改进版）' },
   { name: 'Corr', path: 'factors_need_btc_close/Corr.py', note: '需 BTC 基准收盘价（相对相关性动量）' },
   { name: 'Psy', path: 'factors_need_btc_close/Psy.py', note: '需 BTC 基准收盘价（相对心理线）' },
+  { name: 'BTCBias', path: 'short_strategy_82694/factors/BTCBias.py', note: '落单狗琴月阴 82694 后置过滤因子（BTC 偏离度）' },
+  { name: 'CorrBTC', path: 'short_strategy_82694/factors/CorrBTC.py', note: '落单狗琴月阴 82694 前置过滤因子（与 BTC 相关性）' },
+  { name: 'HoursSinceSpotAndSwap', path: 'short_strategy_82694/factors/HoursSinceSpotAndSwap.py', note: '落单狗琴月阴 82694 上线时长过滤因子（需现合约双市场）' },
 ]
 
 const CROSS_SECTION_FACTORS = [

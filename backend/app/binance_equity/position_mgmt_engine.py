@@ -33,6 +33,7 @@ TRADING_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "position_mgmt_trading"
 BABIQ_FRAMEWORK_ROOT = FRAMEWORKS_DIR / "babiq_rotation"
 MOMENTUM_FACTORS_ROOT = FRAMEWORKS_DIR / "momentum_factors_69" / "factors"
 SHORT_STRATEGY_75107_ROOT = FRAMEWORKS_DIR / "short_strategy_75107"
+SHORT_STRATEGY_82694_ROOT = FRAMEWORKS_DIR / "short_strategy_82694"
 _FACTOR_MOD_CACHE: dict[str, Any] = {}
 
 DEFAULT_PM_UNIVERSE: list[str] = [
@@ -208,11 +209,12 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
             return []
         return sorted(f.stem for f in p.glob("*.py") if not f.name.startswith("_"))
 
-    momentum_factors = (
-        sorted(f.stem for f in MOMENTUM_FACTORS_ROOT.glob("*.py") if not f.name.startswith("_"))
-        if MOMENTUM_FACTORS_ROOT.exists()
-        else []
-    )
+    mf_set = {
+        f.stem for f in MOMENTUM_FACTORS_ROOT.glob("*.py") if not f.name.startswith("_")
+    } if MOMENTUM_FACTORS_ROOT.exists() else set()
+    if (SHORT_STRATEGY_82694_ROOT / "factors" / "UpVolumeRatio.py").is_file():
+        mf_set.add("UpVolumeRatio")
+    momentum_factors = sorted(mf_set)
     return {
         "framework_version": "position-mgmt v2.3.0 + trading v2.4.1 + BabiQ + 69 Momentum Factors",
         "framework_installed": FRAMEWORK_ROOT.exists(),
@@ -222,6 +224,7 @@ def get_position_mgmt_catalog() -> dict[str, Any]:
             "babiq_rotation": BABIQ_FRAMEWORK_ROOT.exists(),
             "momentum_factors_69": len(momentum_factors),
             "short_strategy_75107": SHORT_STRATEGY_75107_ROOT.exists(),
+            "short_strategy_82694": SHORT_STRATEGY_82694_ROOT.exists(),
         },
         "modules": {
             "positions": sorted(set(_scan("positions") + (["MultiRotationStrategy"] if BABIQ_FRAMEWORK_ROOT.exists() else []))),
@@ -239,6 +242,8 @@ def _load_momentum_factor_module(factor_name: str):
     if factor_name in _FACTOR_MOD_CACHE:
         return _FACTOR_MOD_CACHE[factor_name]
     fp = MOMENTUM_FACTORS_ROOT / f"{factor_name}.py"
+    if not fp.exists() and factor_name == "UpVolumeRatio":
+        fp = SHORT_STRATEGY_82694_ROOT / "factors" / "UpVolumeRatio.py"
     if not fp.exists():
         return None
     spec = importlib.util.spec_from_file_location(f"pm_mom_{factor_name}", fp)

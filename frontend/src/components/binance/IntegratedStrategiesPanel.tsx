@@ -53,7 +53,7 @@ export function IntegratedStrategiesPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <Layers className="h-4 w-4 text-accent" />
             <h2 className="text-sm font-semibold text-foreground">
-              已集成策略库（巴比Q轮动 · 仓位管理 v2.3 · 空头策略 75107 · 实盘框架 v2.4.1）
+              已集成策略库（巴比Q轮动 · 仓位管理 v2.3 · 空头 75107 / 落单狗琴月阴 82694 · 实盘 v2.4.1）
             </h2>
             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-400">
               原包 100% 原封归档
@@ -210,6 +210,32 @@ export function IntegratedStrategiesPanel() {
               <span className="text-emerald-400">
                 {catalog?.installed_packages?.short_strategy_75107 ? '已就绪' : '检查中'}
               </span>
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-border bg-surface p-4">
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <TrendingDown className="h-4 w-4 text-emerald-400" />
+                <h4 className="text-sm font-semibold text-foreground">
+                  落单狗 2.0 · 琴月阴空头策略 (08_82694)
+                </h4>
+              </div>
+              <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+                副旗舰纯空头 · 正常归档
+              </span>
+            </div>
+            <p className="mt-1.5 text-xs leading-relaxed text-secondary">
+              选币因子 <code className="text-foreground">UpVolumeRatio(300~600)</code> + 前置过滤 <code className="text-foreground">CorrBTC</code> / <code className="text-foreground">HoursSinceSpotAndSwap</code> + 后置过滤 <code className="text-foreground">BTCBias(24)</code>，24H 周期 24 offset，<code className="text-foreground">leverage=0.5</code>。原版复现（2021~2026）：净值 <strong className="text-emerald-400">6.46</strong> · 年化 <strong className="text-emerald-400">41.42%</strong> · 最大回撤 -24.27% · 溃疡比 5.02。
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
+              <span className="inline-flex items-center gap-1 font-mono text-muted">
+                <FolderArchive className="h-3.5 w-3.5 text-secondary" />
+                backend/frameworks/short_strategy_82694/
+              </span>
+              <Link to="/backtest?factor=UpVolumeRatio" className="text-accent hover:underline">
+                用 UpVolumeRatio 去美股回测 →
+              </Link>
             </div>
           </div>
 
