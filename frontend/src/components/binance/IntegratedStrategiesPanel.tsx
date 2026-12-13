@@ -207,9 +207,18 @@ export function IntegratedStrategiesPanel() {
                 <FolderArchive className="h-3.5 w-3.5 text-secondary" />
                 backend/frameworks/short_strategy_75107/
               </span>
-              <span className="text-emerald-400">
-                {catalog?.installed_packages?.short_strategy_75107 ? '已就绪' : '检查中'}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-emerald-400">
+                  {catalog?.installed_packages?.short_strategy_75107 ? '已就绪' : '检查中'}
+                </span>
+                <Link
+                  to="/backtest?market=crypto&preset=crypto_75107_xiangdongliu"
+                  className="inline-flex items-center gap-1 rounded bg-sky-500/15 px-2 py-0.5 font-medium text-sky-300 hover:bg-sky-500 hover:text-white"
+                >
+                  <Play className="h-2.5 w-2.5" />
+                  加密货币回测
+                </Link>
+              </div>
             </div>
           </div>
 
@@ -233,7 +242,7 @@ export function IntegratedStrategiesPanel() {
                 <FolderArchive className="h-3.5 w-3.5 text-secondary" />
                 backend/frameworks/short_strategy_82694/
               </span>
-              <Link to="/backtest?factor=UpVolumeRatio" className="text-accent hover:underline">
+              <Link to="/backtest?market=crypto&preset=crypto_82694_qinyueyin" className="text-accent hover:underline">
                 用 UpVolumeRatio 去美股回测 →
               </Link>
             </div>

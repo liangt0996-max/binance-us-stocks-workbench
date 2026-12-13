@@ -16,6 +16,7 @@ from app.api import (
     alerts,
     analysis,
     backtest,
+    binance_crypto,
     binance_trade,
     chart_indicators,
     config_backup,
@@ -721,6 +722,7 @@ if _CORS_ALLOW_ORIGINS:
 app.include_router(core_router)
 app.include_router(auth_api.router)
 app.include_router(binance_trade.router)
+app.include_router(binance_crypto.router)
 app.include_router(kline.router)
 app.include_router(chart_indicators.router)
 app.include_router(watchlist.router)

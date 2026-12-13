@@ -1,0 +1,166 @@
+"""Unit & API tests for Binance Cryptocurrency Quantclass Multi-Factor Engine (Step 1)."""
+from __future__ import annotations
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from app.binance_crypto.factor_runner import (
+    apply_filter_expr,
+    compute_factor_matrix,
+    compute_multi_factor_score,
+    discover_all_factors,
+    list_all_factors_metadata,
+)
+from app.binance_crypto.market_data import normalize_crypto_symbol, to_binance_raw_symbol
+from app.binance_crypto.multi_factor_backtest import list_crypto_presets, run_crypto_multi_factor_backtest
+
+
+def _make_synthetic_panel(n_bars: int = 120, freq: str = "1h") -> dict[str, pd.DataFrame]:
+    rng = np.random.default_rng(42)
+    ts = pd.date_range("2026-01-01", periods=n_bars, freq=freq)
+    symbols = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "BNB-USDT", "XRP-USDT", "DOGE-USDT"]
+
+    btc_ret = rng.normal(0.0005, 0.01, size=n_bars)
+    btc_close = 80000.0 * np.cumprod(1.0 + btc_ret)
+
+    panel: dict[str, pd.DataFrame] = {}
+    for idx, sym in enumerate(symbols):
+        if sym == "BTC-USDT":
+            close = btc_close.copy()
+        else:
+            drift = 0.0002 * (idx - 2)
+            noise = rng.normal(drift, 0.015, size=n_bars)
+            close = (100.0 * (idx + 1)) * np.cumprod(1.0 + 0.4 * btc_ret + noise)
+        high = close * (1.0 + rng.uniform(0.001, 0.015, size=n_bars))
+        low = close * (1.0 - rng.uniform(0.001, 0.015, size=n_bars))
+        open_p = np.roll(close, 1)
+        open_p[0] = close[0]
+        vol = rng.uniform(1000, 50000, size=n_bars)
+        qvol = vol * close
+        df = pd.DataFrame(
+            {
+                "candle_begin_time": ts,
+                "symbol": sym,
+                "open": open_p,
+                "high": high,
+                "low": low,
+                "close": close,
+                "volume": vol,
+                "quote_volume": qvol,
+                "trade_num": rng.integers(100, 5000, size=n_bars).astype(float),
+                "taker_buy_base_asset_volume": vol * rng.uniform(0.35, 0.65, size=n_bars),
+                "taker_buy_quote_asset_volume": qvol * rng.uniform(0.35, 0.65, size=n_bars),
+                "btc_close": btc_close,
+                "symbol_spot": sym,
+                "symbol_swap": sym,
+            }
+        )
+        panel[sym] = df
+    return panel
+
+
+def test_symbol_normalization():
+    assert normalize_crypto_symbol("btcusdt") == "BTC-USDT"
+    assert normalize_crypto_symbol("ETH/USDT") == "ETH-USDT"
+    assert normalize_crypto_symbol("SOL-USDT") == "SOL-USDT"
+    assert to_binance_raw_symbol("BTC-USDT") == "BTCUSDT"
+
+
+def test_discover_all_74_quantclass_factors():
+    reg = discover_all_factors(force_refresh=True)
+    assert len(reg) == 74
+    assert "ClassicBias" in reg
+    assert "ClassicBTCAlpha" in reg
+    assert reg["ClassicBTCAlpha"].needs_btc is True
+    assert "ClassicTwoRiskResidual" in reg
+    assert reg["ClassicTwoRiskResidual"].is_cross is True
+    assert "UpVolumeRatio" in reg
+    assert "CorrBTC" in reg
+    assert "BTCBias" in reg
+    assert "HoursSinceSpotAndSwap" in reg
+    assert "Volume" in reg
+    assert len(list_all_factors_metadata()) == 74
+
+
+def test_filter_expressions():
+    mat = pd.DataFrame(
+        {"A": [1.0, 10.0], "B": [2.0, 20.0], "C": [3.0, 30.0], "D": [4.0, np.nan]},
+        index=pd.date_range("2026-01-01", periods=2, freq="1d"),
+    )
+    m_val = apply_filter_expr(mat, "val:>2")
+    assert list(m_val.iloc[0]) == [False, False, True, True]
+    assert bool(m_val.iloc[1]["D"]) is False
+
+    m_pct = apply_filter_expr(mat, "pct:<=0.5", ascending=True)
+    assert list(m_pct.iloc[0]) == [True, True, False, False]
+
+    m_rank = apply_filter_expr(mat, "rank:<=2", ascending=True)
+    assert list(m_rank.iloc[0]) == [True, True, False, False]
+
+
+def test_all_four_factor_categories_and_composite_score():
+    panel = _make_synthetic_panel(n_bars=120, freq="1h")
+    syms = list(panel.keys())
+
+    # 1. OHLCV time-series
+    m1, d1 = compute_factor_matrix(panel, syms, "UpVolumeRatio", 14)
+    assert d1["valid_ratio_pct"] > 90.0
+
+    # 2. BTC-relative
+    m2, d2 = compute_factor_matrix(panel, syms, "ClassicBTCAlpha", 20)
+    assert d2["needs_btc"] is True
+    assert d2["valid_ratio_pct"] > 70.0
+
+    # 3. Cross-sectional panel factor
+    m3, d3 = compute_factor_matrix(panel, syms, "ClassicTwoRiskResidual", 20)
+    assert d3["is_cross"] is True
+    assert d3["valid_ratio_pct"] > 50.0
+
+    # 4. Pre-filter factor
+    m4, d4 = compute_factor_matrix(panel, syms, "HoursSinceSpotAndSwap", 1)
+    assert d4["valid_ratio_pct"] == 100.0
+
+    eligible = m1.notna()
+    comp = compute_multi_factor_score([(m1, False, 1.0), (m2, False, 1.0), (m3, False, 1.0)], eligible)
+    assert comp.notna().sum().sum() > 0
+
+
+def test_multi_factor_backtest_with_mocked_market_data(monkeypatch):
+    panel = _make_synthetic_panel(n_bars=120, freq="1h")
+    syms = list(panel.keys())
+
+    def fake_fetch(*args, **kwargs):
+        return panel, {
+            "market_type": "swap",
+            "interval": "1h",
+            "sources": ["synthetic_test"],
+            "requested_start": "2026-01-01",
+            "requested_end": "2026-01-05",
+            "actual_start": "2026-01-01 00:00",
+            "actual_end": "2026-01-05 23:00",
+            "total_bars": 120,
+            "symbols_requested": len(syms),
+            "symbols_loaded": len(syms),
+            "btc_aligned": True,
+            "no_lookahead_bfill": True,
+            "coverage_by_symbol": {s: 100.0 for s in syms},
+            "warnings": [],
+        }
+
+    monkeypatch.setattr("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", fake_fetch)
+
+    assert len(list_crypto_presets()) == 4
+
+    # Pure-short 08_82694 preset with pre-filters & post-filter
+    res_short = run_crypto_multi_factor_backtest(preset_id="crypto_82694_qinyueyin", symbols=syms)
+    assert res_short["config"]["direction"] == "short_only"
+    assert res_short["data_audit"]["no_lookahead_bfill"] is True
+    assert len(res_short["equity_curve"]) == 120
+    assert all(p["side"] == "SHORT" for p in res_short["latest_positions"])
+
+    # Multi-factor long_short with time-series + BTC-relative + cross-section
+    res_ls = run_crypto_multi_factor_backtest(preset_id="crypto_multifactor_long_short", symbols=syms)
+    assert res_ls["config"]["direction"] == "long_short"
+    assert len(res_ls["factor_diagnostics"]) == 3
+    assert any(d["is_cross"] for d in res_ls["factor_diagnostics"])

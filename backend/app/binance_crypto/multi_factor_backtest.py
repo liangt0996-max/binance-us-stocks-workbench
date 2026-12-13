@@ -1,0 +1,506 @@
+"""Quantclass Multi-Factor Binance Cryptocurrency Backtest Engine (Spot & USDT-M Futures).
+
+Implements the complete 沧浪亭 multi-factor selection + pre/post filter + multi-offset
+rebalancing + long/short/pure-short execution loop on live/cached Binance kline data.
+
+Key features:
+- Multi-factor weighted composite scoring (``factor_list``) across all 74 registered factors
+- Pre-filters (``filter_list``) applied before ranking and post-filters (``filter_list_post``)
+  applied to market/coin eligibility (e.g. ``BTCBias(24, val:>0)``)
+- Multi-offset portfolio averaging (``offset_count``), replicating Quantclass ``offset_list``
+- Supports ``long_only``, ``short_only`` (pure-short like 08_82694 & 06_75107), and ``long_short``
+- Optional equity-curve moving-average timing (``rebalance_timing_ma``)
+- Zero ``bfill()`` lookahead bias; full ``data_audit`` & ``factor_diagnostics`` returned
+"""
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+from .factor_runner import (
+    apply_filter_expr,
+    compute_factor_matrix,
+    compute_multi_factor_score,
+    discover_all_factors,
+)
+from .market_data import DEFAULT_CRYPTO_UNIVERSE, fetch_crypto_ohlcv_bundle, normalize_crypto_symbol
+
+CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
+    "crypto_82694_qinyueyin": {
+        "id": "crypto_82694_qinyueyin",
+        "name": "落单狗 2.0 · 琴月阴（合约纯空多因子）",
+        "source_package": "short_strategy_82694",
+        "description": (
+            "复刻 08_82694 琴月阴核心逻辑：使用 UpVolumeRatio 多周期等权打分做纯空选币，"
+            "前置过滤 CorrBTC（筛选低相关性独立弱势币）与 HoursSinceSpotAndSwap（双市场上市），"
+            "后置过滤 BTCBias（大盘环境校验），0.5 倍杠杆多偏移滚动。"
+        ),
+        "market_type": "swap",
+        "interval": "1d",
+        "direction": "short_only",
+        "leverage": 0.5,
+        "select_coin_num": 0.25,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0005,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 21, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 30, "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "CorrBTC", "param": 20, "expr": "pct:<0.5", "ascending": True},
+            {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [
+            {"name": "BTCBias", "param": 20, "expr": "val:>-0.08", "ascending": True},
+        ],
+    },
+    "crypto_75107_xiangdongliu": {
+        "id": "crypto_75107_xiangdongliu",
+        "name": "向东流 · 高成交额弱势纯空策略（06_75107）",
+        "source_package": "short_strategy_75107",
+        "description": (
+            "复刻 06_75107 向东流纯空架构：结合成交额因子 Volume 与短期涨幅/量价背离打分，"
+            "在 U 本位永续合约上以 0.5 倍杠杆做空尾部标的，支持后置大盘乖离过滤。"
+        ),
+        "market_type": "swap",
+        "interval": "1d",
+        "direction": "short_only",
+        "leverage": 0.5,
+        "select_coin_num": 4,
+        "hold_period_bars": 2,
+        "offset_count": 2,
+        "fee_rate": 0.0005,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "Volume", "param": 14, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 0.5},
+        ],
+        "filter_list": [
+            {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_multifactor_long_short": {
+        "id": "crypto_multifactor_long_short",
+        "name": "沧浪亭经典多因子多空对冲（动量 + BTC Alpha + 截面残差）",
+        "source_package": "momentum_factors_69",
+        "description": (
+            "同时调用三类 Quantclass 因子（时序动量 ClassicBias + BTC基准 ClassicBTCAlpha + "
+            "全市场双大盘截面因子 ClassicTwoRiskResidual）加权合成综合分，做多头部 20%、做空尾部 20%。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_short",
+        "leverage": 1.0,
+        "select_coin_num": 0.2,
+        "hold_period_bars": 24,
+        "offset_count": 6,
+        "fee_rate": 0.0005,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "ClassicBias", "param": 14, "is_sort_asc": False, "weight": 1.0},
+            {"name": "ClassicBTCAlpha", "param": 20, "is_sort_asc": False, "weight": 1.0},
+            {"name": "ClassicTwoRiskResidual", "param": 14, "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [],
+        "filter_list_post": [],
+    },
+    "crypto_btc_alpha_long": {
+        "id": "crypto_btc_alpha_long",
+        "name": "币安现货多因子纯多（BTC Alpha + 相对强弱）",
+        "source_package": "momentum_factors_69",
+        "description": (
+            "现货无杠杆纯多策略：使用 ClassicBTCAlpha 与 ClassicBTCRatioBias 双因子筛选相对 BTC 持续走强的领涨币种，"
+            "并在 BTC 跌破均线（BTCBias < -0.05）时自动空仓防守。"
+        ),
+        "market_type": "spot",
+        "interval": "1d",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 5,
+        "hold_period_bars": 3,
+        "offset_count": 3,
+        "fee_rate": 0.001,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "ClassicBTCAlpha", "param": 20, "is_sort_asc": False, "weight": 1.0},
+            {"name": "ClassicBTCRatioBias", "param": 20, "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [],
+        "filter_list_post": [
+            {"name": "BTCBias", "param": 20, "expr": "val:>-0.05", "ascending": True},
+        ],
+    },
+}
+
+
+def list_crypto_presets() -> List[Dict[str, Any]]:
+    return list(CRYPTO_PRESETS.values())
+
+
+def _bars_per_year(interval: str) -> float:
+    if interval == "1h":
+        return 365.0 * 24.0
+    if interval == "4h":
+        return 365.0 * 6.0
+    return 365.0
+
+
+def _pick_count(n_eligible: int, select_coin_num: float) -> int:
+    if n_eligible <= 0:
+        return 0
+    if 0 < select_coin_num < 1:
+        return max(1, int(round(n_eligible * select_coin_num)))
+    return min(n_eligible, max(1, int(round(select_coin_num))))
+
+
+def _compute_target_weights_row(
+    scores_row: pd.Series,
+    post_mask_row: pd.Series,
+    direction: str,
+    select_coin_num: float,
+    leverage: float,
+) -> Dict[str, float]:
+    """Select target signed weights for a single rebalance timestamp."""
+    valid = scores_row.dropna()
+    if valid.empty:
+        return {}
+
+    # Apply post-filter (e.g. BTCBias > 0)
+    post_ok = post_mask_row.reindex(valid.index).fillna(True).astype(bool)
+    valid = valid[post_ok]
+    if valid.empty:
+        return {}
+
+    # Sort descending by composite score (highest score = most preferred by factor_list sort order)
+    ranked = valid.sort_values(ascending=False)
+    n = len(ranked)
+    k = _pick_count(n, select_coin_num)
+    if k <= 0:
+        return {}
+
+    weights: Dict[str, float] = {}
+    if direction == "long_only":
+        chosen = ranked.iloc[:k]
+        w = leverage / len(chosen)
+        for sym in chosen.index:
+            weights[sym] = w
+    elif direction == "short_only":
+        # Pure-short strategies (like 08_82694 & 06_75107):
+        # factor_list already encodes which coins should be shorted at the TOP of composite score
+        chosen = ranked.iloc[:k]
+        w = -leverage / len(chosen)
+        for sym in chosen.index:
+            weights[sym] = w
+    else:  # long_short
+        k_side = min(k, max(1, n // 2))
+        long_syms = ranked.iloc[:k_side].index.tolist()
+        short_syms = [s for s in ranked.iloc[-k_side:].index.tolist() if s not in long_syms]
+        if long_syms:
+            w_long = (leverage * 0.5) / len(long_syms)
+            for sym in long_syms:
+                weights[sym] = w_long
+        if short_syms:
+            w_short = -(leverage * 0.5) / len(short_syms)
+            for sym in short_syms:
+                weights[sym] = w_short
+    return weights
+
+
+def run_crypto_multi_factor_backtest(
+    preset_id: Optional[str] = None,
+    market_type: Optional[str] = None,
+    interval: Optional[str] = None,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    symbols: Optional[List[str]] = None,
+    factor_list: Optional[List[Dict[str, Any]]] = None,
+    filter_list: Optional[List[Dict[str, Any]]] = None,
+    filter_list_post: Optional[List[Dict[str, Any]]] = None,
+    direction: Optional[str] = None,
+    select_coin_num: Optional[float] = None,
+    hold_period_bars: Optional[int] = None,
+    offset_count: Optional[int] = None,
+    leverage: Optional[float] = None,
+    fee_rate: Optional[float] = None,
+    initial_capital: float = 10000.0,
+    equity_ma_window: int = 0,
+) -> Dict[str, Any]:
+    """Run a full Quantclass multi-factor Binance crypto backtest."""
+    preset = CRYPTO_PRESETS.get(preset_id or "", {})
+
+    eff_market = (market_type or preset.get("market_type") or "swap").lower()
+    eff_interval = interval or preset.get("interval") or "1d"
+    eff_direction = (direction or preset.get("direction") or "long_short").lower()
+    if eff_market == "spot" and eff_direction in ("short_only", "long_short"):
+        eff_direction = "long_only"
+
+    eff_leverage = float(leverage if leverage is not None else preset.get("leverage", 1.0))
+    eff_leverage = max(0.1, min(5.0, eff_leverage))
+    eff_select_num = float(select_coin_num if select_coin_num is not None else preset.get("select_coin_num", 0.2))
+    eff_hold = max(1, int(hold_period_bars if hold_period_bars is not None else preset.get("hold_period_bars", 1)))
+    eff_offsets = max(1, min(eff_hold, int(offset_count if offset_count is not None else preset.get("offset_count", 1))))
+    eff_fee = float(fee_rate if fee_rate is not None else preset.get("fee_rate", 0.0005))
+
+    eff_symbols = [normalize_crypto_symbol(s) for s in (symbols or preset.get("symbols") or DEFAULT_CRYPTO_UNIVERSE)]
+    eff_symbols = [s for s in eff_symbols if s]
+    if not eff_symbols:
+        raise ValueError("交易币池不能为空")
+
+    eff_factors = factor_list if factor_list is not None else preset.get("factor_list")
+    if not eff_factors:
+        eff_factors = [{"name": "ClassicBias", "param": 14, "is_sort_asc": False, "weight": 1.0}]
+    eff_pre_filters = filter_list if filter_list is not None else preset.get("filter_list", [])
+    eff_post_filters = filter_list_post if filter_list_post is not None else preset.get("filter_list_post", [])
+
+    # Determine whether ETH is required (e.g. ClassicTwoRiskResidual)
+    reg = discover_all_factors()
+    all_factor_names = (
+        [f["name"] for f in eff_factors]
+        + [f["name"] for f in eff_pre_filters]
+        + [f["name"] for f in eff_post_filters]
+    )
+    needs_eth = any(reg.get(fn) and reg[fn].needs_eth for fn in all_factor_names)
+
+    # Fetch real Binance OHLCV bundle
+    panel, data_audit = fetch_crypto_ohlcv_bundle(
+        symbols=eff_symbols,
+        interval=eff_interval,
+        start_date=start_date,
+        end_date=end_date,
+        market_type=eff_market,
+        ensure_btc=True,
+        ensure_eth=needs_eth,
+        use_cache=True,
+    )
+
+    loaded_symbols = [s for s in eff_symbols if s in panel and not panel[s].empty]
+    if len(loaded_symbols) < 2:
+        raise ValueError("有效行情币种不足 2 个，无法执行截面多因子回测，请检查日期范围或币池。")
+
+    # Build aligned close price matrix (NO bfill lookahead!)
+    close_series = {
+        sym: panel[sym].set_index("candle_begin_time")["close"].astype(float)
+        for sym in loaded_symbols
+    }
+    close_df = pd.DataFrame(close_series).sort_index()
+    ret_df = close_df.pct_change(fill_method=None)
+
+    # BTC benchmark NAV
+    if "BTC-USDT" in panel and not panel["BTC-USDT"].empty:
+        btc_close = panel["BTC-USDT"].set_index("candle_begin_time")["close"].astype(float).reindex(close_df.index)
+        btc_first = btc_close.dropna().iloc[0] if not btc_close.dropna().empty else 1.0
+        btc_nav = (btc_close / btc_first).ffill().fillna(1.0)
+    else:
+        btc_nav = pd.Series(1.0, index=close_df.index)
+
+    # 1. Pre-filters
+    eligible_mask = close_df.notna()
+    factor_diagnostics: List[Dict[str, Any]] = []
+
+    for flt in eff_pre_filters:
+        fmat, diag = compute_factor_matrix(panel, loaded_symbols, flt["name"], flt.get("param"))
+        diag["role"] = "pre_filter"
+        diag["expr"] = flt.get("expr", "")
+        factor_diagnostics.append(diag)
+        fmask = apply_filter_expr(fmat, flt["expr"], ascending=bool(flt.get("ascending", True)))
+        fmask = fmask.reindex(index=close_df.index, columns=loaded_symbols).fillna(False)
+        eligible_mask = eligible_mask & fmask
+
+    # 2. Multi-factor scoring
+    factor_matrices: List[Tuple[pd.DataFrame, bool, float]] = []
+    for fitem in eff_factors:
+        fmat, diag = compute_factor_matrix(panel, loaded_symbols, fitem["name"], fitem.get("param"))
+        diag["role"] = "factor"
+        diag["is_sort_asc"] = bool(fitem.get("is_sort_asc", False))
+        diag["weight"] = float(fitem.get("weight", 1.0))
+        factor_diagnostics.append(diag)
+        factor_matrices.append((fmat, bool(fitem.get("is_sort_asc", False)), float(fitem.get("weight", 1.0))))
+
+    composite_score = compute_multi_factor_score(factor_matrices, eligible_mask)
+
+    # 3. Post-filters
+    post_mask = pd.DataFrame(True, index=close_df.index, columns=loaded_symbols)
+    for flt in eff_post_filters:
+        fmat, diag = compute_factor_matrix(panel, loaded_symbols, flt["name"], flt.get("param"))
+        diag["role"] = "post_filter"
+        diag["expr"] = flt.get("expr", "")
+        factor_diagnostics.append(diag)
+        fmask = apply_filter_expr(fmat, flt["expr"], ascending=bool(flt.get("ascending", True)))
+        fmask = fmask.reindex(index=close_df.index, columns=loaded_symbols).fillna(False)
+        post_mask = post_mask & fmask
+
+    # 4. Multi-offset rolling simulation (zero lookahead: signal at bar t -> held during t -> t+1)
+    timestamps = close_df.index.tolist()
+    n_bars = len(timestamps)
+    offset_weights: List[Dict[str, float]] = [{} for _ in range(eff_offsets)]
+
+    nav = 1.0
+    peak_nav = 1.0
+    nav_history: List[float] = []
+    bar_returns: List[float] = []
+    equity_curve: List[Dict[str, Any]] = []
+    total_trades = 0
+    prev_combined: Dict[str, float] = {}
+
+    for i in range(n_bars):
+        ts = timestamps[i]
+        # Compute realized PnL over (i-1 -> i) using weights decided at bar i-1
+        bar_ret = 0.0
+        if i > 0 and prev_combined:
+            row_ret = ret_df.iloc[i]
+            for sym, w in prev_combined.items():
+                r = row_ret.get(sym, np.nan)
+                if pd.notna(r) and np.isfinite(r):
+                    bar_ret += w * float(r)
+
+        # Update each offset whose schedule triggers at bar i
+        for off in range(eff_offsets):
+            if (i % eff_hold) == (off % eff_hold):
+                offset_weights[off] = _compute_target_weights_row(
+                    scores_row=composite_score.iloc[i],
+                    post_mask_row=post_mask.iloc[i],
+                    direction=eff_direction,
+                    select_coin_num=eff_select_num,
+                    leverage=eff_leverage,
+                )
+
+        # Average target weights across offsets
+        combined: Dict[str, float] = {}
+        for off_w in offset_weights:
+            for sym, w in off_w.items():
+                combined[sym] = combined.get(sym, 0.0) + w / eff_offsets
+
+        # Optional equity-curve moving-average timing (沧浪亭资金曲线再择时)
+        if equity_ma_window > 1 and len(nav_history) >= equity_ma_window:
+            ma_val = float(np.mean(nav_history[-equity_ma_window:]))
+            if nav < ma_val:
+                combined = {}
+
+        # Compute turnover & trading fee on rebalance
+        all_syms = set(prev_combined.keys()) | set(combined.keys())
+        turnover = sum(abs(combined.get(s, 0.0) - prev_combined.get(s, 0.0)) for s in all_syms)
+        if turnover > 1e-6:
+            total_trades += sum(1 for s in all_syms if abs(combined.get(s, 0.0) - prev_combined.get(s, 0.0)) > 1e-4)
+        fee_cost = turnover * eff_fee
+
+        net_ret = bar_ret - fee_cost
+        nav = max(1e-6, nav * (1.0 + net_ret))
+        peak_nav = max(peak_nav, nav)
+        dd = (nav / peak_nav - 1.0) * 100.0
+
+        nav_history.append(nav)
+        if i > 0:
+            bar_returns.append(net_ret)
+
+        long_cnt = sum(1 for w in combined.values() if w > 1e-6)
+        short_cnt = sum(1 for w in combined.values() if w < -1e-6)
+        gross_exp = sum(abs(w) for w in combined.values())
+
+        equity_curve.append(
+            {
+                "date": ts.strftime("%Y-%m-%d %H:%M") if eff_interval != "1d" else ts.strftime("%Y-%m-%d"),
+                "nav": round(nav, 4),
+                "benchmark_nav": round(float(btc_nav.iloc[i]), 4),
+                "drawdown": round(dd, 2),
+                "long_count": long_cnt,
+                "short_count": short_cnt,
+                "gross_exposure": round(gross_exp, 3),
+            }
+        )
+        prev_combined = combined
+
+    # Metrics summary
+    ann_factor = _bars_per_year(eff_interval)
+    years = max(1e-4, (n_bars - 1) / ann_factor) if n_bars > 1 else 1.0
+    total_return_pct = (nav - 1.0) * 100.0
+    annual_return_pct = (math.pow(max(nav, 1e-6), 1.0 / years) - 1.0) * 100.0 if years > 0 else 0.0
+    max_dd_pct = min((pt["drawdown"] for pt in equity_curve), default=0.0)
+
+    ret_arr = np.array(bar_returns, dtype=float)
+    std = float(np.std(ret_arr, ddof=1)) if len(ret_arr) > 1 else 0.0
+    mean_r = float(np.mean(ret_arr)) if len(ret_arr) > 0 else 0.0
+    sharpe = (mean_r / std) * math.sqrt(ann_factor) if std > 1e-12 else 0.0
+    calmar = (annual_return_pct / abs(max_dd_pct)) if abs(max_dd_pct) > 1e-6 else 0.0
+
+    pos_rets = ret_arr[ret_arr > 0]
+    neg_rets = ret_arr[ret_arr < 0]
+    active_bars = len(pos_rets) + len(neg_rets)
+    win_rate_pct = (len(pos_rets) / active_bars * 100.0) if active_bars > 0 else 0.0
+    avg_win = float(np.mean(pos_rets)) if len(pos_rets) > 0 else 0.0
+    avg_loss = abs(float(np.mean(neg_rets))) if len(neg_rets) > 0 else 0.0
+    pl_ratio = (avg_win / avg_loss) if avg_loss > 1e-12 else 0.0
+
+    bench_ret_pct = (float(btc_nav.iloc[-1]) - 1.0) * 100.0 if len(btc_nav) > 0 else 0.0
+
+    # Latest target positions (ready for paper/live sync)
+    latest_scores = composite_score.iloc[-1] if not composite_score.empty else pd.Series(dtype=float)
+    latest_closes = close_df.iloc[-1] if not close_df.empty else pd.Series(dtype=float)
+    latest_positions = []
+    for sym, w in sorted(prev_combined.items(), key=lambda kv: abs(kv[1]), reverse=True):
+        if abs(w) < 1e-6:
+            continue
+        sc = latest_scores.get(sym, np.nan)
+        px = latest_closes.get(sym, np.nan)
+        latest_positions.append(
+            {
+                "symbol": sym,
+                "side": "LONG" if w > 0 else "SHORT",
+                "weight": round(w, 4),
+                "weight_pct": round(w * 100.0, 2),
+                "score": round(float(sc), 4) if pd.notna(sc) else None,
+                "last_close": round(float(px), 6) if pd.notna(px) else None,
+            }
+        )
+
+    # Downsample equity curve only if > 800 points for smooth UI rendering
+    if len(equity_curve) > 800:
+        step = max(1, len(equity_curve) // 600)
+        sampled = equity_curve[::step]
+        if sampled[-1] != equity_curve[-1]:
+            sampled.append(equity_curve[-1])
+        equity_curve_out = sampled
+    else:
+        equity_curve_out = equity_curve
+
+    return {
+        "preset_id": preset_id,
+        "config": {
+            "market_type": eff_market,
+            "interval": eff_interval,
+            "direction": eff_direction,
+            "leverage": eff_leverage,
+            "select_coin_num": eff_select_num,
+            "hold_period_bars": eff_hold,
+            "offset_count": eff_offsets,
+            "fee_rate": eff_fee,
+            "initial_capital": initial_capital,
+            "equity_ma_window": equity_ma_window,
+            "factor_list": eff_factors,
+            "filter_list": eff_pre_filters,
+            "filter_list_post": eff_post_filters,
+            "symbols_count": len(loaded_symbols),
+        },
+        "metrics": {
+            "total_return_pct": round(total_return_pct, 2),
+            "annual_return_pct": round(annual_return_pct, 2),
+            "max_drawdown_pct": round(max_dd_pct, 2),
+            "sharpe": round(sharpe, 2),
+            "calmar": round(calmar, 2),
+            "win_rate_pct": round(win_rate_pct, 2),
+            "profit_loss_ratio": round(pl_ratio, 2),
+            "total_trades": total_trades,
+            "final_equity": round(initial_capital * nav, 2),
+            "benchmark_return_pct": round(bench_ret_pct, 2),
+        },
+        "equity_curve": equity_curve_out,
+        "latest_positions": latest_positions,
+        "factor_diagnostics": factor_diagnostics,
+        "data_audit": data_audit,
+    }

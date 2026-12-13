@@ -1,19 +1,25 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookmarkCheck, Code2, FlaskConical, Info, Layers, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, BookmarkCheck, Code2, Coins, FlaskConical, Info, Layers, ShieldCheck } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
 import { StrategyBacktest } from './backtest/StrategyBacktest'
 import { USBacktestFrameworkPanel } from '@/components/binance/USBacktestFrameworkPanel'
 import { PositionMgmtBacktestPanel } from '@/components/binance/PositionMgmtBacktestPanel'
+import { CryptoMultiFactorBacktestPanel } from '@/components/binance/CryptoMultiFactorBacktestPanel'
 import { useQuery } from '@tanstack/react-query'
 import { api, type ResearchCandidate } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 
-type Tab = 'position-mgmt' | 'python-us' | 'strategy' | 'robustness'
+type Tab = 'crypto-multifactor' | 'position-mgmt' | 'python-us' | 'strategy' | 'robustness'
 
 const MODES: Record<Tab, { title: string; subtitle: string; icon: typeof FlaskConical }> = {
+  'crypto-multifactor': {
+    title: '币安加密货币 · 多因子',
+    subtitle: '币安现货 / U本位合约 · 沧浪亭 74 因子加权 · 前后置过滤 · 多空/纯空回测',
+    icon: Coins,
+  },
   'position-mgmt': {
     title: '仓位管理 v2.3',
     subtitle: '多子策略组合 · 均线再择时 · 基金净值法加减仓 · 24×7 美股代币',
@@ -108,9 +114,12 @@ export function Backtest() {
     return <Navigate to={`/factors?${next.toString()}`} replace />
   }
 
+  const requestedMarket = searchParams.get('market')
   const activeTab: Tab = requestedTab && requestedTab in MODES
     ? requestedTab as Tab
-    : 'position-mgmt'
+    : requestedMarket === 'crypto'
+      ? 'crypto-multifactor'
+      : 'position-mgmt'
 
   const changeTab = (tab: Tab) => {
     const next = new URLSearchParams(searchParams)
@@ -173,6 +182,7 @@ export function Backtest() {
             <strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。
           </span>
         </p>
+        {activeTab === 'crypto-multifactor' && <CryptoMultiFactorBacktestPanel />}
         {activeTab === 'position-mgmt' && <PositionMgmtBacktestPanel />}
         {activeTab === 'python-us' && <USBacktestFrameworkPanel />}
         {activeTab === 'strategy' && (

@@ -234,17 +234,23 @@ export function MomentumFactorsPanel() {
                   <FolderArchive className="h-3 w-3 shrink-0" />
                   {item.path}
                 </span>
-                {item.runnable ? (
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Link
-                    to={`/backtest?factor=${encodeURIComponent(item.name)}`}
-                    className="inline-flex shrink-0 items-center gap-1 rounded bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-white"
+                    to={`/backtest?market=crypto&factor=${encodeURIComponent(item.name)}`}
+                    className="inline-flex items-center gap-1 rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400 hover:bg-emerald-600 hover:text-white"
                   >
                     <Play className="h-2.5 w-2.5" />
-                    去回测
+                    加密回测
                   </Link>
-                ) : (
-                  <span className="shrink-0 text-[10px] text-muted">原包归档</span>
-                )}
+                  {item.runnable && (
+                    <Link
+                      to={`/backtest?factor=${encodeURIComponent(item.name)}`}
+                      className="inline-flex items-center gap-1 rounded bg-accent/15 px-2 py-0.5 text-[11px] font-medium text-accent hover:bg-accent hover:text-white"
+                    >
+                      美股回测
+                    </Link>
+                  )}
+                </div>
               </div>
             </div>
           ))}
