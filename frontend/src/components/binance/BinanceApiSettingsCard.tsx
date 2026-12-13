@@ -12,6 +12,7 @@ import {
 import {
   binanceCryptoApi,
   type CryptoConnectivityResult,
+  type CryptoEnvDiagnostics,
   type CryptoLiveStatus,
   type LiveBinanceAccount,
 } from '@/api/binanceCryptoApi'
@@ -26,12 +27,14 @@ export function BinanceApiSettingsCard() {
 
   const [connResult, setConnResult] = useState<CryptoConnectivityResult | null>(null)
   const [account, setAccount] = useState<LiveBinanceAccount | null>(null)
+  const [envDiag, setEnvDiag] = useState<CryptoEnvDiagnostics | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
   const loadStatus = useCallback(async () => {
     try {
-      const st = await binanceCryptoApi.getLiveStatus()
+      const [st, diag] = await Promise.all([binanceCryptoApi.getLiveStatus(), binanceCryptoApi.getEnvDiagnostics()])
+      setEnvDiag(diag)
       setStatus(st)
       setSpotUrl(st.spot_base_url || 'https://api.binance.com')
       setFapiUrl(st.fapi_base_url || 'https://fapi.binance.com')
@@ -380,6 +383,31 @@ export function BinanceApiSettingsCard() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {envDiag && (
+        <div className="rounded-lg border border-border bg-base/50 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">
+              原生 Python 后端运行环境自检（零 Pyodide 浏览器依赖）
+            </span>
+            <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-400">
+              Python {envDiag.python_version} · {envDiag.registered_factors} 个因子就绪
+            </span>
+          </div>
+          <div className="mt-2 grid grid-cols-1 gap-1.5 text-[11px] text-secondary sm:grid-cols-3">
+            <div>
+              原包完整性：{envDiag.frameworks_intact ? '6/6 原封完好' : '部分缺失'}
+            </div>
+            <div>
+              本地缓存目录：{envDiag.cache_writable ? '可读写' : '不可写'}
+            </div>
+            <div>
+              一键启动脚本：{envDiag.launcher_scripts_present ? 'start_local.sh / .bat 就绪' : '未检测到'}
+            </div>
+          </div>
+          <p className="mt-1.5 text-[11px] text-muted">{envDiag.local_launch_hint}</p>
         </div>
       )}
     </div>

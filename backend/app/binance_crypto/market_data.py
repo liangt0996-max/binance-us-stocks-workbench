@@ -113,12 +113,37 @@ def _parse_date_ms(date_str: str, is_end: bool = False) -> int:
 _BLOCKED_BASE_URLS: set[str] = set()
 
 
+_LOCAL_API_CFG_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "binance_api_config.json"
+
+
+def _get_saved_proxy_and_fapi() -> Tuple[str, Optional[str]]:
+    proxy = os.environ.get("BINANCE_HTTP_PROXY", "").strip()
+    fapi = os.environ.get("BINANCE_FAPI_BASE_URL", "").strip() or None
+    if _LOCAL_API_CFG_PATH.exists():
+        try:
+            cfg = json.loads(_LOCAL_API_CFG_PATH.read_text(encoding="utf-8"))
+            if isinstance(cfg, dict):
+                if cfg.get("http_proxy"):
+                    proxy = str(cfg["http_proxy"]).strip()
+                if cfg.get("fapi_base_url"):
+                    fapi = str(cfg["fapi_base_url"]).strip()
+        except Exception:
+            pass
+    return proxy, fapi
+
+
 def _http_get_json(url: str, timeout: float = 12.0, retries: int = 2) -> Any:
+    proxy, _ = _get_saved_proxy_and_fapi()
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+        if proxy
+        else urllib.request.build_opener()
+    )
     last_exc: Optional[Exception] = None
     for attempt in range(retries + 1):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as e:
             if e.code in (403, 451):
@@ -130,6 +155,127 @@ def _http_get_json(url: str, timeout: float = 12.0, retries: int = 2) -> Any:
             time.sleep(0.35 * (attempt + 1))
     assert last_exc is not None
     raise last_exc
+
+
+def _try_load_offline_ohlcv(
+    offline_data_dir: Optional[str],
+    q_symbol: str,
+    market_type: str,
+    start_date: str,
+    end_date: str,
+) -> Optional[pd.DataFrame]:
+    """Load optional local Quantclass offline CSV/PKL history (supports delisted coins)."""
+    if not offline_data_dir:
+        return None
+    root = Path(offline_data_dir).expanduser()
+    if not root.exists() or not root.is_dir():
+        return None
+    raw_sym = to_binance_raw_symbol(q_symbol)
+    candidates = [
+        root / f"{q_symbol}.csv",
+        root / f"{raw_sym}.csv",
+        root / f"{q_symbol}.pkl",
+        root / f"{raw_sym}.pkl",
+    ]
+    for p in candidates:
+        if not p.exists():
+            continue
+        try:
+            df = pd.read_pickle(p) if p.suffix == ".pkl" else pd.read_csv(p, skiprows=0)
+            if "candle_begin_time" not in df.columns:
+                continue
+            df = df.copy()
+            df["candle_begin_time"] = pd.to_datetime(df["candle_begin_time"], errors="coerce")
+            df = df.dropna(subset=["candle_begin_time"])
+            s0, s1 = pd.to_datetime(start_date), pd.to_datetime(end_date) + pd.Timedelta(days=1)
+            df = df[(df["candle_begin_time"] >= s0) & (df["candle_begin_time"] < s1)]
+            if df.empty:
+                continue
+            for col in ("open", "high", "low", "close", "volume"):
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors="coerce")
+            if "quote_volume" not in df.columns:
+                df["quote_volume"] = df["close"] * df["volume"]
+            for col in ("trade_num", "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume"):
+                if col not in df.columns:
+                    df[col] = 0.0
+            df["symbol"] = q_symbol
+            df["symbol_spot"] = q_symbol
+            df["symbol_swap"] = q_symbol if market_type == "swap" else ""
+            return df.drop_duplicates(subset=["candle_begin_time"]).sort_values("candle_begin_time").reset_index(drop=True)
+        except Exception:
+            continue
+    return None
+
+
+def fetch_funding_rate_series(
+    symbol: str,
+    start_date: str,
+    end_date: str,
+    use_cache: bool = True,
+) -> Tuple[pd.Series, str]:
+    """Fetch historical 8h USDT-M Futures funding rates from Binance FAPI (with disk cache).
+
+    Returns ``(series_indexed_by_utc_naive_ts, source_label)`` where ``source_label`` is
+    ``"binance_fapi_funding"`` when real data was fetched, or ``"model_estimate"`` if FAPI is blocked.
+    """
+    q_symbol = normalize_crypto_symbol(symbol)
+    raw_symbol = to_binance_raw_symbol(q_symbol)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cpath = CACHE_DIR / f"funding_{raw_symbol}_{start_date[:10]}_{end_date[:10]}.pkl"
+    if use_cache and cpath.exists():
+        age_sec = time.time() - cpath.stat().st_mtime
+        if age_sec < 12 * 3600:
+            try:
+                cached = pd.read_pickle(cpath)
+                if isinstance(cached, dict) and "series" in cached:
+                    return cached["series"], cached.get("source", "binance_fapi_funding")
+            except Exception:
+                pass
+
+    _, saved_fapi = _get_saved_proxy_and_fapi()
+    base_url = saved_fapi or FAPI_ENDPOINTS[0]
+    if base_url in _BLOCKED_BASE_URLS:
+        return pd.Series(dtype=float), "model_estimate"
+
+    start_ms = _parse_date_ms(start_date, is_end=False)
+    end_ms = _parse_date_ms(end_date, is_end=True)
+    cursor = start_ms
+    records: List[Tuple[pd.Timestamp, float]] = []
+    pages = 0
+    try:
+        while cursor <= end_ms and pages < 8:
+            qs = urllib.parse.urlencode(
+                {"symbol": raw_symbol, "startTime": cursor, "endTime": end_ms, "limit": 1000}
+            )
+            url = f"{base_url.rstrip('/')}/fapi/v1/fundingRate?{qs}"
+            batch = _http_get_json(url, timeout=8.0, retries=1)
+            if not isinstance(batch, list) or not batch:
+                break
+            for item in batch:
+                ts = pd.to_datetime(int(item["fundingTime"]), unit="ms", utc=True).tz_localize(None)
+                records.append((ts, float(item["fundingRate"])))
+            last_ms = int(batch[-1]["fundingTime"])
+            if last_ms + 1 <= cursor or len(batch) < 1000:
+                break
+            cursor = last_ms + 1
+            pages += 1
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 451):
+            _BLOCKED_BASE_URLS.add(base_url)
+        return pd.Series(dtype=float), "model_estimate"
+    except Exception:
+        return pd.Series(dtype=float), "model_estimate"
+
+    if not records:
+        return pd.Series(dtype=float), "model_estimate"
+    ser = pd.Series({ts: rate for ts, rate in records}).sort_index()
+    if use_cache:
+        try:
+            pd.to_pickle({"series": ser, "source": "binance_fapi_funding"}, cpath)
+        except Exception:
+            pass
+    return ser, "binance_fapi_funding"
 
 
 def _fetch_klines_from_endpoint(
@@ -223,6 +369,7 @@ def fetch_single_crypto_ohlcv(
     end_date: Optional[str] = None,
     market_type: str = "swap",
     use_cache: bool = True,
+    offline_data_dir: Optional[str] = None,
 ) -> Tuple[pd.DataFrame, str, Optional[str]]:
     """Fetch a single Binance crypto pair OHLCV DataFrame.
 
@@ -240,6 +387,10 @@ def fetch_single_crypto_ohlcv(
     if not start_date:
         default_days = 365 if interval == "1d" else (180 if interval == "4h" else 60)
         start_date = (now_utc - timedelta(days=default_days)).strftime("%Y-%m-%d")
+
+    offline_df = _try_load_offline_ohlcv(offline_data_dir, q_symbol, market_type, start_date, end_date)
+    if offline_df is not None and not offline_df.empty:
+        return offline_df, "quantclass_offline_history", None
 
     cpath = _cache_path(market_type, raw_symbol, interval, start_date, end_date)
     if use_cache and cpath.exists():
@@ -316,6 +467,7 @@ def fetch_crypto_ohlcv_bundle(
     ensure_eth: bool = False,
     use_cache: bool = True,
     max_workers: int = 4,
+    offline_data_dir: Optional[str] = None,
 ) -> Tuple[Dict[str, pd.DataFrame], Dict[str, Any]]:
     """Fetch a multi-symbol Binance crypto OHLCV bundle with BTC alignment and data_audit report.
 
@@ -361,6 +513,7 @@ def fetch_crypto_ohlcv_bundle(
                 eff_end,
                 market_type,
                 use_cache,
+                offline_data_dir,
             ): sym
             for sym in fetch_list
         }
@@ -426,6 +579,15 @@ def fetch_crypto_ohlcv_bundle(
         "symbols_loaded": sum(1 for s in norm_symbols if s in panel),
         "btc_aligned": btc_series is not None,
         "no_lookahead_bfill": True,
+        "survivorship_audit": {
+            "includes_delisted": "quantclass_offline_history" in sources_used,
+            "offline_data_dir": offline_data_dir or "",
+            "note": (
+                "已加载本地离线全量历史目录（可覆盖已退市币种，消除幸存者偏差）"
+                if "quantclass_offline_history" in sources_used
+                else "当前使用币安公开在市交易对 K 线，不含历史已退市币种（存在幸存者偏差；如需严格无偏差全量回测，可指定 Quantclass 本地离线历史目录）"
+            ),
+        },
         "coverage_by_symbol": coverage_by_symbol,
         "warnings": warnings,
     }

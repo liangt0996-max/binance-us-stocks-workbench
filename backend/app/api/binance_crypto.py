@@ -26,11 +26,18 @@ from app.binance_crypto.multi_factor_backtest import (
     list_crypto_presets,
     run_crypto_multi_factor_backtest,
 )
+from app.binance_crypto.crypto_scheduler import (
+    get_scheduler_status,
+    run_scheduler_cycle_now,
+    update_scheduler_config,
+)
+from app.binance_crypto.portfolio_combiner import run_crypto_portfolio_backtest
 from app.binance_crypto.quantclass_bridge import (
     audit_strategy_for_live,
     build_live_reconcile_diff,
     export_quantclass_config,
     fetch_active_usdt_universe,
+    get_environment_diagnostics,
 )
 
 router = APIRouter(prefix="/api/binance/crypto", tags=["binance-crypto"])
@@ -66,6 +73,10 @@ class CryptoBacktestRequest(BaseModel):
     offset_count: Optional[int] = None
     leverage: Optional[float] = None
     fee_rate: Optional[float] = None
+    slippage_bps: float = 2.0
+    enable_funding_rate: bool = True
+    fallback_funding_rate_8h: float = 0.0001
+    offline_data_dir: Optional[str] = None
     initial_capital: float = 10000.0
     equity_ma_window: int = 0
 
@@ -203,6 +214,10 @@ def post_crypto_backtest(req: CryptoBacktestRequest) -> Dict[str, Any]:
             offset_count=req.offset_count,
             leverage=req.leverage,
             fee_rate=req.fee_rate,
+            slippage_bps=req.slippage_bps,
+            enable_funding_rate=req.enable_funding_rate,
+            fallback_funding_rate_8h=req.fallback_funding_rate_8h,
+            offline_data_dir=req.offline_data_dir,
             initial_capital=req.initial_capital,
             equity_ma_window=req.equity_ma_window,
         )
@@ -355,3 +370,93 @@ def post_bridge_export(req: BridgeAuditRequest) -> Dict[str, Any]:
 def post_bridge_reconcile_diff(req: BridgeReconcileRequest) -> Dict[str, Any]:
     """Compare target weights against the user's real Binance Futures positions."""
     return build_live_reconcile_diff(req.target_weights)
+
+
+class CryptoPortfolioRequest(BaseModel):
+    preset_ids: List[str]
+    allocation_mode: str = "fixed_ratio"
+    weights: Optional[List[float]] = None
+    top_k: int = 1
+    rotation_lookback_bars: int = 20
+    equity_ma_window: int = 0
+    interval: str = "1d"
+    start_date: Optional[str] = None
+    end_date: Optional[str] = None
+    initial_capital: float = 10000.0
+    slippage_bps: float = 2.0
+    enable_funding_rate: bool = True
+
+
+class CryptoSchedulerConfigRequest(BaseModel):
+    enabled: Optional[bool] = None
+    mode: Optional[str] = None
+    preset_id: Optional[str] = None
+    interval_hours: Optional[int] = None
+    leverage: Optional[float] = None
+    allow_live_orders: Optional[bool] = None
+
+
+class CryptoSchedulerRunRequest(BaseModel):
+    preset_id: Optional[str] = None
+    mode: Optional[str] = None
+
+
+@router.post("/portfolio/backtest")
+def post_crypto_portfolio_backtest(req: CryptoPortfolioRequest) -> Dict[str, Any]:
+    """Run a multi-strategy Binance crypto portfolio backtest (position-mgmt v2.3.0 FixedRatio/Rotation)."""
+    try:
+        return run_crypto_portfolio_backtest(
+            preset_ids=req.preset_ids,
+            allocation_mode=req.allocation_mode,
+            weights=req.weights,
+            top_k=req.top_k,
+            rotation_lookback_bars=req.rotation_lookback_bars,
+            equity_ma_window=req.equity_ma_window,
+            interval=req.interval,
+            start_date=req.start_date,
+            end_date=req.end_date,
+            initial_capital=req.initial_capital,
+            slippage_bps=req.slippage_bps,
+            enable_funding_rate=req.enable_funding_rate,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"加密货币多子策略组合回测失败: {exc}")
+
+
+@router.get("/scheduler/status")
+def get_crypto_scheduler_status() -> Dict[str, Any]:
+    """Return 24x7 crypto auto-rebalance scheduler status and recent execution logs."""
+    return get_scheduler_status()
+
+
+@router.post("/scheduler/config")
+def post_crypto_scheduler_config(req: CryptoSchedulerConfigRequest) -> Dict[str, Any]:
+    """Configure or start/stop the 24x7 crypto auto-rebalance scheduler."""
+    try:
+        return update_scheduler_config(
+            enabled=req.enabled,
+            mode=req.mode,
+            preset_id=req.preset_id,
+            interval_hours=req.interval_hours,
+            leverage=req.leverage,
+            allow_live_orders=req.allow_live_orders,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/scheduler/run-now")
+def post_crypto_scheduler_run_now(req: CryptoSchedulerRunRequest) -> Dict[str, Any]:
+    """Trigger one immediate scheduler cycle (paper, dry_run, or guarded live)."""
+    try:
+        return run_scheduler_cycle_now(preset_id=req.preset_id, mode=req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/env/diagnostics")
+def get_crypto_env_diagnostics() -> Dict[str, Any]:
+    """Verify native Python backend runtime (zero Pyodide), untouched frameworks, cache & proxy readiness."""
+    return get_environment_diagnostics()

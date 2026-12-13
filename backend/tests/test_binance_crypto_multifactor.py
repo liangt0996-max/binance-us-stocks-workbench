@@ -293,3 +293,110 @@ def test_bar_count_precheck_and_quantclass_bridge(tmp_path, monkeypatch):
     assert "123456" not in st1["api_key_masked"] or "…" in st1["api_key_masked"]
     st2 = crypto_client.save_binance_api_config(clear_keys=True)
     assert st2["configured"] is False
+
+
+def test_gap2_75107_preset_defaults_to_other_market_new_coin():
+    from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS
+    p75 = CRYPTO_PRESETS["crypto_75107_xiangdongliu"]
+    flt_names = [f["name"] for f in p75["filter_list"]]
+    assert "OtherMarketNewCoin" in flt_names
+
+
+def test_gap3_cost_breakdown_and_survivorship_audit(monkeypatch):
+    import app.binance_crypto.multi_factor_backtest as mfb
+    panel = _make_synthetic_panel(n_bars=50, freq="1D")
+    audit = {
+        "market_type": "swap",
+        "interval": "1d",
+        "sources": ["synthetic_test"],
+        "requested_start": "2025-01-01",
+        "requested_end": "2025-02-20",
+        "actual_start": "2025-01-01 00:00",
+        "actual_end": "2025-02-19 00:00",
+        "total_bars": 50,
+        "symbols_requested": len(panel),
+        "symbols_loaded": len(panel),
+        "btc_aligned": True,
+        "no_lookahead_bfill": True,
+        "survivorship_audit": {
+            "includes_delisted": False,
+            "offline_data_dir": "",
+            "note": "synthetic test audit",
+        },
+        "coverage_by_symbol": {s: 100.0 for s in panel},
+        "warnings": [],
+    }
+    monkeypatch.setattr(mfb, "fetch_crypto_ohlcv_bundle", lambda **kwargs: (panel, audit))
+    monkeypatch.setattr(mfb, "fetch_funding_rate_series", lambda *a, **kw: (pd.Series(dtype=float), "model_estimate"))
+
+    res = mfb.run_crypto_multi_factor_backtest(
+        preset_id="crypto_75107_xiangdongliu",
+        symbols=list(panel.keys()),
+        slippage_bps=3.0,
+        enable_funding_rate=True,
+        fallback_funding_rate_8h=0.0001,
+    )
+    cb = res["cost_breakdown"]
+    assert cb["slippage_bps"] == 3.0
+    assert cb["enable_funding_rate"] is True
+    assert cb["total_slippage_pct"] >= 0.0
+    assert cb["total_funding_pnl_pct"] >= 0.0  # pure-short receives positive funding
+    assert "OtherMarketNewCoin" in [d["name"] for d in res["factor_diagnostics"]]
+    assert "survivorship_audit" in res["data_audit"]
+    assert isinstance(res["latest_target_weights"], dict)
+
+
+def test_gap4_portfolio_combiner_and_scheduler(monkeypatch, tmp_path):
+    import app.binance_crypto.multi_factor_backtest as mfb
+    import app.binance_crypto.crypto_scheduler as sched
+    from app.binance_crypto.portfolio_combiner import run_crypto_portfolio_backtest
+
+    panel = _make_synthetic_panel(n_bars=45, freq="1D")
+    audit = {
+        "market_type": "swap",
+        "interval": "1d",
+        "sources": ["synthetic_test"],
+        "requested_start": "2025-01-01",
+        "requested_end": "2025-02-15",
+        "actual_start": "2025-01-01 00:00",
+        "actual_end": "2025-02-14 00:00",
+        "total_bars": 45,
+        "symbols_requested": len(panel),
+        "symbols_loaded": len(panel),
+        "btc_aligned": True,
+        "no_lookahead_bfill": True,
+        "survivorship_audit": {"includes_delisted": False, "offline_data_dir": "", "note": "test"},
+        "coverage_by_symbol": {s: 100.0 for s in panel},
+        "warnings": [],
+    }
+    monkeypatch.setattr(mfb, "fetch_crypto_ohlcv_bundle", lambda **kwargs: (panel, audit))
+    monkeypatch.setattr(mfb, "fetch_funding_rate_series", lambda *a, **kw: (pd.Series(dtype=float), "model_estimate"))
+
+    port = run_crypto_portfolio_backtest(
+        preset_ids=["crypto_82694_qinyueyin", "crypto_75107_xiangdongliu"],
+        allocation_mode="rotation",
+        top_k=1,
+        rotation_lookback_bars=10,
+    )
+    assert len(port["sub_strategies"]) == 2
+    assert len(port["equity_curve"]) >= 10
+    assert "crypto_82694_qinyueyin" in port["correlation_matrix"]
+
+    # Test scheduler state persistence & dry_run cycle
+    monkeypatch.setattr(sched, "STATE_PATH", tmp_path / "sched.json")
+    st = sched.update_scheduler_config(enabled=False, mode="dry_run", preset_id="crypto_75107_xiangdongliu", interval_hours=4)
+    assert st["mode"] == "dry_run"
+    assert st["interval_hours"] == 4
+    out = sched.run_scheduler_cycle_now(mode="dry_run")
+    assert out["log"]["status"] == "OK"
+    assert out["log"]["mode"] == "dry_run"
+
+
+def test_gap5_environment_diagnostics():
+    from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
+    diag = get_environment_diagnostics()
+    assert diag["pyodide_used"] is False
+    assert diag["registered_factors"] == 75
+    assert diag["frameworks_intact"] is True
+    assert diag["launcher_scripts_present"] is True
+    assert diag["cache_writable"] is True

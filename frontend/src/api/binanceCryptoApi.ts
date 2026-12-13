@@ -62,6 +62,10 @@ export interface CryptoBacktestRequest {
   offset_count?: number
   leverage?: number
   fee_rate?: number
+  slippage_bps?: number
+  enable_funding_rate?: boolean
+  fallback_funding_rate_8h?: number
+  offline_data_dir?: string
   initial_capital?: number
   equity_ma_window?: number
 }
@@ -98,6 +102,15 @@ export interface CryptoBacktestResult {
     score: number | null
     last_close: number | null
   }>
+  latest_target_weights?: Record<string, number>
+  cost_breakdown?: {
+    total_fee_pct: number
+    total_slippage_pct: number
+    total_funding_pnl_pct: number
+    slippage_bps: number
+    enable_funding_rate: boolean
+    funding_source: string
+  }
   factor_diagnostics: Array<{
     name: string
     param: number | string
@@ -123,6 +136,11 @@ export interface CryptoBacktestResult {
     symbols_loaded: number
     btc_aligned: boolean
     no_lookahead_bfill: boolean
+    survivorship_audit?: {
+      includes_delisted: boolean
+      offline_data_dir: string
+      note: string
+    }
     coverage_by_symbol: Record<string, number>
     warnings: string[]
   }
@@ -240,6 +258,92 @@ export interface BridgeAuditResult {
   blockers: number
   warnings: number
   checks: Array<{ item: string; status: 'PASS' | 'WARN' | 'FAIL'; detail: string }>
+}
+
+
+export interface LiveReconcileDiffResult {
+  configured: boolean
+  equity_usdt: number
+  diffs: Array<{
+    symbol: string
+    current_notional_usdt: number
+    target_weight_pct: number
+    target_notional_usdt: number
+    delta_usdt: number
+    suggested_action: string
+  }>
+  errors: string[]
+}
+
+export interface CryptoPortfolioResult {
+  allocation_mode: string
+  preset_ids: string[]
+  metrics: {
+    total_return_pct: number
+    annual_return_pct: number
+    max_drawdown_pct: number
+    sharpe: number
+    calmar: number
+    final_equity: number
+    benchmark_return_pct: number
+  }
+  equity_curve: Array<{
+    date: string
+    nav: number
+    benchmark_nav: number
+    drawdown: number
+    active_strategies: number
+  }>
+  sub_strategies: Array<{
+    preset_id: string
+    name: string
+    configured_weight: number
+    latest_active_weight: number
+    total_return_pct: number
+    max_drawdown_pct: number
+    sharpe: number
+  }>
+  correlation_matrix: Record<string, Record<string, number>>
+  combined_target_weights: Record<string, number>
+}
+
+export interface CryptoSchedulerStatus {
+  enabled: boolean
+  worker_alive: boolean
+  mode: 'paper' | 'dry_run' | 'live'
+  preset_id: string
+  interval_hours: number
+  leverage: number
+  allow_live_orders: boolean
+  last_run_at: string | null
+  last_status: string
+  last_message: string
+  logs: Array<{
+    time: string
+    preset_id: string
+    mode: string
+    status: string
+    target_count: number
+    executed_orders: number
+    detail: string
+  }>
+}
+
+export interface CryptoEnvDiagnostics {
+  runtime: string
+  pyodide_used: boolean
+  python_version: string
+  platform: string
+  registered_factors: number
+  frameworks_intact: boolean
+  frameworks: Array<{ name: string; present: boolean }>
+  cache_writable: boolean
+  api_configured: boolean
+  http_proxy: string
+  spot_base_url: string
+  fapi_base_url: string
+  local_launch_hint: string
+  launcher_scripts_present: boolean
 }
 
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -386,20 +490,48 @@ export const binanceCryptoApi = {
       body: JSON.stringify(payload),
     }),
   reconcileLiveDiff: (targetWeights: Record<string, number>) =>
-    fetchJson<{
-      configured: boolean
-      equity_usdt: number
-      diffs: Array<{
-        symbol: string
-        current_notional_usdt: number
-        target_weight_pct: number
-        target_notional_usdt: number
-        delta_usdt: number
-        suggested_action: string
-      }>
-      errors: string[]
-    }>('/api/binance/crypto/bridge/reconcile-diff', {
+    fetchJson<LiveReconcileDiffResult>('/api/binance/crypto/bridge/reconcile-diff', {
       method: 'POST',
       body: JSON.stringify({ target_weights: targetWeights }),
     }),
+  runPortfolioBacktest: (payload: {
+    preset_ids: string[]
+    allocation_mode: 'fixed_ratio' | 'rotation'
+    weights?: number[]
+    top_k?: number
+    rotation_lookback_bars?: number
+    equity_ma_window?: number
+    interval?: '1d' | '4h' | '1h'
+    start_date?: string
+    end_date?: string
+    initial_capital?: number
+    slippage_bps?: number
+    enable_funding_rate?: boolean
+  }) =>
+    fetchJson<CryptoPortfolioResult>('/api/binance/crypto/portfolio/backtest', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getSchedulerStatus: () => fetchJson<CryptoSchedulerStatus>('/api/binance/crypto/scheduler/status'),
+  updateSchedulerConfig: (payload: {
+    enabled?: boolean
+    mode?: 'paper' | 'dry_run' | 'live'
+    preset_id?: string
+    interval_hours?: number
+    leverage?: number
+    allow_live_orders?: boolean
+  }) =>
+    fetchJson<CryptoSchedulerStatus>('/api/binance/crypto/scheduler/config', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  runSchedulerNow: (payload?: { preset_id?: string; mode?: 'paper' | 'dry_run' | 'live' }) =>
+    fetchJson<{ log: CryptoSchedulerStatus['logs'][number]; status: CryptoSchedulerStatus }>(
+      '/api/binance/crypto/scheduler/run-now',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload || {}),
+      },
+    ),
+  getEnvDiagnostics: () => fetchJson<CryptoEnvDiagnostics>('/api/binance/crypto/env/diagnostics'),
 }

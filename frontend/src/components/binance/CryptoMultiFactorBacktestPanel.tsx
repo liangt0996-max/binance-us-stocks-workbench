@@ -19,7 +19,9 @@ import {
   type CryptoFactorItem,
   type CryptoFactorMeta,
   type CryptoFilterItem,
+  type CryptoPortfolioResult,
   type CryptoPreset,
+  type LiveReconcileDiffResult,
 } from '@/api/binanceCryptoApi'
 
 const DEFAULT_START = '2025-06-01'
@@ -109,7 +111,26 @@ export function CryptoMultiFactorBacktestPanel() {
   const [holdPeriodBars, setHoldPeriodBars] = useState(1)
   const [offsetCount, setOffsetCount] = useState(1)
   const [feeRate, setFeeRate] = useState(0.0005)
+  const [slippageBps, setSlippageBps] = useState(2.0)
+  const [enableFundingRate, setEnableFundingRate] = useState(true)
   const [equityMaWindow, setEquityMaWindow] = useState(0)
+  const [subMode, setSubMode] = useState<'single' | 'portfolio'>('single')
+
+  // Gap 1: Live Reconcile Diff state
+  const [reconciling, setReconciling] = useState(false)
+  const [reconcileRes, setReconcileRes] = useState<LiveReconcileDiffResult | null>(null)
+
+  // Gap 4a: Multi-Strategy Portfolio (position-mgmt v2.3.0) state
+  const [portPresets, setPortPresets] = useState<string[]>([
+    'crypto_82694_qinyueyin',
+    'crypto_75107_xiangdongliu',
+    'crypto_btc_alpha_long',
+  ])
+  const [portMode, setPortMode] = useState<'fixed_ratio' | 'rotation'>('fixed_ratio')
+  const [portTopK, setPortTopK] = useState(1)
+  const [portLookback, setPortLookback] = useState(20)
+  const [portLoading, setPortLoading] = useState(false)
+  const [portResult, setPortResult] = useState<CryptoPortfolioResult | null>(null)
   const [symbolsText, setSymbolsText] = useState(
     'BTC-USDT, ETH-USDT, BNB-USDT, SOL-USDT, XRP-USDT, DOGE-USDT, ADA-USDT, AVAX-USDT, LINK-USDT, DOT-USDT, SUI-USDT, NEAR-USDT',
   )
@@ -312,6 +333,8 @@ export function CryptoMultiFactorBacktestPanel() {
         offset_count: offsetCount,
         leverage,
         fee_rate: feeRate,
+        slippage_bps: slippageBps,
+        enable_funding_rate: enableFundingRate,
         initial_capital: 10000,
         equity_ma_window: equityMaWindow,
       })
@@ -346,6 +369,49 @@ export function CryptoMultiFactorBacktestPanel() {
     }
   }
 
+  const handleReconcileLive = async (weightsMap: Record<string, number>) => {
+    if (!Object.keys(weightsMap).length) return
+    setReconciling(true)
+    setError(null)
+    try {
+      const res = await binanceCryptoApi.reconcileLiveDiff(weightsMap)
+      setReconcileRes(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setReconciling(false)
+    }
+  }
+
+  const handleRunPortfolio = async () => {
+    if (portPresets.length < 2) {
+      setError('多子策略组合至少需要勾选 2 个加密货币策略预设。')
+      return
+    }
+    setPortLoading(true)
+    setError(null)
+    try {
+      const res = await binanceCryptoApi.runPortfolioBacktest({
+        preset_ids: portPresets,
+        allocation_mode: portMode,
+        top_k: portTopK,
+        rotation_lookback_bars: portLookback,
+        equity_ma_window: equityMaWindow,
+        interval: '1d',
+        start_date: startDate,
+        end_date: endDate,
+        initial_capital: 10000,
+        slippage_bps: slippageBps,
+        enable_funding_rate: enableFundingRate,
+      })
+      setPortResult(res)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setPortLoading(false)
+    }
+  }
+
 
   return (
     <div className="space-y-4">
@@ -361,12 +427,32 @@ export function CryptoMultiFactorBacktestPanel() {
                 币安加密货币 · 沧浪亭多因子回测引擎（现货 + U 本位永续合约）
               </h2>
               <p className="mt-0.5 text-xs text-secondary">
-                原生适配全部 <strong className="text-emerald-400">{factors.length || 74}</strong> 个 Quantclass
+                原生适配全部 <strong className="text-emerald-400">{factors.length || 75}</strong> 个 Quantclass
                 因子（时序 OHLCV / BTC 基准 / 双大盘截面 / 08_82694 琴月阴 / 06_75107 向东流），支持多因子加权打分、前置与后置过滤、多偏移分仓与纯空/多空回测。
               </p>
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-btn border border-border bg-base p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setSubMode('single')}
+                className={`rounded px-2.5 py-1 font-medium ${
+                  subMode === 'single' ? 'bg-emerald-600 text-white' : 'text-secondary hover:text-foreground'
+                }`}
+              >
+                单策略多因子
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubMode('portfolio')}
+                className={`rounded px-2.5 py-1 font-medium ${
+                  subMode === 'portfolio' ? 'bg-sky-600 text-white' : 'text-secondary hover:text-foreground'
+                }`}
+              >
+                多子策略组合 (仓位管理 v2.3)
+              </button>
+            </div>
             <button
               type="button"
               onClick={handleRunAuditAndExport}
@@ -386,6 +472,193 @@ export function CryptoMultiFactorBacktestPanel() {
           </div>
         </div>
       </div>
+
+      {subMode === 'portfolio' && (
+        <div className="space-y-4 rounded-lg border border-sky-500/30 bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">
+                加密货币多子策略组合层（复刻沧浪亭 position-mgmt v2.3.0 固定配比 / 强弱轮动）
+              </h3>
+              <p className="mt-0.5 text-[11px] text-secondary">
+                勾选 2~4 个加密子策略合成组合净值、计算收益相关性矩阵，并输出合并后的实盘/模拟盘目标权重。
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={portLoading || portPresets.length < 2}
+              onClick={handleRunPortfolio}
+              className="inline-flex items-center gap-1.5 rounded-btn bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            >
+              {portLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+              {portLoading ? '正在合成多子策略组合…' : '运行多子策略组合回测'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            {presets.map(pr => {
+              const checked = portPresets.includes(pr.id)
+              return (
+                <label
+                  key={pr.id}
+                  className={`flex cursor-pointer items-start gap-2 rounded-lg border p-2.5 ${
+                    checked ? 'border-sky-500 bg-sky-500/10' : 'border-border bg-base/50'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setPortPresets(prev =>
+                        prev.includes(pr.id) ? prev.filter(x => x !== pr.id) : [...prev, pr.id],
+                      )
+                    }
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-foreground">{pr.name}</div>
+                    <div className="text-[10px] text-secondary">
+                      {pr.market_type.toUpperCase()} · {pr.direction} · 杠杆 {pr.leverage}x
+                    </div>
+                  </div>
+                </label>
+              )
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+            <label className="space-y-1">
+              <span className="text-secondary">仓位分配模式</span>
+              <select
+                value={portMode}
+                onChange={e => setPortMode(e.target.value as 'fixed_ratio' | 'rotation')}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              >
+                <option value="fixed_ratio">固定配比 (FixedRatio)</option>
+                <option value="rotation">资金曲线强弱轮动 (Rotation)</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">轮动入选子策略数 (Top K)</span>
+              <input
+                type="number"
+                min="1"
+                max={Math.max(1, portPresets.length)}
+                value={portTopK}
+                disabled={portMode !== 'rotation'}
+                onChange={e => setPortTopK(Math.max(1, Number(e.target.value) || 1))}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground disabled:opacity-50"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">轮动回看窗口 (天)</span>
+              <input
+                type="number"
+                min="3"
+                value={portLookback}
+                disabled={portMode !== 'rotation'}
+                onChange={e => setPortLookback(Math.max(3, Number(e.target.value) || 20))}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground disabled:opacity-50"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">开始日期</span>
+              <input
+                type="date"
+                value={startDate}
+                onChange={e => setStartDate(e.target.value)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">结束日期</span>
+              <input
+                type="date"
+                value={endDate}
+                onChange={e => setEndDate(e.target.value)}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              />
+            </label>
+          </div>
+
+          {portResult && (
+            <div className="space-y-3 border-t border-border pt-3">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+                {[
+                  ['组合累计收益', `${portResult.metrics.total_return_pct >= 0 ? '+' : ''}${portResult.metrics.total_return_pct}%`],
+                  ['组合年化收益', `${portResult.metrics.annual_return_pct >= 0 ? '+' : ''}${portResult.metrics.annual_return_pct}%`],
+                  ['组合最大回撤', `${portResult.metrics.max_drawdown_pct}%`],
+                  ['组合夏普', String(portResult.metrics.sharpe)],
+                  ['组合卡玛', String(portResult.metrics.calmar)],
+                  ['期末权益', `$${portResult.metrics.final_equity.toLocaleString()}`],
+                ].map(([lbl, v]) => (
+                  <div key={lbl} className="rounded border border-border bg-base/60 p-2">
+                    <div className="text-[10px] text-secondary">{lbl}</div>
+                    <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">{v}</div>
+                  </div>
+                ))}
+              </div>
+
+              <CryptoNavSvgChart data={portResult.equity_curve} />
+
+              <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <div>
+                  <div className="mb-1.5 font-semibold text-foreground">子策略绩效与当前激活权重</div>
+                  <table className="w-full text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-border text-secondary">
+                        <th className="py-1">子策略</th>
+                        <th className="py-1">激活权重</th>
+                        <th className="py-1">累计收益</th>
+                        <th className="py-1">最大回撤</th>
+                        <th className="py-1 text-right">夏普</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {portResult.sub_strategies.map(s => (
+                        <tr key={s.preset_id} className="border-b border-border/40">
+                          <td className="py-1 text-foreground">{s.name}</td>
+                          <td className="py-1 font-mono text-sky-400">{(s.latest_active_weight * 100).toFixed(0)}%</td>
+                          <td className="py-1 font-mono">{s.total_return_pct}%</td>
+                          <td className="py-1 font-mono">{s.max_drawdown_pct}%</td>
+                          <td className="py-1 text-right font-mono">{s.sharpe}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between">
+                    <span className="font-semibold text-foreground">合并后目标权重（可直接对账实盘）</span>
+                    <button
+                      type="button"
+                      disabled={reconciling}
+                      onClick={() => handleReconcileLive(portResult.combined_target_weights)}
+                      className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20"
+                    >
+                      {reconciling ? '对账中…' : '实盘持仓差额对账'}
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.entries(portResult.combined_target_weights).map(([sym, w]) => (
+                      <span
+                        key={sym}
+                        className={`rounded px-2 py-0.5 font-mono text-[11px] ${
+                          w >= 0 ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {sym}: {w >= 0 ? '+' : ''}
+                        {(w * 100).toFixed(1)}%
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Preset selector */}
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-4">
@@ -557,6 +830,31 @@ export function CryptoMultiFactorBacktestPanel() {
                 className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
               />
             </label>
+
+            <label className="space-y-1">
+              <span className="text-secondary">单边滑点 (bps, 2=0.02%)</span>
+              <input
+                type="number"
+                step="0.5"
+                min="0"
+                max="50"
+                value={slippageBps}
+                onChange={e => setSlippageBps(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
+              />
+            </label>
+
+            <div className="flex items-end pb-1">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-secondary">
+                <input
+                  type="checkbox"
+                  checked={enableFundingRate}
+                  disabled={marketType !== 'swap'}
+                  onChange={e => setEnableFundingRate(e.target.checked)}
+                />
+                计入永续资金费率 (Funding)
+              </label>
+            </div>
           </div>
 
           <label className="block space-y-1 text-xs">
@@ -928,6 +1226,30 @@ export function CryptoMultiFactorBacktestPanel() {
                 {result.data_audit.btc_aligned ? '已对齐' : '未对齐'}
               </span>
             </div>
+            {result.cost_breakdown && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-secondary">
+                <span>
+                  摩擦成本拆解：手续费 <strong className="text-rose-400">-{result.cost_breakdown.total_fee_pct}%</strong>
+                </span>
+                <span>
+                  滑点 ({result.cost_breakdown.slippage_bps} bps){' '}
+                  <strong className="text-rose-400">-{result.cost_breakdown.total_slippage_pct}%</strong>
+                </span>
+                <span>
+                  永续资金费率损益{' '}
+                  <strong className={result.cost_breakdown.total_funding_pnl_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                    {result.cost_breakdown.total_funding_pnl_pct >= 0 ? '+' : ''}
+                    {result.cost_breakdown.total_funding_pnl_pct}%
+                  </strong>{' '}
+                  ({result.cost_breakdown.funding_source})
+                </span>
+              </div>
+            )}
+            {result.data_audit.survivorship_audit && (
+              <p className="mt-1 text-[11px] text-sky-300">
+                幸存者偏差审计：{result.data_audit.survivorship_audit.note}
+              </p>
+            )}
             {result.data_audit.warnings.length > 0 && (
               <p className="mt-1.5 text-[11px] text-amber-400">
                 注：{result.data_audit.warnings.join('；')}
@@ -989,14 +1311,28 @@ export function CryptoMultiFactorBacktestPanel() {
                   最新目标持仓权重（多/空明细）
                 </h3>
                 {result.latest_positions.length > 0 && (
-                  <button
-                    type="button"
-                    disabled={syncing}
-                    onClick={handleSyncToPaper}
-                    className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    {syncing ? '同步中…' : '一键同步到加密货币模拟盘'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={reconciling}
+                      onClick={() => {
+                        const wMap: Record<string, number> = {}
+                        for (const pos of result.latest_positions) wMap[pos.symbol] = pos.weight
+                        handleReconcileLive(wMap)
+                      }}
+                      className="rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                    >
+                      {reconciling ? '对账中…' : '实盘持仓差额对账'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={syncing}
+                      onClick={handleSyncToPaper}
+                      className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      {syncing ? '同步中…' : '一键同步到加密货币模拟盘'}
+                    </button>
+                  </div>
                 )}
               </div>
               {syncMsg && (
@@ -1077,6 +1413,77 @@ export function CryptoMultiFactorBacktestPanel() {
               </table>
             </div>
           </div>
+        </div>
+      )}
+
+      {reconcileRes && (
+        <div className="space-y-2.5 rounded-lg border border-amber-500/30 bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-foreground">
+              币安实盘持仓 vs 策略目标权重差额对账预览
+            </span>
+            <span className="font-mono text-[11px] text-amber-300">
+              {reconcileRes.configured
+                ? `实盘合约保证金权益: ${reconcileRes.equity_usdt.toLocaleString()} USDT`
+                : '尚未配置币安 API Key（请先在「设置 → 数据源」或「交易台」配置只读密钥）'}
+            </span>
+          </div>
+          {reconcileRes.errors.length > 0 && (
+            <div className="rounded border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-300">
+              {reconcileRes.errors.join('；')}
+            </div>
+          )}
+          {reconcileRes.diffs.length > 0 ? (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-border text-secondary">
+                    <th className="py-1.5">币种</th>
+                    <th className="py-1.5">当前实盘名义敞口</th>
+                    <th className="py-1.5">目标权重</th>
+                    <th className="py-1.5">目标名义敞口</th>
+                    <th className="py-1.5">需调仓差额 (USDT)</th>
+                    <th className="py-1.5 text-right">建议操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {reconcileRes.diffs.map(d => (
+                    <tr key={d.symbol} className="border-b border-border/40">
+                      <td className="py-1.5 font-mono font-medium text-foreground">{d.symbol}</td>
+                      <td className="py-1.5 font-mono text-secondary">{d.current_notional_usdt} U</td>
+                      <td className="py-1.5 font-mono text-foreground">{d.target_weight_pct}%</td>
+                      <td className="py-1.5 font-mono text-foreground">{d.target_notional_usdt} U</td>
+                      <td
+                        className={`py-1.5 font-mono font-semibold ${
+                          d.delta_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                        }`}
+                      >
+                        {d.delta_usdt >= 0 ? '+' : ''}
+                        {d.delta_usdt} U
+                      </td>
+                      <td className="py-1.5 text-right">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            d.suggested_action === 'BUY'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : d.suggested_action === 'SELL' || d.suggested_action === 'CLOSE'
+                                ? 'bg-rose-500/15 text-rose-400'
+                                : 'bg-elevated text-secondary'
+                          }`}
+                        >
+                          {d.suggested_action}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="text-[11px] text-secondary">
+              {reconcileRes.configured ? '当前实盘持仓与目标权重基本一致，无需调仓。' : '配置只读 API Key 后即可一键生成实盘差额调仓明细表。'}
+            </p>
+          )}
         </div>
       )}
     </div>

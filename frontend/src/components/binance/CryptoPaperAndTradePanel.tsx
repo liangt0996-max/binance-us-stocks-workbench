@@ -16,6 +16,8 @@ import {
   binanceCryptoApi,
   type CryptoLiveStatus,
   type CryptoPaperSummary,
+  type CryptoPreset,
+  type CryptoSchedulerStatus,
   type CryptoTickerItem,
 } from '@/api/binanceCryptoApi'
 import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
@@ -50,19 +52,26 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const [livePreview, setLivePreview] = useState<Record<string, unknown> | null>(null)
+  const [presets, setPresets] = useState<CryptoPreset[]>([])
+  const [sched, setSched] = useState<CryptoSchedulerStatus | null>(null)
+  const [schedBusy, setSchedBusy] = useState(false)
 
   const refreshAll = useCallback(async () => {
     try {
-      const [tRes, pRes, lRes] = await Promise.all([
+      const [tRes, pRes, lRes, prRes, scRes] = await Promise.all([
         binanceCryptoApi.getTickers(marketType),
         binanceCryptoApi.getPaperSummary(),
         binanceCryptoApi.getLiveStatus(),
+        binanceCryptoApi.getPresets(),
+        binanceCryptoApi.getSchedulerStatus(),
       ])
       setTickers(tRes.tickers)
       setTickerSource(tRes.source)
       setTickerWarnings(tRes.warnings || [])
       setSummary(pRes)
       setLiveStatus(lRes)
+      setPresets(prRes.presets)
+      setSched(scRes)
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
@@ -182,6 +191,46 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     } finally {
       setBusy(false)
+    }
+  }
+
+
+  const handleUpdateScheduler = async (patch: {
+    enabled?: boolean
+    mode?: 'paper' | 'dry_run' | 'live'
+    preset_id?: string
+    interval_hours?: number
+    leverage?: number
+    allow_live_orders?: boolean
+  }) => {
+    setSchedBusy(true)
+    setFeedback(null)
+    try {
+      const st = await binanceCryptoApi.updateSchedulerConfig(patch)
+      setSched(st)
+      setFeedback({ kind: 'ok', text: st.last_message || '24×7 自动调仓调度器配置已更新' })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setSchedBusy(false)
+    }
+  }
+
+  const handleRunSchedulerNow = async () => {
+    setSchedBusy(true)
+    setFeedback(null)
+    try {
+      const res = await binanceCryptoApi.runSchedulerNow()
+      setSched(res.status)
+      await refreshAll()
+      setFeedback({
+        kind: res.log.status === 'OK' ? 'ok' : 'err',
+        text: `定时调仓立即执行完成：${res.log.detail}`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setSchedBusy(false)
     }
   }
 
@@ -670,6 +719,131 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               </div>
             )}
           </div>
+        </div>
+      )}
+
+      {/* 24x7 Auto-Rebalance Scheduler Card */}
+      {sched && (
+        <div className="space-y-3 rounded-lg border border-sky-500/30 bg-surface p-4 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-foreground">
+                24×7 自动定时调仓调度器（模拟盘 / 演练对账 / 实盘受控模式）
+              </h3>
+              <p className="mt-0.5 text-[11px] text-secondary">
+                {sched.last_message}
+                {sched.last_run_at ? ` · 上次执行: ${sched.last_run_at}` : ''}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded px-2 py-0.5 text-[11px] font-medium ${
+                  sched.enabled ? 'bg-emerald-500/15 text-emerald-400' : 'bg-elevated text-secondary'
+                }`}
+              >
+                {sched.enabled ? '运行中' : '已停止（默认安全关闭）'}
+              </span>
+              <button
+                type="button"
+                disabled={schedBusy}
+                onClick={handleRunSchedulerNow}
+                className="rounded-btn border border-border bg-base px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-elevated disabled:opacity-50"
+              >
+                {schedBusy ? '执行中…' : '立即执行一轮'}
+              </button>
+              <button
+                type="button"
+                disabled={schedBusy}
+                onClick={() => handleUpdateScheduler({ enabled: !sched.enabled })}
+                className={`rounded-btn px-3 py-1 text-[11px] font-semibold text-white disabled:opacity-50 ${
+                  sched.enabled ? 'bg-rose-600 hover:bg-rose-500' : 'bg-emerald-600 hover:bg-emerald-500'
+                }`}
+              >
+                {sched.enabled ? '停止定时调度' : '启动 24×7 调度'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+            <label className="space-y-1">
+              <span className="text-secondary">调度策略预设</span>
+              <select
+                value={sched.preset_id}
+                onChange={e => handleUpdateScheduler({ preset_id: e.target.value })}
+                className="w-full rounded border border-border bg-base px-2 py-1 text-foreground"
+              >
+                {presets.map(pr => (
+                  <option key={pr.id} value={pr.id}>
+                    {pr.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">执行模式</span>
+              <select
+                value={sched.mode}
+                onChange={e =>
+                  handleUpdateScheduler({ mode: e.target.value as 'paper' | 'dry_run' | 'live' })
+                }
+                className="w-full rounded border border-border bg-base px-2 py-1 text-foreground"
+              >
+                <option value="paper">模拟盘自动调仓 (paper)</option>
+                <option value="dry_run">仅演练并记录实盘差额 (dry_run)</option>
+                <option value="live">币安实盘自动调仓 (live · 需密钥)</option>
+              </select>
+            </label>
+            <label className="space-y-1">
+              <span className="text-secondary">执行间隔（小时）</span>
+              <select
+                value={sched.interval_hours}
+                onChange={e => handleUpdateScheduler({ interval_hours: Number(e.target.value) })}
+                className="w-full rounded border border-border bg-base px-2 py-1 text-foreground"
+              >
+                <option value={1}>每 1 小时</option>
+                <option value={4}>每 4 小时</option>
+                <option value={12}>每 12 小时</option>
+                <option value={24}>每 24 小时</option>
+              </select>
+            </label>
+            <div className="flex items-end pb-1">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-amber-300">
+                <input
+                  type="checkbox"
+                  checked={sched.allow_live_orders}
+                  onChange={e => handleUpdateScheduler({ allow_live_orders: e.target.checked })}
+                />
+                允许 live 模式真实下单（高风险）
+              </label>
+            </div>
+          </div>
+
+          {sched.logs.length > 0 && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[11px]">
+                <thead>
+                  <tr className="border-b border-border text-secondary">
+                    <th className="py-1">执行时间</th>
+                    <th className="py-1">模式</th>
+                    <th className="py-1">状态</th>
+                    <th className="py-1">详情</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sched.logs.slice(0, 5).map((lg, i) => (
+                    <tr key={i} className="border-b border-border/40">
+                      <td className="py-1 font-mono text-secondary">{lg.time}</td>
+                      <td className="py-1 font-mono text-foreground">{lg.mode}</td>
+                      <td className={`py-1 font-semibold ${lg.status === 'OK' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        {lg.status}
+                      </td>
+                      <td className="py-1 text-secondary">{lg.detail}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
     </div>

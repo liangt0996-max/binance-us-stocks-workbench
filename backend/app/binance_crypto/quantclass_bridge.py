@@ -12,7 +12,10 @@ Zero modifications to ``backend/frameworks/position_mgmt_trading/``. Provides:
 from __future__ import annotations
 
 import json
+import platform
+import sys
 import urllib.request
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .crypto_client import fetch_live_binance_account, get_crypto_live_status
@@ -189,6 +192,12 @@ strategy_list = [
         "filter_list_post": {post_tuples!r},
     }}
 ]
+
+# === VPS 无人值守实盘启动参考（原包路径: backend/frameworks/position_mgmt_trading/）===
+# 1. 将本策略配置合并进 position_mgmt_trading/config.py 的 strategy_list
+# 2. 确认已在环境变量或 config.py 中配置只读/交易 API Key 与代理
+# 3. 定时整点运行示例 (crontab -e):
+#    1 * * * * cd /path/to/repo/backend/frameworks/position_mgmt_trading && python3 startup.py >> live.log 2>&1
 '''
 
 
@@ -240,4 +249,55 @@ def build_live_reconcile_diff(target_weights: Dict[str, float]) -> Dict[str, Any
         "equity_usdt": round(equity, 2),
         "diffs": diffs,
         "errors": acct["errors"],
+    }
+
+
+def get_environment_diagnostics() -> Dict[str, Any]:
+    """Check native Python backend runtime, untouched Quantclass frameworks, cache & proxy readiness."""
+    repo_root = Path(__file__).resolve().parents[3]
+    fw_root = Path(__file__).resolve().parents[2] / "frameworks"
+    cache_root = Path(__file__).resolve().parents[2] / "data_cache"
+
+    expected_packages = [
+        "position_mgmt",
+        "position_mgmt_trading",
+        "babiq_rotation",
+        "momentum_factors_69",
+        "short_strategy_75107",
+        "short_strategy_82694",
+    ]
+    pkg_status = [
+        {"name": p, "present": (fw_root / p).is_dir()}
+        for p in expected_packages
+    ]
+    all_pkgs_ok = all(x["present"] for x in pkg_status)
+
+    cache_writable = False
+    try:
+        cache_root.mkdir(parents=True, exist_ok=True)
+        probe = cache_root / ".write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        cache_writable = True
+    except Exception:
+        cache_writable = False
+
+    live_st = get_crypto_live_status()
+    factors = discover_all_factors()
+
+    return {
+        "runtime": "native_python_fastapi",
+        "pyodide_used": False,
+        "python_version": sys.version.split()[0],
+        "platform": f"{platform.system()} {platform.release()}",
+        "registered_factors": len(factors),
+        "frameworks_intact": all_pkgs_ok,
+        "frameworks": pkg_status,
+        "cache_writable": cache_writable,
+        "api_configured": bool(live_st.get("configured")),
+        "http_proxy": live_st.get("http_proxy") or "",
+        "spot_base_url": live_st.get("spot_base_url"),
+        "fapi_base_url": live_st.get("fapi_base_url"),
+        "local_launch_hint": "Linux/macOS/VPS 运行 ./start_local.sh；Windows 双击 start_local.bat（原生 FastAPI 后端执行全部 75 个因子，零 Pyodide CDN 依赖）",
+        "launcher_scripts_present": (repo_root / "start_local.sh").exists() and (repo_root / "start_local.bat").exists(),
     }

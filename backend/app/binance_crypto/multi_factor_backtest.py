@@ -26,7 +26,7 @@ from .factor_runner import (
     compute_multi_factor_score,
     discover_all_factors,
 )
-from .market_data import DEFAULT_CRYPTO_UNIVERSE, fetch_crypto_ohlcv_bundle, normalize_crypto_symbol
+from .market_data import DEFAULT_CRYPTO_UNIVERSE, fetch_crypto_ohlcv_bundle, fetch_funding_rate_series, normalize_crypto_symbol
 
 CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
     "crypto_82694_qinyueyin": {
@@ -65,8 +65,8 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         "name": "向东流 · 高成交额弱势纯空策略（06_75107）",
         "source_package": "short_strategy_75107",
         "description": (
-            "复刻 06_75107 向东流纯空架构：结合成交额因子 Volume 与短期涨幅/量价背离打分，"
-            "在 U 本位永续合约上以 0.5 倍杠杆做空尾部标的，支持后置大盘乖离过滤。"
+            "复刻 06_75107 向东流纯空架构：默认启用第 75 号外部上市表因子 OtherMarketNewCoin（listings_all.csv / okx_spot_listing.csv）"
+            "叠加 Volume 与 UpVolumeRatio 在 U 本位永续合约上以 0.5 倍杠杆做空尾部标的。"
         ),
         "market_type": "swap",
         "interval": "1d",
@@ -82,6 +82,7 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
             {"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 0.5},
         ],
         "filter_list": [
+            {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>=1", "ascending": True},
             {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
         ],
         "filter_list_post": [],
@@ -229,6 +230,10 @@ def run_crypto_multi_factor_backtest(
     offset_count: Optional[int] = None,
     leverage: Optional[float] = None,
     fee_rate: Optional[float] = None,
+    slippage_bps: float = 2.0,
+    enable_funding_rate: bool = True,
+    fallback_funding_rate_8h: float = 0.0001,
+    offline_data_dir: Optional[str] = None,
     initial_capital: float = 10000.0,
     equity_ma_window: int = 0,
 ) -> Dict[str, Any]:
@@ -310,6 +315,7 @@ def run_crypto_multi_factor_backtest(
         ensure_btc=True,
         ensure_eth=needs_eth,
         use_cache=True,
+        offline_data_dir=offline_data_dir,
     )
 
     loaded_symbols = [s for s in eff_symbols if s in panel and not panel[s].empty]
@@ -373,12 +379,59 @@ def run_crypto_multi_factor_backtest(
     n_bars = len(timestamps)
     offset_weights: List[Dict[str, float]] = [{} for _ in range(eff_offsets)]
 
+    eff_slippage = max(0.0, float(slippage_bps)) / 10000.0
+    bar_hours = 1.0 if eff_interval == "1h" else (4.0 if eff_interval == "4h" else 24.0)
+    use_funding = bool(enable_funding_rate and eff_market == "swap")
+    funding_df: Optional[pd.DataFrame] = None
+    funding_source = "disabled"
+    if use_funding:
+        real_funding_map: Dict[str, pd.Series] = {}
+        got_real = False
+        # Probe BTC-USDT first to avoid redundant blocked FAPI calls
+        btc_fser, btc_fsrc = fetch_funding_rate_series(
+            "BTC-USDT",
+            data_audit["requested_start"],
+            data_audit["requested_end"],
+            use_cache=True,
+        )
+        if btc_fsrc == "binance_fapi_funding" and not btc_fser.empty:
+            got_real = True
+            real_funding_map["BTC-USDT"] = btc_fser
+            for sym in loaded_symbols:
+                if sym == "BTC-USDT":
+                    continue
+                fser, fsrc = fetch_funding_rate_series(
+                    sym,
+                    data_audit["requested_start"],
+                    data_audit["requested_end"],
+                    use_cache=True,
+                )
+                if fsrc == "binance_fapi_funding" and not fser.empty:
+                    real_funding_map[sym] = fser
+        if got_real and real_funding_map:
+            funding_source = "binance_fapi_funding"
+            # Resample 8h funding rates onto bar timestamps by summing settlements within each bar
+            rule = "1h" if eff_interval == "1h" else ("4h" if eff_interval == "4h" else "1D")
+            aligned_f = {}
+            for sym in loaded_symbols:
+                if sym in real_funding_map:
+                    s_res = real_funding_map[sym].resample(rule).sum()
+                    aligned_f[sym] = s_res.reindex(close_df.index).fillna(0.0)
+                else:
+                    aligned_f[sym] = pd.Series(float(fallback_funding_rate_8h) * (bar_hours / 8.0), index=close_df.index)
+            funding_df = pd.DataFrame(aligned_f, index=close_df.index)
+        else:
+            funding_source = f"model_estimate_{fallback_funding_rate_8h * 100:.3f}pct_8h"
+
     nav = 1.0
     peak_nav = 1.0
     nav_history: List[float] = []
     bar_returns: List[float] = []
     equity_curve: List[Dict[str, Any]] = []
     total_trades = 0
+    cum_fee_cost = 0.0
+    cum_slippage_cost = 0.0
+    cum_funding_pnl = 0.0
     prev_combined: Dict[str, float] = {}
 
     for i in range(n_bars):
@@ -421,8 +474,26 @@ def run_crypto_multi_factor_backtest(
         if turnover > 1e-6:
             total_trades += sum(1 for s in all_syms if abs(combined.get(s, 0.0) - prev_combined.get(s, 0.0)) > 1e-4)
         fee_cost = turnover * eff_fee
+        slippage_cost = turnover * eff_slippage
 
-        net_ret = bar_ret - fee_cost
+        funding_pnl = 0.0
+        if i > 0 and prev_combined and use_funding:
+            if funding_df is not None:
+                frow = funding_df.iloc[i]
+                for sym, w in prev_combined.items():
+                    fr = float(frow.get(sym, 0.0))
+                    # Long pays positive funding; short receives positive funding
+                    funding_pnl += -w * fr
+            else:
+                bar_fr = float(fallback_funding_rate_8h) * (bar_hours / 8.0)
+                for sym, w in prev_combined.items():
+                    funding_pnl += -w * bar_fr
+
+        cum_fee_cost += fee_cost
+        cum_slippage_cost += slippage_cost
+        cum_funding_pnl += funding_pnl
+
+        net_ret = bar_ret + funding_pnl - fee_cost - slippage_cost
         nav = max(1e-6, nav * (1.0 + net_ret))
         peak_nav = max(peak_nav, nav)
         dd = (nav / peak_nav - 1.0) * 100.0
@@ -512,6 +583,8 @@ def run_crypto_multi_factor_backtest(
             "hold_period_bars": eff_hold,
             "offset_count": eff_offsets,
             "fee_rate": eff_fee,
+            "slippage_bps": round(float(slippage_bps), 2),
+            "enable_funding_rate": use_funding,
             "initial_capital": initial_capital,
             "equity_ma_window": equity_ma_window,
             "factor_list": eff_factors,
@@ -533,6 +606,15 @@ def run_crypto_multi_factor_backtest(
         },
         "equity_curve": equity_curve_out,
         "latest_positions": latest_positions,
+        "latest_target_weights": {p["symbol"]: p["weight"] for p in latest_positions},
+        "cost_breakdown": {
+            "total_fee_pct": round(cum_fee_cost * 100.0, 3),
+            "total_slippage_pct": round(cum_slippage_cost * 100.0, 3),
+            "total_funding_pnl_pct": round(cum_funding_pnl * 100.0, 3),
+            "slippage_bps": round(float(slippage_bps), 2),
+            "enable_funding_rate": use_funding,
+            "funding_source": funding_source,
+        },
         "factor_diagnostics": factor_diagnostics,
         "data_audit": data_audit,
     }
