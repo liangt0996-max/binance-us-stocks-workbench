@@ -223,8 +223,15 @@ export interface CryptoPaperAccountOverview {
   total_return_pct: number
   positions_count: number
   trades_count: number
+  available_margin_usdt?: number
+  used_margin_usdt?: number
+  long_notional_usdt?: number
+  short_notional_usdt?: number
+  leverage_ratio?: number
   net_exposure_usdt: number
   gross_exposure_usdt: number
+  positions: CryptoPaperPosition[]
+  trades: CryptoPaperTrade[]
   updated_at: string
   running: boolean
   mode: string

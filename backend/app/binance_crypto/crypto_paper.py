@@ -247,8 +247,15 @@ def list_crypto_paper_accounts(price_overrides: Optional[Dict[str, float]] = Non
                     "total_return_pct": sm["total_return_pct"],
                     "positions_count": len(sm["positions"]),
                     "trades_count": len(ledgers[aid].get("trades", [])),
+                    "available_margin_usdt": sm["available_margin_usdt"],
+                    "used_margin_usdt": sm["used_margin_usdt"],
+                    "long_notional_usdt": sm["long_notional_usdt"],
+                    "short_notional_usdt": sm["short_notional_usdt"],
+                    "leverage_ratio": sm["leverage_ratio"],
                     "net_exposure_usdt": sm["net_exposure_usdt"],
                     "gross_exposure_usdt": sm["gross_exposure_usdt"],
+                    "positions": sm["positions"],
+                    "trades": sm["trades"],
                     "updated_at": sm["updated_at"],
                 }
             )

@@ -173,7 +173,8 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [engineBusy, setEngineBusy] = useState(false)
 
   // Context-matched Section 3 state
-  const [paperTab, setPaperTab] = useState<'positions' | 'trades' | 'manual'>('positions')
+  const [paperTabByAccount, setPaperTabByAccount] = useState<Record<string, 'positions' | 'trades' | 'manual'>>({})
+  const [showAllStrategyBoxes, setShowAllStrategyBoxes] = useState(true)
   const [showLiveManual, setShowLiveManual] = useState(false)
   const [marketType, setMarketType] = useState<'swap' | 'spot'>('swap')
   const [tickers, setTickers] = useState<CryptoTickerItem[]>([])
@@ -586,14 +587,16 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
-  const handlePlacePaperOrder = async () => {
+  const handlePlacePaperOrder = async (targetAccountId?: string, targetAccountName?: string) => {
+    const aid = targetAccountId || activeAccountId
+    const aname = targetAccountName || activeAccount?.name || aid
     setOrderBusy(true)
     setFeedback(null)
     try {
       const amt = Number(notionalUsdt)
       if (!Number.isFinite(amt) || amt <= 0) throw new Error('请输入大于 0 的下单金额 (USDT)')
       const res = await binanceCryptoApi.placePaperOrder({
-        account_id: activeAccountId,
+        account_id: aid,
         symbol: selectedSymbol,
         market_type: marketType,
         side,
@@ -602,12 +605,12 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         reduce_only: marketType === 'swap' ? reduceOnly : false,
         note: `Web ${marketType === 'swap' ? 'U本位合约' : '现货'} 模拟练习下单`,
       })
-      setSummary(res.summary)
+      if (aid === activeAccountId) setSummary(res.summary)
       const acctsRes = await binanceCryptoApi.listPaperAccounts()
       setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `【${activeAccount?.name || activeAccountId}】模拟单已成交：${res.trade.side} ${res.trade.symbol} ${res.trade.qty} @ ${res.trade.price}（金额 ${res.trade.notional_usdt} USDT）`,
+        text: `【${aname}】模拟单已成交：${res.trade.side} ${res.trade.symbol} ${res.trade.qty} @ ${res.trade.price}（金额 ${res.trade.notional_usdt} USDT）`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -616,12 +619,21 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
-  const handleClosePosition = async (symbol: string, posSide: 'LONG' | 'SHORT', qty: number, mkt: 'swap' | 'spot') => {
+  const handleClosePosition = async (
+    symbol: string,
+    posSide: 'LONG' | 'SHORT',
+    qty: number,
+    mkt: 'swap' | 'spot',
+    targetAccountId?: string,
+    targetAccountName?: string,
+  ) => {
+    const aid = targetAccountId || activeAccountId
+    const aname = targetAccountName || activeAccount?.name || aid
     setOrderBusy(true)
     setFeedback(null)
     try {
       const res = await binanceCryptoApi.placePaperOrder({
-        account_id: activeAccountId,
+        account_id: aid,
         symbol,
         market_type: mkt,
         side: posSide === 'LONG' ? 'SELL' : 'BUY',
@@ -629,12 +641,12 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         reduce_only: mkt === 'swap',
         note: '一键平仓',
       })
-      setSummary(res.summary)
+      if (aid === activeAccountId) setSummary(res.summary)
       const acctsRes = await binanceCryptoApi.listPaperAccounts()
       setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `【${activeAccount?.name || activeAccountId}】已平仓 ${symbol}（实现盈亏 ${res.trade.realized_pnl_usdt >= 0 ? '+' : ''}${res.trade.realized_pnl_usdt} USDT）`,
+        text: `【${aname}】已平仓 ${symbol}（实现盈亏 ${res.trade.realized_pnl_usdt >= 0 ? '+' : ''}${res.trade.realized_pnl_usdt} USDT）`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -643,18 +655,20 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
-  const handleResetPaper = async () => {
+  const handleResetPaper = async (targetAccountId?: string, targetAccountName?: string, targetInitial?: number) => {
+    const aid = targetAccountId || activeAccountId
+    const aname = targetAccountName || activeAccount?.name || aid
+    const initAmt = targetInitial || activeAccount?.initial_usdt || 10000
     setOrderBusy(true)
     setFeedback(null)
     try {
-      const initAmt = activeAccount?.initial_usdt || 10000
-      const res = await binanceCryptoApi.resetPaper(initAmt, activeAccountId)
-      setSummary(res)
+      const res = await binanceCryptoApi.resetPaper(initAmt, aid)
+      if (aid === activeAccountId) setSummary(res)
       const acctsRes = await binanceCryptoApi.listPaperAccounts()
       setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `【${activeAccount?.name || activeAccountId}】模拟账户已重置为 ${initAmt.toLocaleString()} USDT（其他策略子账户不受影响）。`,
+        text: `【${aname}】模拟账户已重置为 ${initAmt.toLocaleString()} USDT（其他策略子账户不受影响）。`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -1775,294 +1789,414 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </div>
         </div>
       ) : viewScope === 'single' ? (
-        /* Paper / Debug Isolated Strategy Account Monitor */
-        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        /* Paper / Debug Per-Strategy Independent Boxes (N strategies = N independent boxes) */
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
             <div className="flex flex-wrap items-center gap-2">
               <Wallet className="w-4 h-4 text-emerald-400" />
-              <h3 className="text-sm font-semibold text-white">
-                模拟账户持仓与成交明细 · {activeAccount?.name || activeAccountId}
-              </h3>
-              {activeAccount && (
-                <span className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
-                  {activeAccount.interval.toUpperCase()} · {activeAccount.leverage}x
-                </span>
-              )}
+              <h3 className="text-sm font-semibold text-white">各策略模拟账户持仓与成交明细</h3>
+              <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-700/50 bg-emerald-950/40 text-emerald-200">
+                共 {accounts.length} 个策略 · 每个策略独立一框
+              </span>
             </div>
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5">
-                {([
-                  ['positions', `持仓 (${summary?.positions.length ?? 0})`],
-                  ['trades', `成交 (${summary?.trades.length ?? 0})`],
-                  ['manual', '手动练习下单'],
-                ] as const).map(([tab, label]) => (
-                  <button
-                    key={tab}
-                    type="button"
-                    onClick={() => setPaperTab(tab)}
-                    className={`px-3 py-1 rounded-md transition-colors ${
-                      paperTab === tab ? 'bg-slate-800 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
               <button
                 type="button"
-                onClick={handleResetPaper}
-                disabled={orderBusy}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                onClick={() => setShowAllStrategyBoxes(true)}
+                className={`px-3 py-1 rounded-md transition-colors ${
+                  showAllStrategyBoxes ? 'bg-emerald-600/30 text-emerald-200 font-medium' : 'text-slate-400 hover:text-slate-200'
+                }`}
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                重置 {(activeAccount?.initial_usdt || 10000).toLocaleString()} USDT
+                全部策略分框显示 ({accounts.length} 框)
               </button>
-              {activeAccountId !== 'default' && activeAccount && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteAccount(activeAccount.account_id, activeAccount.name)}
-                  disabled={orderBusy}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-800/60 text-rose-300 hover:bg-rose-950/40 disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  删除子账户
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setShowAllStrategyBoxes(false)}
+                className={`px-3 py-1 rounded-md transition-colors ${
+                  !showAllStrategyBoxes ? 'bg-slate-800 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                仅看当前控制策略 (1 框)
+              </button>
             </div>
           </div>
 
-          {/* 4-Card Paper KPI Strip */}
-          {summary && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-                <div className="text-[11px] text-slate-400">账户总权益</div>
-                <div className="text-base font-semibold text-white mt-0.5">
-                  ${summary.equity_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-                <div className="text-[11px] text-slate-400">可用保证金 (USDT)</div>
-                <div className="text-base font-semibold text-slate-100 mt-0.5">
-                  ${summary.cash_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-                <div className="text-[11px] text-slate-400">浮动盈亏</div>
-                <div
-                  className={`text-base font-semibold mt-0.5 ${
-                    summary.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {summary.unrealized_pnl_usdt >= 0 ? '+' : ''}
-                  {summary.unrealized_pnl_usdt.toFixed(2)} USDT
-                </div>
-              </div>
-              <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
-                <div className="text-[11px] text-slate-400">累计收益率</div>
-                <div
-                  className={`text-base font-semibold mt-0.5 ${
-                    summary.total_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                  }`}
-                >
-                  {summary.total_return_pct >= 0 ? '+' : ''}
-                  {summary.total_return_pct.toFixed(2)}%
-                </div>
-              </div>
-            </div>
-          )}
+          {(showAllStrategyBoxes
+            ? accounts
+            : accounts.filter(a => a.account_id === activeAccountId)
+          ).map((acct, idx) => {
+            const tab = paperTabByAccount[acct.account_id] || 'positions'
+            const setCardTab = (nextTab: 'positions' | 'trades' | 'manual') =>
+              setPaperTabByAccount(prev => ({ ...prev, [acct.account_id]: nextTab }))
+            const isSelected = acct.account_id === activeAccountId
+            const cardPositions = acct.positions || (isSelected ? summary?.positions || [] : [])
+            const cardTrades = acct.trades || (isSelected ? summary?.trades || [] : [])
+            const availMargin = acct.available_margin_usdt ?? acct.cash_usdt
+            const usedMargin = acct.used_margin_usdt ?? 0
+            const longNotional = acct.long_notional_usdt ?? 0
+            const shortNotional = acct.short_notional_usdt ?? 0
+            const levRatio = acct.leverage_ratio ?? 0
 
-          {/* Tab Body */}
-          {paperTab === 'positions' && (
-            <div className="overflow-x-auto">
-              {!summary?.positions.length ? (
-                <div className="text-center py-8 text-xs text-slate-500">
-                  当前策略子账户无模拟持仓。点击上方「启动在线模拟盘」或「启动原版模拟盘」，系统将仅向本子账户自动调仓。
-                </div>
-              ) : (
-                <table className="w-full text-xs text-left">
-                  <thead className="text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="py-2 pr-3">交易对</th>
-                      <th className="py-2 px-3">方向</th>
-                      <th className="py-2 px-3 text-right">数量</th>
-                      <th className="py-2 px-3 text-right">开仓均价</th>
-                      <th className="py-2 px-3 text-right">最新价</th>
-                      <th className="py-2 px-3 text-right">浮盈 (USDT)</th>
-                      <th className="py-2 pl-3 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {summary.positions.map(pos => (
-                      <tr key={`${pos.symbol}-${pos.market_type}-${pos.side}`}>
-                        <td className="py-2.5 pr-3 font-medium text-slate-100">
-                          {pos.symbol}{' '}
-                          <span className="text-[10px] text-slate-500 uppercase">{pos.market_type}</span>
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <span
-                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] ${
-                              pos.side === 'LONG'
-                                ? 'bg-emerald-950 text-emerald-300'
-                                : 'bg-rose-950 text-rose-300'
-                            }`}
-                          >
-                            {pos.side === 'LONG' ? (
-                              <ArrowUpRight className="w-3 h-3" />
-                            ) : (
-                              <ArrowDownRight className="w-3 h-3" />
-                            )}
-                            {pos.side} {pos.leverage}x
-                          </span>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-slate-200">{pos.qty}</td>
-                        <td className="py-2.5 px-3 text-right font-mono text-slate-300">${pos.avg_entry}</td>
-                        <td className="py-2.5 px-3 text-right font-mono text-slate-200">${pos.mark_price}</td>
-                        <td
-                          className={`py-2.5 px-3 text-right font-mono ${
-                            pos.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+            return (
+              <div
+                key={acct.account_id}
+                data-testid={`strategy-paper-box-${acct.account_id}`}
+                className={`rounded-xl border p-5 space-y-4 transition-colors ${
+                  isSelected
+                    ? 'border-emerald-700/70 bg-slate-900/95'
+                    : 'border-slate-800 bg-slate-900/90'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-slate-800 text-[11px] font-mono text-slate-300">
+                      #{idx + 1}
+                    </span>
+                    <Wallet className="w-4 h-4 text-emerald-400" />
+                    <h4 className="text-sm font-semibold text-white">
+                      模拟账户持仓与成交明细 · {acct.name}
+                    </h4>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] ${
+                        acct.running
+                          ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
+                          : 'border-slate-700 bg-slate-950 text-slate-400'
+                      }`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${acct.running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
+                      {acct.running ? '轮询运行中' : '待机'}
+                    </span>
+                    <span className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                      {shortPresetLabel(presets, acct.preset_id)} · {acct.interval.toUpperCase()} · {acct.leverage}x
+                    </span>
+                    {isSelected ? (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-600/60 bg-emerald-950/60 text-emerald-200">
+                        当前上方控制中
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectAccount(acct.account_id)}
+                        className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 text-slate-300 hover:border-emerald-600/60 hover:text-emerald-200"
+                      >
+                        切到上方控制
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5">
+                      {([
+                        ['positions', `持仓 (${cardPositions.length})`],
+                        ['trades', `成交 (${cardTrades.length})`],
+                        ['manual', '手动练习下单'],
+                      ] as const).map(([t, label]) => (
+                        <button
+                          key={t}
+                          type="button"
+                          onClick={() => setCardTab(t)}
+                          className={`px-3 py-1 rounded-md transition-colors ${
+                            tab === t ? 'bg-slate-800 text-white font-medium' : 'text-slate-400 hover:text-slate-200'
                           }`}
                         >
-                          {pos.unrealized_pnl_usdt >= 0 ? '+' : ''}
-                          {pos.unrealized_pnl_usdt.toFixed(2)} ({pos.unrealized_pnl_pct.toFixed(2)}%)
-                        </td>
-                        <td className="py-2.5 pl-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleClosePosition(pos.symbol, pos.side, pos.qty, pos.market_type)}
-                            disabled={orderBusy}
-                            className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
-                          >
-                            平仓
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {paperTab === 'trades' && (
-            <div className="overflow-x-auto">
-              {!summary?.trades.length ? (
-                <div className="text-center py-8 text-xs text-slate-500">当前策略子账户暂无模拟成交记录。</div>
-              ) : (
-                <table className="w-full text-xs text-left">
-                  <thead className="text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="py-2 pr-3">时间</th>
-                      <th className="py-2 px-3">交易对</th>
-                      <th className="py-2 px-3">方向</th>
-                      <th className="py-2 px-3 text-right">成交价</th>
-                      <th className="py-2 px-3 text-right">金额 (USDT)</th>
-                      <th className="py-2 pl-3">备注</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {summary.trades.slice(0, 30).map(tr => (
-                      <tr key={tr.id}>
-                        <td className="py-2 pr-3 text-slate-400 font-mono">{tr.time.slice(0, 19).replace('T', ' ')}</td>
-                        <td className="py-2 px-3 text-slate-100 font-medium">{tr.symbol}</td>
-                        <td className={`py-2 px-3 font-medium ${tr.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
-                          {tr.side}
-                        </td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-200">${tr.price}</td>
-                        <td className="py-2 px-3 text-right font-mono text-slate-200">${tr.notional_usdt.toFixed(2)}</td>
-                        <td className="py-2 pl-3 text-slate-400">{tr.note || '-'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          )}
-
-          {paperTab === 'manual' && (
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs pt-1">
-              <div>
-                <label className="block text-slate-400 mb-1">市场</label>
-                <select
-                  value={marketType}
-                  onChange={e => setMarketType(e.target.value as 'swap' | 'spot')}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                >
-                  <option value="swap">U 本位永续</option>
-                  <option value="spot">现货</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">交易对</label>
-                <select
-                  value={selectedSymbol}
-                  onChange={e => setSelectedSymbol(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-                >
-                  {(tickers.length ? tickers : [{ symbol: 'BTC-USDT', last_price: 0 }]).map(t => (
-                    <option key={t.symbol} value={t.symbol}>
-                      {t.symbol} {t.last_price ? `($${t.last_price})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">方向</label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setSide('BUY')}
-                    className={`py-2 rounded-lg font-medium ${
-                      side === 'BUY' ? 'bg-emerald-600 text-white' : 'bg-slate-950 border border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    买入
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setSide('SELL')}
-                    className={`py-2 rounded-lg font-medium ${
-                      side === 'SELL' ? 'bg-rose-600 text-white' : 'bg-slate-950 border border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    卖出
-                  </button>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleResetPaper(acct.account_id, acct.name, acct.initial_usdt)}
+                      disabled={orderBusy}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      重置 {acct.initial_usdt.toLocaleString()} USDT
+                    </button>
+                    {acct.account_id !== 'default' && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAccount(acct.account_id, acct.name)}
+                        disabled={orderBusy}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-800/60 text-rose-300 hover:bg-rose-950/40 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        删除子账户
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <label className="block text-slate-400 mb-1">金额 (USDT) / 杠杆</label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="number"
-                    min={10}
-                    step={50}
-                    value={notionalUsdt}
-                    onChange={e => setNotionalUsdt(e.target.value)}
-                    className="w-2/3 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={manualLev}
-                    onChange={e => setManualLev(e.target.value)}
-                    disabled={marketType === 'spot'}
-                    className="w-1/3 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-slate-100 disabled:opacity-40"
-                    title="杠杆倍数"
-                  />
+
+                {/* 6-Card Per-Strategy KPI Strip */}
+                <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">账户总权益 (USDT)</div>
+                    <div className="text-base font-semibold text-white mt-0.5 font-mono">
+                      {acct.equity_usdt.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <div
+                      className={`text-[11px] font-mono mt-0.5 ${
+                        acct.total_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {acct.total_return_pct >= 0 ? '+' : ''}
+                      {acct.total_return_pct.toFixed(2)}%
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">可用保证金 (USDT)</div>
+                    <div className="text-base font-semibold text-slate-100 mt-0.5 font-mono">
+                      {availMargin.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                      已用 {usedMargin.toFixed(2)} USDT
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">未实现盈亏</div>
+                    <div
+                      className={`text-base font-semibold mt-0.5 font-mono ${
+                        acct.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {acct.unrealized_pnl_usdt >= 0 ? '+' : ''}
+                      {acct.unrealized_pnl_usdt.toFixed(2)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">实时盯市</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">已实现盈亏</div>
+                    <div
+                      className={`text-base font-semibold mt-0.5 font-mono ${
+                        acct.realized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {acct.realized_pnl_usdt >= 0 ? '+' : ''}
+                      {acct.realized_pnl_usdt.toFixed(2)}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                      手续费 -{acct.total_fees_usdt.toFixed(2)}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">多头 / 空头名义敞口</div>
+                    <div className="text-xs font-mono text-emerald-400 mt-1">多 {longNotional.toFixed(0)} U</div>
+                    <div className="text-xs font-mono text-rose-400 mt-0.5">空 {shortNotional.toFixed(0)} U</div>
+                  </div>
+                  <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+                    <div className="text-[11px] text-slate-400">实际杠杆 / 净敞口</div>
+                    <div className="text-base font-semibold text-white mt-0.5 font-mono">{levRatio.toFixed(2)}x</div>
+                    <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                      {acct.net_exposure_usdt >= 0 ? '+' : ''}
+                      {acct.net_exposure_usdt.toFixed(0)} U
+                    </div>
+                  </div>
                 </div>
+
+                {/* Per-Strategy Tab Body */}
+                {tab === 'positions' && (
+                  <div className="overflow-x-auto">
+                    {!cardPositions.length ? (
+                      <div className="text-center py-6 text-xs text-slate-500">
+                        【{acct.name}】当前无模拟持仓。切换至该策略并点击上方「启动在线模拟盘」即可自动建仓。
+                      </div>
+                    ) : (
+                      <table className="w-full text-xs text-left">
+                        <thead className="text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-2 pr-3">币种</th>
+                            <th className="py-2 px-3">方向/市场</th>
+                            <th className="py-2 px-3 text-right">数量</th>
+                            <th className="py-2 px-3 text-right">均价 / 现价</th>
+                            <th className="py-2 px-3 text-right">名义金额</th>
+                            <th className="py-2 px-3 text-right">未实现盈亏</th>
+                            <th className="py-2 pl-3 text-right">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {cardPositions.map(pos => (
+                            <tr key={`${acct.account_id}-${pos.symbol}-${pos.market_type}-${pos.side}`}>
+                              <td className="py-2.5 pr-3 font-medium text-slate-100">{pos.symbol}</td>
+                              <td className="py-2.5 px-3">
+                                <span
+                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[11px] ${
+                                    pos.side === 'LONG'
+                                      ? 'bg-emerald-950 text-emerald-300'
+                                      : 'bg-rose-950 text-rose-300'
+                                  }`}
+                                >
+                                  {pos.side === 'LONG' ? (
+                                    <ArrowUpRight className="w-3 h-3" />
+                                  ) : (
+                                    <ArrowDownRight className="w-3 h-3" />
+                                  )}
+                                  {pos.side} · {pos.leverage}x
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-200">{pos.qty}</td>
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-300">
+                                {pos.avg_entry} / {pos.mark_price}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-slate-200">
+                                {pos.notional_usdt.toFixed(2)} U
+                              </td>
+                              <td
+                                className={`py-2.5 px-3 text-right font-mono ${
+                                  pos.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {pos.unrealized_pnl_usdt >= 0 ? '+' : ''}
+                                {pos.unrealized_pnl_usdt.toFixed(2)} ({pos.unrealized_pnl_pct.toFixed(2)}%)
+                              </td>
+                              <td className="py-2.5 pl-3 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleClosePosition(
+                                      pos.symbol,
+                                      pos.side,
+                                      pos.qty,
+                                      pos.market_type,
+                                      acct.account_id,
+                                      acct.name,
+                                    )
+                                  }
+                                  disabled={orderBusy}
+                                  className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
+                                >
+                                  平仓
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+
+                {tab === 'trades' && (
+                  <div className="overflow-x-auto">
+                    {!cardTrades.length ? (
+                      <div className="text-center py-6 text-xs text-slate-500">【{acct.name}】暂无模拟成交记录。</div>
+                    ) : (
+                      <table className="w-full text-xs text-left">
+                        <thead className="text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="py-2 pr-3">时间</th>
+                            <th className="py-2 px-3">交易对</th>
+                            <th className="py-2 px-3">方向</th>
+                            <th className="py-2 px-3 text-right">成交价</th>
+                            <th className="py-2 px-3 text-right">金额 (USDT)</th>
+                            <th className="py-2 pl-3">备注</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {cardTrades.slice(0, 30).map(tr => (
+                            <tr key={`${acct.account_id}-${tr.id}`}>
+                              <td className="py-2 pr-3 text-slate-400 font-mono">{tr.time.slice(0, 19).replace('T', ' ')}</td>
+                              <td className="py-2 px-3 text-slate-100 font-medium">{tr.symbol}</td>
+                              <td className={`py-2 px-3 font-medium ${tr.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                {tr.side}
+                              </td>
+                              <td className="py-2 px-3 text-right font-mono text-slate-200">${tr.price}</td>
+                              <td className="py-2 px-3 text-right font-mono text-slate-200">${tr.notional_usdt.toFixed(2)}</td>
+                              <td className="py-2 pl-3 text-slate-400">{tr.note || '-'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    )}
+                  </div>
+                )}
+
+                {tab === 'manual' && (
+                  <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs pt-1">
+                    <div>
+                      <label className="block text-slate-400 mb-1">市场</label>
+                      <select
+                        value={marketType}
+                        onChange={e => setMarketType(e.target.value as 'swap' | 'spot')}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                      >
+                        <option value="swap">U 本位永续</option>
+                        <option value="spot">现货</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">交易对</label>
+                      <select
+                        value={selectedSymbol}
+                        onChange={e => setSelectedSymbol(e.target.value)}
+                        className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                      >
+                        {(tickers.length ? tickers : [{ symbol: 'BTC-USDT', last_price: 0 }]).map(t => (
+                          <option key={t.symbol} value={t.symbol}>
+                            {t.symbol} {t.last_price ? `($${t.last_price})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">方向</label>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setSide('BUY')}
+                          className={`py-2 rounded-lg font-medium ${
+                            side === 'BUY' ? 'bg-emerald-600 text-white' : 'bg-slate-950 border border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          买入
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSide('SELL')}
+                          className={`py-2 rounded-lg font-medium ${
+                            side === 'SELL' ? 'bg-rose-600 text-white' : 'bg-slate-950 border border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          卖出
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-slate-400 mb-1">金额 (USDT) / 杠杆</label>
+                      <div className="flex gap-1.5">
+                        <input
+                          type="number"
+                          min={10}
+                          step={50}
+                          value={notionalUsdt}
+                          onChange={e => setNotionalUsdt(e.target.value)}
+                          className="w-2/3 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-slate-100"
+                        />
+                        <input
+                          type="number"
+                          min={1}
+                          max={20}
+                          value={manualLev}
+                          onChange={e => setManualLev(e.target.value)}
+                          disabled={marketType === 'spot'}
+                          className="w-1/3 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-slate-100 disabled:opacity-40"
+                          title="杠杆倍数"
+                        />
+                      </div>
+                    </div>
+                    <div className="flex items-end">
+                      <button
+                        type="button"
+                        onClick={() => handlePlacePaperOrder(acct.account_id, acct.name)}
+                        disabled={orderBusy}
+                        className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50"
+                      >
+                        {orderBusy ? '提交中...' : `下单至 ${acct.name.slice(0, 10)}`}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
-              <div className="flex items-end">
-                <button
-                  type="button"
-                  onClick={handlePlacePaperOrder}
-                  disabled={orderBusy}
-                  className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50"
-                >
-                  {orderBusy ? '提交中...' : '模拟市价下单'}
-                </button>
-              </div>
-            </div>
-          )}
+            )
+          })}
         </div>
       ) : null}
     </div>
