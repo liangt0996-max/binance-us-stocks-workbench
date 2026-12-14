@@ -8,8 +8,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Coins,
   FolderSearch,
+  HardDrive,
   KeyRound,
   Play,
   RefreshCw,
@@ -18,12 +20,14 @@ import {
   Square,
   Terminal,
   Wallet,
+  Zap,
 } from 'lucide-react'
 import {
   binanceCryptoApi,
   type CryptoLiveStatus,
   type CryptoPaperSummary,
   type CryptoPreset,
+  type CryptoSchedulerStatus,
   type CryptoTickerItem,
   type NativePathCheckResult,
   type NativeTradingStatus,
@@ -35,6 +39,7 @@ interface Props {
 }
 
 type ExecutionChannel = 'simulate' | 'debug' | 'none'
+type EngineBackend = 'online' | 'native'
 
 const CHANNEL_META: Record<
   ExecutionChannel,
@@ -47,51 +52,72 @@ const CHANNEL_META: Record<
     activeCard: string
     btnClass: string
     startLabel: string
+    onlineStartLabel: string
   }
 > = {
   simulate: {
-    label: '原版模拟盘',
+    label: '模拟盘',
     shortLabel: '模拟盘 (simulate)',
     badge: '模拟撮合 · 零真实资金',
-    desc: '与实盘共用同一套 position_mgmt_trading/startup.py 引擎、选币因子与仓位管理，仅将最终下单切至模拟撮合通道。',
+    desc: '与实盘共用同一套选币因子与策略逻辑：本机有 BMAC 目录时直调原版 startup.py，云端空间自动用在线行情执行模拟调仓。',
     accent: 'text-emerald-300',
     activeCard: 'border-emerald-500/70 bg-emerald-950/35 text-emerald-100',
     btnClass: 'bg-emerald-600 hover:bg-emerald-500 text-white',
     startLabel: '启动原版模拟盘',
+    onlineStartLabel: '启动在线模拟盘',
   },
   debug: {
     label: '调试预演',
     shortLabel: '预演 (debug)',
     badge: '单轮信号检验 · 不发单',
-    desc: '按实盘完全一致的因子与仓位逻辑跑完一轮信号计算并打印目标仓位，不提交任何订单，适合上线前核对。',
+    desc: '按实盘完全一致的因子与策略跑完一轮信号计算并输出目标仓位，不提交真实订单，适合上线前核对。',
     accent: 'text-sky-300',
     activeCard: 'border-sky-500/70 bg-sky-950/35 text-sky-100',
     btnClass: 'bg-sky-600 hover:bg-sky-500 text-white',
-    startLabel: '启动调试预演',
+    startLabel: '启动原版调试预演',
+    onlineStartLabel: '执行在线调试预演',
   },
   none: {
     label: '币安真实实盘',
     shortLabel: '真实实盘 (none)',
     badge: '真实资金 · 币安 API 执行',
-    desc: '与模拟盘共用同一套策略与仓位引擎，唯一区别是最终订单通过您的币安 API Key 直接发往真实账户。',
+    desc: '与模拟盘共用同一套原版沧浪亭引擎与策略，唯一区别是最终订单通过您的币安 API Key 直接发往真实账户（需本机运行）。',
     accent: 'text-rose-300',
     activeCard: 'border-rose-500/70 bg-rose-950/35 text-rose-100',
     btnClass: 'bg-rose-600 hover:bg-rose-500 text-white',
     startLabel: '启动真实实盘',
+    onlineStartLabel: '启动真实实盘',
   },
+}
+
+function holdToInterval(hold: '1H' | '4H' | '1D'): '1h' | '4h' | '1d' {
+  if (hold === '1H') return '1h'
+  if (hold === '4H') return '4h'
+  return '1d'
+}
+
+function holdToHours(hold: '1H' | '4H' | '1D'): number {
+  if (hold === '1H') return 1
+  if (hold === '4H') return 4
+  return 24
 }
 
 export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   // Unified execution channel: /paper defaults to 'simulate', /binance-trade defaults to 'none'
   const [channel, setChannel] = useState<ExecutionChannel>(defaultMode === 'live' ? 'none' : 'simulate')
+  // Engine backend: auto-detected ('online' in cloud Space / when BMAC path missing, 'native' when local BMAC ready or in live mode)
+  const [engineBackend, setEngineBackend] = useState<EngineBackend>(defaultMode === 'live' ? 'native' : 'online')
+  const [autoDetectedHint, setAutoDetectedHint] = useState<string | null>(null)
+  const [showOnlineFallbackBtn, setShowOnlineFallbackBtn] = useState(false)
 
   // Core data
   const [presets, setPresets] = useState<CryptoPreset[]>([])
   const [nativeTrading, setNativeTrading] = useState<NativeTradingStatus | null>(null)
+  const [sched, setSched] = useState<CryptoSchedulerStatus | null>(null)
   const [summary, setSummary] = useState<CryptoPaperSummary | null>(null)
   const [liveStatus, setLiveStatus] = useState<CryptoLiveStatus | null>(null)
 
-  // Unified native engine parameters (shared across simulate / debug / none)
+  // Unified strategy & engine parameters (shared across online & native)
   const [rtPath, setRtPath] = useState('D:\\coin-realtime-data\\data')
   const [rtCheck, setRtCheck] = useState<NativePathCheckResult | null>(null)
   const [rtChecking, setRtChecking] = useState(false)
@@ -124,20 +150,25 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
+  const effectiveBackend: EngineBackend = channel === 'none' ? 'native' : engineBackend
+
   const refreshAll = useCallback(async () => {
     try {
-      const [prRes, ntRes, pRes, lRes, tRes] = await Promise.all([
+      const [prRes, ntRes, scRes, pRes, lRes, tRes] = await Promise.all([
         binanceCryptoApi.getPresets(),
         binanceCryptoApi.getNativeTradingStatus(),
+        binanceCryptoApi.getSchedulerStatus(),
         binanceCryptoApi.getPaperSummary(),
         binanceCryptoApi.getLiveStatus(),
         binanceCryptoApi.getTickers(marketType),
       ])
       setPresets(prRes.presets)
       setNativeTrading(ntRes)
+      setSched(scRes)
       setSummary(pRes)
       setLiveStatus(lRes)
       setTickers(tRes.tickers)
+      const effectivePath = ntRes.realtime_data_path || 'D:\\coin-realtime-data\\data'
       if (ntRes.realtime_data_path) setRtPath(ntRes.realtime_data_path)
       if (ntRes.preset_id) setPresetId(ntRes.preset_id)
       if (ntRes.hold_period === '1H' || ntRes.hold_period === '4H' || ntRes.hold_period === '1D') {
@@ -151,10 +182,31 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       if (typeof ntRes.rotation_param === 'number' && ntRes.rotation_param > 0) {
         setRotationParam(ntRes.rotation_param)
       }
+
+      // Auto-detect whether local BMAC directory is ready; if not, keep online engine ready in Cloud Space
+      if (ntRes.running) {
+        setEngineBackend('native')
+        setAutoDetectedHint('检测到本机原生引擎正在运行，已自动对齐至本机 BMAC 引擎。')
+      } else if (defaultMode !== 'live') {
+        try {
+          const chk = await binanceCryptoApi.checkNativePath(effectivePath, 'trading')
+          setRtCheck(chk)
+          if (chk.ready) {
+            setEngineBackend('native')
+            setAutoDetectedHint('已检测到本机 BMAC 数据中心就绪，默认使用原版 startup.py 引擎。')
+          } else {
+            setEngineBackend('online')
+            setAutoDetectedHint('当前环境未检测到本机 BMAC 目录（云端空间或未初始化），已自动切换为在线实时行情模拟引擎，点击即可运行。')
+          }
+        } catch {
+          setEngineBackend('online')
+          setAutoDetectedHint('当前环境无法访问本机 BMAC 目录，已自动切换为在线实时行情模拟引擎。')
+        }
+      }
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
-  }, [marketType])
+  }, [marketType, defaultMode])
 
   useEffect(() => {
     refreshAll()
@@ -197,9 +249,69 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
-  const handleStartEngine = async () => {
+  const runOnlineSimulation = async (enableLoop: boolean) => {
     setEngineBusy(true)
     setFeedback(null)
+    setShowOnlineFallbackBtn(false)
+    try {
+      const schedMode: 'paper' | 'dry_run' = channel === 'debug' ? 'dry_run' : 'paper'
+      const iv = holdToInterval(holdPeriod)
+      await binanceCryptoApi.updateSchedulerConfig({
+        enabled: enableLoop && schedMode === 'paper',
+        mode: schedMode,
+        preset_id: presetId,
+        interval: iv,
+        interval_hours: holdToHours(holdPeriod),
+        leverage: Math.min(3, Math.max(0.1, engineLev)),
+        allow_live_orders: false,
+      })
+      const runRes = await binanceCryptoApi.runSchedulerNow({
+        preset_id: presetId,
+        mode: schedMode,
+        interval: iv,
+      })
+      setSched(runRes.status)
+      const pRes = await binanceCryptoApi.getPaperSummary()
+      setSummary(pRes)
+      if (runRes.log.status === 'OK') {
+        setFeedback({
+          kind: 'ok',
+          text:
+            (enableLoop && schedMode === 'paper' ? '在线模拟盘已启动（每 ' + holdToHours(holdPeriod) + ' 小时自动轮询）并完成首轮调仓：' : '在线单轮执行完成：') +
+            runRes.log.detail,
+        })
+      } else {
+        setFeedback({ kind: 'err', text: `在线模拟执行异常：${runRes.log.detail}` })
+      }
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setEngineBusy(false)
+    }
+  }
+
+  const handleStopOnlineSimulation = async () => {
+    setEngineBusy(true)
+    setFeedback(null)
+    try {
+      const st = await binanceCryptoApi.updateSchedulerConfig({ enabled: false })
+      setSched(st)
+      setFeedback({ kind: 'ok', text: '已停止在线模拟盘定时轮询（现有模拟持仓保留）。' })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setEngineBusy(false)
+    }
+  }
+
+  const handleStartEngine = async () => {
+    if (effectiveBackend === 'online') {
+      await runOnlineSimulation(channel === 'simulate')
+      return
+    }
+    setEngineBusy(true)
+    setFeedback(null)
+    setShowOnlineFallbackBtn(false)
     try {
       const st = await binanceCryptoApi.startNativeTrading({
         realtime_data_path: rtPath,
@@ -219,13 +331,30 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         text: `已启动原生沧浪亭引擎（${CHANNEL_META[channel].shortLabel}，PID ${st.pid ?? '-'}，仓位管理：${positionStrategy}）。`,
       })
     } catch (err) {
-      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+      const rawMsg = err instanceof Error ? err.message : String(err)
+      const isCloudBlocked =
+        rawMsg.includes('Something went wrong') ||
+        rawMsg.includes('不存在') ||
+        rawMsg.includes('preprocess_1h_resample')
+      if (channel !== 'none' && isCloudBlocked) {
+        setShowOnlineFallbackBtn(true)
+        setFeedback({
+          kind: 'err',
+          text: `原生引擎启动失败（${rawMsg}）。若当前在云端空间或本机尚未初始化 BMAC 目录，可点击下方按钮立即改用「在线实时行情模拟引擎」运行。`,
+        })
+      } else {
+        setFeedback({ kind: 'err', text: rawMsg })
+      }
     } finally {
       setEngineBusy(false)
     }
   }
 
   const handleStopEngine = async () => {
+    if (effectiveBackend === 'online') {
+      await handleStopOnlineSimulation()
+      return
+    }
     setEngineBusy(true)
     setFeedback(null)
     try {
@@ -241,8 +370,14 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const handleRefreshLogs = async () => {
     try {
-      const st = await binanceCryptoApi.getNativeTradingStatus()
+      const [st, sc, pRes] = await Promise.all([
+        binanceCryptoApi.getNativeTradingStatus(),
+        binanceCryptoApi.getSchedulerStatus(),
+        binanceCryptoApi.getPaperSummary(),
+      ])
       setNativeTrading(st)
+      setSched(sc)
+      setSummary(pRes)
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
@@ -347,6 +482,22 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const meta = CHANNEL_META[channel]
   const audit = nativeTrading?.factor_audit
+  const isOnlineRunning = Boolean(sched?.enabled)
+  const isNativeRunning = Boolean(nativeTrading?.running)
+  const isCurrentEngineRunning = effectiveBackend === 'online' ? isOnlineRunning : isNativeRunning
+
+  const formattedOnlineLogs = useMemo(() => {
+    const logs = sched?.logs || []
+    if (!logs.length) {
+      return '暂无在线模拟调仓日志。点击上方「启动在线模拟盘」或「执行在线调试预演」，系统将使用在线实时行情按所选多因子策略计算目标仓位并记录执行明细。'
+    }
+    return logs
+      .map(
+        l =>
+          `[${l.time}] [${l.status}] ${l.interval} · ${l.mode} · ${l.preset_id} | 目标 ${l.target_count} 币 · 成交 ${l.executed_orders} 笔 — ${l.detail}`,
+      )
+      .join('\n')
+  }, [sched?.logs])
 
   return (
     <div className="space-y-5">
@@ -364,19 +515,23 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              模拟盘与实盘共用同一套原版沧浪亭引擎、77 项选币/仓位因子与仓位管理逻辑，唯一区别仅在于最终下单通道。
+              模拟盘与实盘共用同一套选币因子与策略逻辑：本机有 BMAC 目录时直调原版 startup.py，云端空间自动使用在线实时行情执行模拟调仓。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-                nativeTrading?.running
+                isNativeRunning || isOnlineRunning
                   ? 'border-emerald-700/70 bg-emerald-950/60 text-emerald-300'
                   : 'border-slate-700 bg-slate-800/80 text-slate-400'
               }`}
             >
               <Activity className="w-3.5 h-3.5" />
-              {nativeTrading?.running ? `引擎运行中 · PID ${nativeTrading.pid}` : '引擎未启动'}
+              {isNativeRunning
+                ? `原生引擎运行中 · PID ${nativeTrading?.pid}`
+                : isOnlineRunning
+                  ? `在线模拟盘运行中 (${sched?.interval || '1h'})`
+                  : '引擎未启动'}
             </span>
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
@@ -416,6 +571,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                 onClick={() => {
                   setChannel(ch)
                   setFeedback(null)
+                  setShowOnlineFallbackBtn(false)
                 }}
                 className={`text-left rounded-xl border p-3.5 transition-all ${
                   active
@@ -443,46 +599,104 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
         {feedback && (
           <div
-            className={`mt-4 flex items-center gap-2 rounded-lg border px-3.5 py-2.5 text-xs ${
+            className={`mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs ${
               feedback.kind === 'ok'
                 ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-200'
                 : 'border-rose-700/60 bg-rose-950/40 text-rose-200'
             }`}
           >
-            {feedback.kind === 'ok' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            ) : (
-              <AlertTriangle className="w-4 h-4 shrink-0" />
+            <div className="flex items-center gap-2">
+              {feedback.kind === 'ok' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+              )}
+              <span>{feedback.text}</span>
+            </div>
+            {showOnlineFallbackBtn && channel !== 'none' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEngineBackend('online')
+                  runOnlineSimulation(channel === 'simulate')
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-medium shrink-0"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                改用在线实时行情模拟盘立即运行
+              </button>
             )}
-            <span>{feedback.text}</span>
           </div>
         )}
       </div>
 
       {/* ===================================================================== */}
-      {/* SECTION 2: Unified Strategy, Position Mgmt & Native Engine Console    */}
+      {/* SECTION 2: Unified Strategy, Position Mgmt & Engine Console           */}
       {/* ===================================================================== */}
       <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
               <ShieldCheck className={`w-4 h-4 ${meta.accent}`} />
-              策略配置、仓位管理与原生引擎控制
+              策略配置、仓位管理与执行引擎控制
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              零修改直调原版 <code className="text-slate-200">position_mgmt_trading/startup.py</code>，选币因子与仓位管理因子启动前全量校验。
+              {effectiveBackend === 'online'
+                ? '在线实时行情模拟引擎：无需本地 BMAC 数据中心，直接拉取币安公开实时行情按所选策略自动调仓并写入下方模拟账户。'
+                : '本机原生引擎：零修改直调原版 position_mgmt_trading/startup.py，启动前全量校验选币因子与仓位管理因子。'}
             </p>
           </div>
-          {selectedPreset && (
-            <div className="text-[11px] text-slate-400 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-1.5">
-              选币因子 <span className="text-slate-200 font-medium">{selectedPreset.factor_list.length}</span> 个 ·
-              过滤 <span className="text-slate-200 font-medium">{selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}</span> 个 ·
-              偏移 <span className="text-slate-200 font-medium">{selectedPreset.offset_count}</span>
+
+          {/* Engine Backend Switcher (Paper / Debug supports Online & Native; Live is Native only) */}
+          {channel !== 'none' && (
+            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setEngineBackend('online')
+                  setShowOnlineFallbackBtn(false)
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                  effectiveBackend === 'online'
+                    ? 'bg-emerald-600/25 text-emerald-200 border border-emerald-500/40 font-medium'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                在线行情模拟（云端可用）
+              </button>
+              <button
+                type="button"
+                onClick={() => setEngineBackend('native')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                  effectiveBackend === 'native'
+                    ? 'bg-amber-600/25 text-amber-200 border border-amber-500/40 font-medium'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                本机原版 BMAC 引擎
+              </button>
             </div>
           )}
         </div>
 
-        {/* Row 1: Strategy & Position Management Controls */}
+        {autoDetectedHint && channel !== 'none' && (
+          <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span>{autoDetectedHint}</span>
+            {selectedPreset && (
+              <span className="text-slate-400">
+                选币因子 <strong className="text-slate-200">{selectedPreset.factor_list.length}</strong> 个 · 过滤{' '}
+                <strong className="text-slate-200">
+                  {selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}
+                </strong>{' '}
+                个 · 偏移 <strong className="text-slate-200">{selectedPreset.offset_count}</strong>
+              </span>
+            )}
+          </div>
+        )}
+
+        {/* Row 1: Unified Strategy & Position Management Controls */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
           <div>
             <label className="block text-slate-400 mb-1">选币策略预设</label>
@@ -538,8 +752,8 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </div>
         </div>
 
-        {/* Optional Rotation Factor row */}
-        {positionStrategy === 'RotationStrategy' && (
+        {/* Optional Rotation Factor row (when native RotationStrategy selected) */}
+        {effectiveBackend === 'native' && positionStrategy === 'RotationStrategy' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-indigo-800/50 bg-indigo-950/25 p-3 text-xs">
             <div>
               <label className="block text-indigo-200 mb-1">仓位轮动因子 (rotation_factor)</label>
@@ -569,43 +783,45 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </div>
         )}
 
-        {/* Row 2: BMAC Local Realtime Data Center Path */}
-        <div className="space-y-2 text-xs">
-          <label className="block text-slate-400">
-            本机 BMAC 实时数据中心目录 (<code className="text-slate-300">realtime_data_path</code>，需含{' '}
-            <code className="text-slate-300">preprocess_1h_resample/</code> 与{' '}
-            <code className="text-slate-300">exginfo/</code>)
-          </label>
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={rtPath}
-              onChange={e => setRtPath(e.target.value)}
-              placeholder="例如 D:\coin-realtime-data\data 或 /data/coin-realtime-data/data"
-              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono text-xs"
-            />
-            <button
-              type="button"
-              onClick={handleCheckPath}
-              disabled={rtChecking}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-50"
-            >
-              <FolderSearch className="w-3.5 h-3.5" />
-              {rtChecking ? '检测中...' : '检测数据中心目录'}
-            </button>
-          </div>
-          {rtCheck && (
-            <div
-              className={`rounded-lg border px-3 py-2 text-[11px] ${
-                rtCheck.ready
-                  ? 'border-emerald-700/60 bg-emerald-950/35 text-emerald-200'
-                  : 'border-amber-700/60 bg-amber-950/35 text-amber-200'
-              }`}
-            >
-              {rtCheck.summary}
+        {/* Row 2: BMAC Local Realtime Data Center Path (only in native mode) */}
+        {effectiveBackend === 'native' && (
+          <div className="space-y-2 text-xs">
+            <label className="block text-slate-400">
+              本机 BMAC 实时数据中心目录 (<code className="text-slate-300">realtime_data_path</code>，需含{' '}
+              <code className="text-slate-300">preprocess_1h_resample/</code> 与{' '}
+              <code className="text-slate-300">exginfo/</code>)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={rtPath}
+                onChange={e => setRtPath(e.target.value)}
+                placeholder="例如 D:\coin-realtime-data\data 或 /data/coin-realtime-data/data"
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono text-xs"
+              />
+              <button
+                type="button"
+                onClick={handleCheckPath}
+                disabled={rtChecking}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-50"
+              >
+                <FolderSearch className="w-3.5 h-3.5" />
+                {rtChecking ? '检测中...' : '检测数据中心目录'}
+              </button>
             </div>
-          )}
-        </div>
+            {rtCheck && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-[11px] ${
+                  rtCheck.ready
+                    ? 'border-emerald-700/60 bg-emerald-950/35 text-emerald-200'
+                    : 'border-amber-700/60 bg-amber-950/35 text-amber-200'
+                }`}
+              >
+                {rtCheck.summary}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Real-trading confirmation guard (only when channel === 'none') */}
         {channel === 'none' && (
@@ -629,21 +845,39 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             <button
               type="button"
               onClick={handleStartEngine}
-              disabled={engineBusy || nativeTrading?.running}
+              disabled={engineBusy || (effectiveBackend === 'native' && isNativeRunning)}
               className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${meta.btnClass}`}
             >
               <Play className="w-3.5 h-3.5" />
-              {engineBusy ? '启动中...' : meta.startLabel}
+              {engineBusy
+                ? '执行中...'
+                : effectiveBackend === 'online'
+                  ? meta.onlineStartLabel
+                  : meta.startLabel}
             </button>
+
+            {effectiveBackend === 'online' && channel === 'simulate' && isOnlineRunning && (
+              <button
+                type="button"
+                onClick={() => runOnlineSimulation(true)}
+                disabled={engineBusy}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-emerald-700/60 bg-emerald-950/40 hover:bg-emerald-900/40 text-emerald-200 disabled:opacity-50"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                立即再调仓一次
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleStopEngine}
-              disabled={engineBusy || !nativeTrading?.running}
+              disabled={engineBusy || !isCurrentEngineRunning}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
             >
               <Square className="w-3.5 h-3.5" />
-              停止进程
+              {effectiveBackend === 'online' ? '停止定时轮询' : '停止进程'}
             </button>
+
             <button
               type="button"
               onClick={handleRefreshLogs}
@@ -654,7 +888,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             </button>
           </div>
 
-          {audit && (
+          {effectiveBackend === 'native' && audit && (
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <span
                 className={`px-2 py-0.5 rounded-full border ${
@@ -663,34 +897,42 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     : 'border-rose-700/60 bg-rose-950/40 text-rose-300'
                 }`}
               >
-                {audit.all_present ? '因子零遗漏校验通过' : `缺失 ${(audit.missing_items?.length ?? 0)} 项`}
+                {audit.all_present ? '因子零遗漏校验通过' : `缺失 ${audit.missing_items?.length ?? 0} 项`}
               </span>
               <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
-                选币因子 {(audit.coin_factors?.length ?? 0)}
+                选币因子 {audit.coin_factors?.length ?? 0}
               </span>
               <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
-                仓位因子 {(audit.position_factors?.length ?? 0)}
+                仓位因子 {audit.position_factors?.length ?? 0}
               </span>
             </div>
           )}
         </div>
 
-        {/* Live Subprocess Log Viewer */}
+        {/* Unified Live Log Viewer */}
         <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
           <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <Terminal className="w-3.5 h-3.5 text-slate-500" />
-              原生引擎实时日志（运行中每 3 秒自动刷新）
+              {effectiveBackend === 'online'
+                ? '在线实时行情模拟盘执行日志'
+                : '原生引擎实时日志（运行中每 3 秒自动刷新）'}
             </span>
             <span>
-              {nativeTrading?.started_at ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC` : '尚未启动'}
-              {nativeTrading?.exit_code !== null && nativeTrading?.exit_code !== undefined
-                ? ` · 退出码 ${nativeTrading.exit_code}`
-                : ''}
+              {effectiveBackend === 'online'
+                ? sched?.last_run_at
+                  ? `最近执行：${sched.last_run_at}`
+                  : '尚未执行'
+                : nativeTrading?.started_at
+                  ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC`
+                  : '尚未启动'}
             </span>
           </div>
           <pre className="p-3 text-[11px] leading-relaxed text-slate-300 font-mono max-h-60 overflow-y-auto whitespace-pre-wrap">
-            {nativeTrading?.logs_tail?.trim() || '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
+            {effectiveBackend === 'online'
+              ? formattedOnlineLogs
+              : nativeTrading?.logs_tail?.trim() ||
+                '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
           </pre>
         </div>
       </div>
@@ -937,7 +1179,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             <div className="overflow-x-auto">
               {!summary?.positions.length ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  当前无模拟持仓。启动上方「原版模拟盘」后，系统将按所选策略与仓位管理自动调仓。
+                  当前无模拟持仓。点击上方「启动在线模拟盘」或「启动原版模拟盘」，系统将按所选策略自动调仓。
                 </div>
               ) : (
                 <table className="w-full text-xs text-left">
