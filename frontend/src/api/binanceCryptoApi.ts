@@ -187,6 +187,7 @@ export interface CryptoPaperTrade {
 }
 
 export interface CryptoPaperSummary {
+  account_id?: string
   initial_usdt: number
   cash_usdt: number
   equity_usdt: number
@@ -204,6 +205,49 @@ export interface CryptoPaperSummary {
   positions: CryptoPaperPosition[]
   trades: CryptoPaperTrade[]
   updated_at: string
+}
+
+export interface CryptoPaperAccountOverview {
+  account_id: string
+  name: string
+  preset_id: string
+  interval: '1h' | '4h' | '1d'
+  leverage: number
+  initial_usdt: number
+  created_at?: string
+  equity_usdt: number
+  cash_usdt: number
+  unrealized_pnl_usdt: number
+  realized_pnl_usdt: number
+  total_fees_usdt: number
+  total_return_pct: number
+  positions_count: number
+  trades_count: number
+  net_exposure_usdt: number
+  gross_exposure_usdt: number
+  updated_at: string
+  running: boolean
+  mode: string
+  last_run_at: string | null
+  last_status: string
+  last_message: string
+}
+
+export interface CryptoPaperAccountsResponse {
+  accounts: CryptoPaperAccountOverview[]
+  totals: {
+    account_count: number
+    running_count: number
+    initial_usdt: number
+    equity_usdt: number
+    cash_usdt: number
+    unrealized_pnl_usdt: number
+    realized_pnl_usdt: number
+    total_fees_usdt: number
+    total_return_pct: number
+    positions_count: number
+    trades_count: number
+  }
 }
 
 export interface CryptoLiveStatus {
@@ -260,7 +304,6 @@ export interface BridgeAuditResult {
   checks: Array<{ item: string; status: 'PASS' | 'WARN' | 'FAIL'; detail: string }>
 }
 
-
 export interface LiveReconcileDiffResult {
   configured: boolean
   equity_usdt: number
@@ -308,6 +351,7 @@ export interface CryptoPortfolioResult {
 }
 
 export interface CryptoSchedulerStatus {
+  account_id?: string
   enabled: boolean
   worker_alive: boolean
   mode: 'paper' | 'dry_run' | 'live'
@@ -321,6 +365,7 @@ export interface CryptoSchedulerStatus {
   last_message: string
   logs: Array<{
     time: string
+    account_id?: string
     preset_id: string
     interval?: string
     mode: string
@@ -347,7 +392,6 @@ export interface CryptoEnvDiagnostics {
   local_launch_hint: string
   launcher_scripts_present: boolean
 }
-
 
 export interface NativePathCheckResult {
   exists: boolean
@@ -448,8 +492,32 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getPaperSummary: () => fetchJson<CryptoPaperSummary>('/api/binance/crypto/paper/summary'),
+  listPaperAccounts: () => fetchJson<CryptoPaperAccountsResponse>('/api/binance/crypto/paper/accounts'),
+  createPaperAccount: (payload: {
+    preset_id: string
+    name?: string
+    interval?: '1h' | '4h' | '1d'
+    leverage?: number
+    initial_usdt?: number
+    account_id?: string
+  }) =>
+    fetchJson<{ account: CryptoPaperAccountOverview; summary: CryptoPaperSummary }>(
+      '/api/binance/crypto/paper/accounts',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
+  deletePaperAccount: (accountId: string) =>
+    fetchJson<{ deleted: string }>(`/api/binance/crypto/paper/accounts/${encodeURIComponent(accountId)}`, {
+      method: 'DELETE',
+    }),
+  getPaperSummary: (accountId = 'default') =>
+    fetchJson<CryptoPaperSummary>(
+      `/api/binance/crypto/paper/summary?account_id=${encodeURIComponent(accountId)}`,
+    ),
   placePaperOrder: (payload: {
+    account_id?: string
     symbol: string
     market_type: 'swap' | 'spot'
     side: 'BUY' | 'SELL'
@@ -464,6 +532,7 @@ export const binanceCryptoApi = {
       body: JSON.stringify(payload),
     }),
   rebalancePaper: (payload: {
+    account_id?: string
     target_weights: Record<string, number>
     market_type: 'swap' | 'spot'
     leverage?: number
@@ -478,10 +547,10 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  resetPaper: (initialUsdt = 10000) =>
+  resetPaper: (initialUsdt = 10000, accountId = 'default') =>
     fetchJson<CryptoPaperSummary>('/api/binance/crypto/paper/reset', {
       method: 'POST',
-      body: JSON.stringify({ initial_usdt: initialUsdt }),
+      body: JSON.stringify({ initial_usdt: initialUsdt, account_id: accountId }),
     }),
   getLiveStatus: () => fetchJson<CryptoLiveStatus>('/api/binance/crypto/live/status'),
   saveLiveConfig: (payload: {
@@ -572,8 +641,12 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getSchedulerStatus: () => fetchJson<CryptoSchedulerStatus>('/api/binance/crypto/scheduler/status'),
+  getSchedulerStatus: (accountId = 'default') =>
+    fetchJson<CryptoSchedulerStatus>(
+      `/api/binance/crypto/scheduler/status?account_id=${encodeURIComponent(accountId)}`,
+    ),
   updateSchedulerConfig: (payload: {
+    account_id?: string
     enabled?: boolean
     mode?: 'paper' | 'dry_run' | 'live'
     preset_id?: string
@@ -586,7 +659,13 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  runSchedulerNow: (payload?: { preset_id?: string; mode?: 'paper' | 'dry_run' | 'live'; interval?: '1h' | '4h' | '1d' }) =>
+  runSchedulerNow: (payload?: {
+    account_id?: string
+    preset_id?: string
+    mode?: 'paper' | 'dry_run' | 'live'
+    interval?: '1h' | '4h' | '1d'
+    leverage?: number
+  }) =>
     fetchJson<{ log: CryptoSchedulerStatus['logs'][number]; status: CryptoSchedulerStatus }>(
       '/api/binance/crypto/scheduler/run-now',
       {

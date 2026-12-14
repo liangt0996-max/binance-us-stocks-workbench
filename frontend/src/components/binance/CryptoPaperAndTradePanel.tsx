@@ -13,18 +13,23 @@ import {
   FolderSearch,
   HardDrive,
   KeyRound,
+  Layers,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
   Square,
   Terminal,
+  Trash2,
   Wallet,
   Zap,
 } from 'lucide-react'
 import {
   binanceCryptoApi,
   type CryptoLiveStatus,
+  type CryptoPaperAccountOverview,
+  type CryptoPaperAccountsResponse,
   type CryptoPaperSummary,
   type CryptoPreset,
   type CryptoSchedulerStatus,
@@ -41,6 +46,7 @@ interface Props {
 
 type ExecutionChannel = 'simulate' | 'debug' | 'none'
 type EngineBackend = 'online' | 'native'
+type ViewScope = 'single' | 'all'
 
 const CHANNEL_META: Record<
   ExecutionChannel,
@@ -97,10 +103,24 @@ function holdToInterval(hold: '1H' | '4H' | '1D'): '1h' | '4h' | '1d' {
   return '1d'
 }
 
+function intervalToHold(iv?: string): '1H' | '4H' | '1D' {
+  const s = (iv || '1h').toLowerCase()
+  if (s === '4h') return '4H'
+  if (s === '1d') return '1D'
+  return '1H'
+}
+
 function holdToHours(hold: '1H' | '4H' | '1D'): number {
   if (hold === '1H') return 1
   if (hold === '4H') return 4
   return 24
+}
+
+function shortPresetLabel(presets: CryptoPreset[], presetId: string): string {
+  const found = presets.find(p => p.id === presetId)
+  if (!found) return presetId
+  // Strip verbose parenthetical subtitle for crisp tab labels
+  return found.name.split('·')[0].trim()
 }
 
 export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
@@ -110,6 +130,18 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [engineBackend, setEngineBackend] = useState<EngineBackend>(defaultMode === 'live' ? 'native' : 'online')
   const [autoDetectedHint, setAutoDetectedHint] = useState<string | null>(null)
   const [showOnlineFallbackBtn, setShowOnlineFallbackBtn] = useState(false)
+
+  // Multi-strategy isolated sub-account state
+  const [accountsData, setAccountsData] = useState<CryptoPaperAccountsResponse | null>(null)
+  const [activeAccountId, setActiveAccountId] = useState<string>('default')
+  const [viewScope, setViewScope] = useState<ViewScope>('single')
+  const [showCreateAccount, setShowCreateAccount] = useState(false)
+  const [createBusy, setCreateBusy] = useState(false)
+  const [newAcctPresetId, setNewAcctPresetId] = useState('crypto_75107_xiangdongliu')
+  const [newAcctHold, setNewAcctHold] = useState<'1H' | '4H' | '1D'>('1H')
+  const [newAcctLev, setNewAcctLev] = useState(1.0)
+  const [newAcctInitial, setNewAcctInitial] = useState(10000)
+  const [newAcctName, setNewAcctName] = useState('')
 
   // Core data
   const [presets, setPresets] = useState<CryptoPreset[]>([])
@@ -125,7 +157,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [summary, setSummary] = useState<CryptoPaperSummary | null>(null)
   const [liveStatus, setLiveStatus] = useState<CryptoLiveStatus | null>(null)
 
-  // Unified strategy & engine parameters (shared across online & native)
+  // Unified strategy & engine parameters (scoped to activeAccountId in online mode)
   const [rtPath, setRtPath] = useState('D:\\coin-realtime-data\\data')
   const [rtCheck, setRtCheck] = useState<NativePathCheckResult | null>(null)
   const [rtChecking, setRtChecking] = useState(false)
@@ -160,33 +192,63 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const effectiveBackend: EngineBackend = channel === 'none' ? 'native' : engineBackend
 
+  const accounts: CryptoPaperAccountOverview[] = useMemo(
+    () => accountsData?.accounts || [],
+    [accountsData],
+  )
+
+  const activeAccount = useMemo(
+    () => accounts.find(a => a.account_id === activeAccountId) || accounts[0] || null,
+    [accounts, activeAccountId],
+  )
+
+  const loadAccountDetail = useCallback(async (aid: string) => {
+    const [scRes, pRes] = await Promise.all([
+      binanceCryptoApi.getSchedulerStatus(aid),
+      binanceCryptoApi.getPaperSummary(aid),
+    ])
+    setSched(scRes)
+    setSummary(pRes)
+    if (scRes.preset_id) setPresetId(scRes.preset_id)
+    if (scRes.interval) setHoldPeriod(intervalToHold(scRes.interval))
+    if (typeof scRes.leverage === 'number' && scRes.leverage > 0) setEngineLev(scRes.leverage)
+  }, [])
+
   const refreshAll = useCallback(async () => {
     try {
-      const [prRes, ntRes, bmacRes, scRes, pRes, lRes, tRes] = await Promise.all([
+      const [prRes, ntRes, bmacRes, acctsRes, scRes, pRes, lRes, tRes] = await Promise.all([
         binanceCryptoApi.getPresets(),
         binanceCryptoApi.getNativeTradingStatus(),
         binanceCryptoApi.getNativeBmacStatus(),
-        binanceCryptoApi.getSchedulerStatus(),
-        binanceCryptoApi.getPaperSummary(),
+        binanceCryptoApi.listPaperAccounts(),
+        binanceCryptoApi.getSchedulerStatus(activeAccountId),
+        binanceCryptoApi.getPaperSummary(activeAccountId),
         binanceCryptoApi.getLiveStatus(),
         binanceCryptoApi.getTickers(marketType),
       ])
       setPresets(prRes.presets)
       setNativeTrading(ntRes)
       setBmacStatus(bmacRes)
+      setAccountsData(acctsRes)
       if (bmacRes.storage_path) setBmacStoragePath(prev => prev || bmacRes.storage_path)
       if (bmacRes.proxy) setBmacProxy(prev => prev || bmacRes.proxy)
       setSched(scRes)
       setSummary(pRes)
       setLiveStatus(lRes)
       setTickers(tRes.tickers)
+
       const effectivePath = ntRes.realtime_data_path || 'D:\\coin-realtime-data\\data'
       if (ntRes.realtime_data_path) setRtPath(ntRes.realtime_data_path)
-      if (ntRes.preset_id) setPresetId(ntRes.preset_id)
-      if (ntRes.hold_period === '1H' || ntRes.hold_period === '4H' || ntRes.hold_period === '1D') {
+      // Prefer active account's scheduler settings in online paper mode
+      if (scRes.preset_id) setPresetId(scRes.preset_id)
+      else if (ntRes.preset_id) setPresetId(ntRes.preset_id)
+      if (scRes.interval) setHoldPeriod(intervalToHold(scRes.interval))
+      else if (ntRes.hold_period === '1H' || ntRes.hold_period === '4H' || ntRes.hold_period === '1D') {
         setHoldPeriod(ntRes.hold_period)
       }
-      if (typeof ntRes.leverage === 'number' && ntRes.leverage > 0) setEngineLev(ntRes.leverage)
+      if (typeof scRes.leverage === 'number' && scRes.leverage > 0) setEngineLev(scRes.leverage)
+      else if (typeof ntRes.leverage === 'number' && ntRes.leverage > 0) setEngineLev(ntRes.leverage)
+
       if (ntRes.position_strategy === 'RotationStrategy' || ntRes.position_strategy === 'FixedRatioStrategy') {
         setPositionStrategy(ntRes.position_strategy)
       }
@@ -208,7 +270,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             setAutoDetectedHint('已检测到本机 BMAC 数据中心就绪，默认使用原版 startup.py 引擎。')
           } else {
             setEngineBackend('online')
-            setAutoDetectedHint('当前环境未检测到本机 BMAC 目录（云端空间或未初始化），已自动切换为在线实时行情模拟引擎，点击即可运行。')
+            setAutoDetectedHint('当前环境未检测到本机 BMAC 目录（云端空间或未初始化），已自动切换为在线实时行情模拟引擎，支持多策略独立分账运行。')
           }
         } catch {
           setEngineBackend('online')
@@ -218,7 +280,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
-  }, [marketType, defaultMode])
+  }, [marketType, defaultMode, activeAccountId])
 
   useEffect(() => {
     refreshAll()
@@ -251,6 +313,69 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     () => tickers.find(t => t.symbol === selectedSymbol) || tickers[0] || null,
     [tickers, selectedSymbol],
   )
+
+  const handleSelectAccount = async (aid: string) => {
+    setActiveAccountId(aid)
+    setViewScope('single')
+    setFeedback(null)
+    try {
+      await loadAccountDetail(aid)
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    }
+  }
+
+  const handleCreateAccount = async () => {
+    setCreateBusy(true)
+    setFeedback(null)
+    try {
+      const iv = holdToInterval(newAcctHold)
+      const autoName = `${shortPresetLabel(presets, newAcctPresetId)} · ${newAcctHold}`
+      const res = await binanceCryptoApi.createPaperAccount({
+        preset_id: newAcctPresetId,
+        name: newAcctName.trim() || autoName,
+        interval: iv,
+        leverage: Math.min(5, Math.max(0.1, Number(newAcctLev) || 1)),
+        initial_usdt: Math.max(100, Number(newAcctInitial) || 10000),
+      })
+      const newAid = res.account.account_id
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
+      setActiveAccountId(newAid)
+      setViewScope('single')
+      setShowCreateAccount(false)
+      setNewAcctName('')
+      await loadAccountDetail(newAid)
+      setFeedback({
+        kind: 'ok',
+        text: `已创建独立策略子账户「${res.account.name}」（初始 ${res.account.initial_usdt.toLocaleString()} USDT），持仓与成交将完全独立记录。`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setCreateBusy(false)
+    }
+  }
+
+  const handleDeleteAccount = async (aid: string, name: string) => {
+    if (aid === 'default') return
+    setOrderBusy(true)
+    setFeedback(null)
+    try {
+      await binanceCryptoApi.deletePaperAccount(aid)
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
+      if (activeAccountId === aid) {
+        setActiveAccountId('default')
+        await loadAccountDetail('default')
+      }
+      setFeedback({ kind: 'ok', text: `已删除策略子账户「${name}」及其独立账本与定时任务。` })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setOrderBusy(false)
+    }
+  }
 
   const handleStartBmac = async () => {
     setBmacBusy(true)
@@ -314,32 +439,42 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     try {
       const schedMode: 'paper' | 'dry_run' = channel === 'debug' ? 'dry_run' : 'paper'
       const iv = holdToInterval(holdPeriod)
+      const lev = Math.min(5, Math.max(0.1, engineLev))
       await binanceCryptoApi.updateSchedulerConfig({
+        account_id: activeAccountId,
         enabled: enableLoop && schedMode === 'paper',
         mode: schedMode,
         preset_id: presetId,
         interval: iv,
         interval_hours: holdToHours(holdPeriod),
-        leverage: Math.min(3, Math.max(0.1, engineLev)),
+        leverage: lev,
         allow_live_orders: false,
       })
       const runRes = await binanceCryptoApi.runSchedulerNow({
+        account_id: activeAccountId,
         preset_id: presetId,
         mode: schedMode,
         interval: iv,
+        leverage: lev,
       })
       setSched(runRes.status)
-      const pRes = await binanceCryptoApi.getPaperSummary()
+      const [pRes, acctsRes] = await Promise.all([
+        binanceCryptoApi.getPaperSummary(activeAccountId),
+        binanceCryptoApi.listPaperAccounts(),
+      ])
       setSummary(pRes)
+      setAccountsData(acctsRes)
+      const acctLabel = activeAccount?.name || activeAccountId
       if (runRes.log.status === 'OK') {
         setFeedback({
           kind: 'ok',
           text:
-            (enableLoop && schedMode === 'paper' ? '在线模拟盘已启动（每 ' + holdToHours(holdPeriod) + ' 小时自动轮询）并完成首轮调仓：' : '在线单轮执行完成：') +
-            runRes.log.detail,
+            (enableLoop && schedMode === 'paper'
+              ? `【${acctLabel}】在线模拟盘已启动（每 ${holdToHours(holdPeriod)} 小时自动轮询）并完成首轮调仓：`
+              : `【${acctLabel}】在线单轮执行完成：`) + runRes.log.detail,
         })
       } else {
-        setFeedback({ kind: 'err', text: `在线模拟执行异常：${runRes.log.detail}` })
+        setFeedback({ kind: 'err', text: `【${acctLabel}】在线模拟执行异常：${runRes.log.detail}` })
       }
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -352,9 +487,17 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     setEngineBusy(true)
     setFeedback(null)
     try {
-      const st = await binanceCryptoApi.updateSchedulerConfig({ enabled: false })
+      const st = await binanceCryptoApi.updateSchedulerConfig({
+        account_id: activeAccountId,
+        enabled: false,
+      })
       setSched(st)
-      setFeedback({ kind: 'ok', text: '已停止在线模拟盘定时轮询（现有模拟持仓保留）。' })
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
+      setFeedback({
+        kind: 'ok',
+        text: `已停止【${activeAccount?.name || activeAccountId}】定时轮询（现有模拟持仓保留，不影响其他策略子账户）。`,
+      })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     } finally {
@@ -428,14 +571,16 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const handleRefreshLogs = async () => {
     try {
-      const [st, sc, pRes] = await Promise.all([
+      const [st, sc, pRes, acctsRes] = await Promise.all([
         binanceCryptoApi.getNativeTradingStatus(),
-        binanceCryptoApi.getSchedulerStatus(),
-        binanceCryptoApi.getPaperSummary(),
+        binanceCryptoApi.getSchedulerStatus(activeAccountId),
+        binanceCryptoApi.getPaperSummary(activeAccountId),
+        binanceCryptoApi.listPaperAccounts(),
       ])
       setNativeTrading(st)
       setSched(sc)
       setSummary(pRes)
+      setAccountsData(acctsRes)
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     }
@@ -448,6 +593,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       const amt = Number(notionalUsdt)
       if (!Number.isFinite(amt) || amt <= 0) throw new Error('请输入大于 0 的下单金额 (USDT)')
       const res = await binanceCryptoApi.placePaperOrder({
+        account_id: activeAccountId,
         symbol: selectedSymbol,
         market_type: marketType,
         side,
@@ -457,9 +603,11 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         note: `Web ${marketType === 'swap' ? 'U本位合约' : '现货'} 模拟练习下单`,
       })
       setSummary(res.summary)
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `模拟单已成交：${res.trade.side} ${res.trade.symbol} ${res.trade.qty} @ ${res.trade.price}（金额 ${res.trade.notional_usdt} USDT）`,
+        text: `【${activeAccount?.name || activeAccountId}】模拟单已成交：${res.trade.side} ${res.trade.symbol} ${res.trade.qty} @ ${res.trade.price}（金额 ${res.trade.notional_usdt} USDT）`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -473,6 +621,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     setFeedback(null)
     try {
       const res = await binanceCryptoApi.placePaperOrder({
+        account_id: activeAccountId,
         symbol,
         market_type: mkt,
         side: posSide === 'LONG' ? 'SELL' : 'BUY',
@@ -481,9 +630,11 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         note: '一键平仓',
       })
       setSummary(res.summary)
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `已平仓 ${symbol}（实现盈亏 ${res.trade.realized_pnl_usdt >= 0 ? '+' : ''}${res.trade.realized_pnl_usdt} USDT）`,
+        text: `【${activeAccount?.name || activeAccountId}】已平仓 ${symbol}（实现盈亏 ${res.trade.realized_pnl_usdt >= 0 ? '+' : ''}${res.trade.realized_pnl_usdt} USDT）`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -496,9 +647,15 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     setOrderBusy(true)
     setFeedback(null)
     try {
-      const res = await binanceCryptoApi.resetPaper(10000)
+      const initAmt = activeAccount?.initial_usdt || 10000
+      const res = await binanceCryptoApi.resetPaper(initAmt, activeAccountId)
       setSummary(res)
-      setFeedback({ kind: 'ok', text: '模拟账户已重置为 10,000 USDT。' })
+      const acctsRes = await binanceCryptoApi.listPaperAccounts()
+      setAccountsData(acctsRes)
+      setFeedback({
+        kind: 'ok',
+        text: `【${activeAccount?.name || activeAccountId}】模拟账户已重置为 ${initAmt.toLocaleString()} USDT（其他策略子账户不受影响）。`,
+      })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     } finally {
@@ -543,11 +700,12 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const isOnlineRunning = Boolean(sched?.enabled)
   const isNativeRunning = Boolean(nativeTrading?.running)
   const isCurrentEngineRunning = effectiveBackend === 'online' ? isOnlineRunning : isNativeRunning
+  const totalRunningCount = accountsData?.totals?.running_count ?? (isOnlineRunning ? 1 : 0)
 
   const formattedOnlineLogs = useMemo(() => {
     const logs = sched?.logs || []
     if (!logs.length) {
-      return '暂无在线模拟调仓日志。点击上方「启动在线模拟盘」或「执行在线调试预演」，系统将使用在线实时行情按所选多因子策略计算目标仓位并记录执行明细。'
+      return `暂无【${activeAccount?.name || activeAccountId}】的在线模拟调仓日志。点击上方「启动在线模拟盘」或「执行在线调试预演」，系统将仅向当前策略子账户写入持仓与日志。`
     }
     return logs
       .map(
@@ -555,7 +713,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           `[${l.time}] [${l.status}] ${l.interval} · ${l.mode} · ${l.preset_id} | 目标 ${l.target_count} 币 · 成交 ${l.executed_orders} 笔 — ${l.detail}`,
       )
       .join('\n')
-  }, [sched?.logs])
+  }, [sched?.logs, activeAccount?.name, activeAccountId])
 
   return (
     <div className="space-y-5">
@@ -573,13 +731,13 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              模拟盘与实盘共用同一套选币因子与策略逻辑：本机有 BMAC 目录时直调原版 startup.py，云端空间自动使用在线实时行情执行模拟调仓。
+              模拟盘与实盘共用同一套选币因子与策略逻辑：每个模拟策略独立分账（独立持仓、盈亏、成交与日志），互不覆盖。
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
-                isNativeRunning || isOnlineRunning
+                isNativeRunning || totalRunningCount > 0
                   ? 'border-emerald-700/70 bg-emerald-950/60 text-emerald-300'
                   : 'border-slate-700 bg-slate-800/80 text-slate-400'
               }`}
@@ -587,8 +745,8 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               <Activity className="w-3.5 h-3.5" />
               {isNativeRunning
                 ? `原生引擎运行中 · PID ${nativeTrading?.pid}`
-                : isOnlineRunning
-                  ? `在线模拟盘运行中 (${sched?.interval || '1h'})`
+                : totalRunningCount > 0
+                  ? `在线模拟运行中 · ${totalRunningCount} 个策略`
                   : '引擎未启动'}
             </span>
             <span
@@ -689,429 +847,774 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       </div>
 
       {/* ===================================================================== */}
-      {/* SECTION 2: Unified Strategy, Position Mgmt & Engine Console           */}
+      {/* MULTI-STRATEGY ISOLATED SUB-ACCOUNT SWITCHER BAR (Paper / Debug)      */}
       {/* ===================================================================== */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <ShieldCheck className={`w-4 h-4 ${meta.accent}`} />
-              策略配置、仓位管理与执行引擎控制
-            </h3>
-            <p className="text-xs text-slate-400 mt-0.5">
-              {effectiveBackend === 'online'
-                ? '在线实时行情模拟引擎：无需本地 BMAC 数据中心，直接拉取币安公开实时行情按所选策略自动调仓并写入下方模拟账户。'
-                : '本机原生引擎：零修改直调原版 position_mgmt_trading/startup.py，启动前全量校验选币因子与仓位管理因子。'}
-            </p>
-          </div>
-
-          {/* Engine Backend Switcher (Paper / Debug supports Online & Native; Live is Native only) */}
-          {channel !== 'none' && (
-            <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => {
-                  setEngineBackend('online')
-                  setShowOnlineFallbackBtn(false)
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
-                  effectiveBackend === 'online'
-                    ? 'bg-emerald-600/25 text-emerald-200 border border-emerald-500/40 font-medium'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                在线行情模拟（云端可用）
-              </button>
-              <button
-                type="button"
-                onClick={() => setEngineBackend('native')}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
-                  effectiveBackend === 'native'
-                    ? 'bg-amber-600/25 text-amber-200 border border-amber-500/40 font-medium'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <HardDrive className="w-3.5 h-3.5" />
-                本机原版 BMAC 引擎
-              </button>
-            </div>
-          )}
-        </div>
-
-        {autoDetectedHint && channel !== 'none' && (
-          <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-            <span>{autoDetectedHint}</span>
-            {selectedPreset && (
-              <span className="text-slate-400">
-                选币因子 <strong className="text-slate-200">{selectedPreset.factor_list.length}</strong> 个 · 过滤{' '}
-                <strong className="text-slate-200">
-                  {selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}
-                </strong>{' '}
-                个 · 偏移 <strong className="text-slate-200">{selectedPreset.offset_count}</strong>
+      {channel !== 'none' && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-400" />
+              <span className="text-sm font-semibold text-white">多策略独立模拟账户</span>
+              <span className="text-[11px] text-slate-400">
+                每个策略拥有独立持仓、现金、盈亏、成交与日志，切换即分账查看
               </span>
-            )}
-          </div>
-        )}
-
-        {/* Row 1: Unified Strategy & Position Management Controls */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-          <div>
-            <label className="block text-slate-400 mb-1">选币策略预设</label>
-            <select
-              value={presetId}
-              onChange={e => setPresetId(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              {presets.map(p => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">K 线与调仓周期 (hold_period)</label>
-            <select
-              value={holdPeriod}
-              onChange={e => setHoldPeriod(e.target.value as '1H' | '4H' | '1D')}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              <option value="1H">1H（1 小时线）</option>
-              <option value="4H">4H（4 小时线）</option>
-              <option value="1D">1D（日线）</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">账户总杠杆 (leverage)</label>
-            <input
-              type="number"
-              min={0.1}
-              max={5}
-              step={0.1}
-              value={engineLev}
-              onChange={e => setEngineLev(Number(e.target.value) || 1)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            />
-          </div>
-
-          <div>
-            <label className="block text-slate-400 mb-1">仓位管理模式 (position_strategy)</label>
-            <select
-              value={positionStrategy}
-              onChange={e => setPositionStrategy(e.target.value as 'FixedRatioStrategy' | 'RotationStrategy')}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
-            >
-              <option value="FixedRatioStrategy">FixedRatioStrategy（固定比例仓位）</option>
-              <option value="RotationStrategy">RotationStrategy（因子轮动仓位）</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Optional Rotation Factor row (when native RotationStrategy selected) */}
-        {effectiveBackend === 'native' && positionStrategy === 'RotationStrategy' && (
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-indigo-800/50 bg-indigo-950/25 p-3 text-xs">
-            <div>
-              <label className="block text-indigo-200 mb-1">仓位轮动因子 (rotation_factor)</label>
-              <select
-                value={rotationFactor}
-                onChange={e => setRotationFactor(e.target.value)}
-                className="w-full rounded-lg border border-indigo-700/60 bg-slate-950 px-3 py-2 text-slate-100"
-              >
-                <option value="PctChange">PctChange（涨跌幅动量）</option>
-                <option value="Bias">Bias（均线乖离率）</option>
-                <option value="Momentum">Momentum（区间动量）</option>
-                <option value="Volatility">Volatility（波动率）</option>
-              </select>
             </div>
-            <div>
-              <label className="block text-indigo-200 mb-1">轮动因子窗口参数 (rotation_param)</label>
-              <input
-                type="number"
-                min={2}
-                max={720}
-                step={1}
-                value={rotationParam}
-                onChange={e => setRotationParam(Math.max(2, Number(e.target.value) || 24))}
-                className="w-full rounded-lg border border-indigo-700/60 bg-slate-950 px-3 py-2 text-slate-100"
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Row 2: Managed BMAC Real-Time Data Center v1.1.12 + Path Link (only in native mode) */}
-        {effectiveBackend === 'native' && (
-          <div className="space-y-3 text-xs">
-            {bmacStatus?.framework_present && (
-              <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-slate-100">BMAC 实时数据中心 (v1.1.12 原版)</span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full border text-[11px] ${
-                        bmacStatus.running
-                          ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
-                          : 'border-slate-700 bg-slate-900 text-slate-400'
-                      }`}
-                    >
-                      {bmacStatus.running ? `运行中 · PID ${bmacStatus.pid}` : '未启动'}
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full border text-[11px] ${
-                        bmacStatus.storage_ready
-                          ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                          : 'border-amber-700/60 bg-amber-950/35 text-amber-300'
-                      }`}
-                    >
-                      {bmacStatus.storage_ready ? '数据目录已就绪' : '待拉数初始化'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={handleStartBmac}
-                      disabled={bmacBusy || bmacStatus.running}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-40"
-                    >
-                      <Play className="w-3 h-3" />
-                      {bmacBusy ? '启动中...' : '启动 BMAC'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleStopBmac}
-                      disabled={bmacBusy || !bmacStatus.running}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
-                    >
-                      <Square className="w-3 h-3" />
-                      停止
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (bmacStatus.storage_path) {
-                          setRtPath(bmacStatus.storage_path)
-                          binanceCryptoApi.checkNativePath(bmacStatus.storage_path, 'trading').then(setRtCheck).catch(() => {})
-                        }
-                      }}
-                      className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
-                    >
-                      同步路径到引擎
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowBmacDrawer(v => !v)}
-                      className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
-                    >
-                      {showBmacDrawer ? '收起设置与日志' : '设置与日志'}
-                    </button>
-                  </div>
-                </div>
-
-                {showBmacDrawer && (
-                  <div className="border-t border-slate-800 pt-2.5 space-y-2.5">
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                      <div>
-                        <label className="block text-slate-400 mb-1">BMAC 数据存储目录 (storage_path)</label>
-                        <input
-                          type="text"
-                          value={bmacStoragePath}
-                          onChange={e => setBmacStoragePath(e.target.value)}
-                          placeholder="留空则默认存入 backend/data_cache/bmac_data"
-                          className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
-                        />
-                      </div>
-                      <div>
-                        <label className="block text-slate-400 mb-1">HTTP 代理（直连受限时填，如 http://127.0.0.1:7890）</label>
-                        <input
-                          type="text"
-                          value={bmacProxy}
-                          onChange={e => setBmacProxy(e.target.value)}
-                          placeholder="可选，默认读取币安设置中的代理"
-                          className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
-                        />
-                      </div>
-                      <div className="flex items-end gap-3">
-                        <div className="w-28">
-                          <label className="block text-slate-400 mb-1">1H K 线根数</label>
-                          <input
-                            type="number"
-                            min={200}
-                            max={25000}
-                            step={200}
-                            value={bmacKlineCount}
-                            onChange={e => setBmacKlineCount(Number(e.target.value) || 2000)}
-                            className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
-                          />
-                        </div>
-                        <label className="inline-flex items-center gap-1.5 text-slate-300 pb-1.5 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={bmacAllOffsets}
-                            onChange={e => setBmacAllOffsets(e.target.checked)}
-                          />
-                          <span>全部 12 偏移 (0m~55m)</span>
-                        </label>
-                      </div>
-                    </div>
-                    <pre className="rounded-md border border-slate-800 bg-black/50 p-2.5 text-[11px] font-mono text-slate-300 max-h-36 overflow-y-auto whitespace-pre-wrap">
-                      {bmacStatus.logs_tail?.trim() || '暂无 BMAC 运行日志。点击「启动 BMAC」将零修改拉起原版 realtime_data.py。'}
-                    </pre>
-                  </div>
-                )}
-              </div>
-            )}
-            <label className="block text-slate-400">
-              本机 BMAC 实时数据中心目录 (<code className="text-slate-300">realtime_data_path</code>，需含{' '}
-              <code className="text-slate-300">preprocess_1h_resample/</code> 与{' '}
-              <code className="text-slate-300">exginfo/</code>)
-            </label>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={rtPath}
-                onChange={e => setRtPath(e.target.value)}
-                placeholder="例如 D:\coin-realtime-data\data 或 /data/coin-realtime-data/data"
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono text-xs"
-              />
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {accountsData && (
+                <span className="px-2.5 py-1 rounded-full border border-slate-800 bg-slate-950 text-slate-300">
+                  共 <strong className="text-white">{accountsData.totals.account_count}</strong> 个策略 · 汇总权益{' '}
+                  <strong className="text-emerald-300">
+                    ${accountsData.totals.equity_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                  </strong>
+                </span>
+              )}
               <button
                 type="button"
-                onClick={handleCheckPath}
-                disabled={rtChecking}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-50"
+                onClick={() => setShowCreateAccount(v => !v)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium"
               >
-                <FolderSearch className="w-3.5 h-3.5" />
-                {rtChecking ? '检测中...' : '检测数据中心目录'}
+                <Plus className="w-3.5 h-3.5" />
+                新建策略实例
               </button>
             </div>
-            {rtCheck && (
-              <div
-                className={`rounded-lg border px-3 py-2 text-[11px] ${
-                  rtCheck.ready
-                    ? 'border-emerald-700/60 bg-emerald-950/35 text-emerald-200'
-                    : 'border-amber-700/60 bg-amber-950/35 text-amber-200'
-                }`}
-              >
-                {rtCheck.summary}
-              </div>
-            )}
           </div>
-        )}
 
-        {/* Real-trading confirmation guard (only when channel === 'none') */}
-        {channel === 'none' && (
-          <label className="flex items-start gap-2.5 rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs text-rose-200 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={confirmRealTrading}
-              onChange={e => setConfirmRealTrading(e.target.checked)}
-              className="mt-0.5 rounded border-rose-600 bg-slate-950"
-            />
-            <span>
-              <strong>真实资金风险确认：</strong>我已核对下方币安 API Key、策略预设与杠杆参数，确认以真实资金启动{' '}
-              <code>is_simulate=&apos;none&apos;</code> 实盘执行。
-            </span>
-          </label>
-        )}
-
-        {/* Action Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+          {/* Strategy Instance Tabs */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={handleStartEngine}
-              disabled={engineBusy || (effectiveBackend === 'native' && isNativeRunning)}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${meta.btnClass}`}
+              onClick={() => setViewScope('all')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs border transition-colors ${
+                viewScope === 'all'
+                  ? 'border-amber-500/70 bg-amber-950/40 text-amber-200 font-medium'
+                  : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:text-white'
+              }`}
             >
-              <Play className="w-3.5 h-3.5" />
-              {engineBusy
-                ? '执行中...'
-                : effectiveBackend === 'online'
-                  ? meta.onlineStartLabel
-                  : meta.startLabel}
+              <Layers className="w-3.5 h-3.5" />
+              全部策略汇总 ({accounts.length})
             </button>
 
-            {effectiveBackend === 'online' && channel === 'simulate' && isOnlineRunning && (
-              <button
-                type="button"
-                onClick={() => runOnlineSimulation(true)}
-                disabled={engineBusy}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-emerald-700/60 bg-emerald-950/40 hover:bg-emerald-900/40 text-emerald-200 disabled:opacity-50"
-              >
-                <Zap className="w-3.5 h-3.5" />
-                立即再调仓一次
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleStopEngine}
-              disabled={engineBusy || !isCurrentEngineRunning}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
-            >
-              <Square className="w-3.5 h-3.5" />
-              {effectiveBackend === 'online' ? '停止定时轮询' : '停止进程'}
-            </button>
-
-            <button
-              type="button"
-              onClick={handleRefreshLogs}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs border border-slate-700 text-slate-300 hover:bg-slate-800"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              刷新日志
-            </button>
+            {accounts.map(acct => {
+              const isSelected = viewScope === 'single' && activeAccountId === acct.account_id
+              return (
+                <button
+                  key={acct.account_id}
+                  type="button"
+                  onClick={() => handleSelectAccount(acct.account_id)}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs border transition-colors ${
+                    isSelected
+                      ? 'border-emerald-500/70 bg-emerald-950/45 text-white font-medium'
+                      : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700 hover:text-white'
+                  }`}
+                >
+                  <span
+                    className={`w-2 h-2 rounded-full ${
+                      acct.running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-600'
+                    }`}
+                    title={acct.running ? '定时轮询运行中' : '未启动轮询'}
+                  />
+                  <span>{acct.name}</span>
+                  <span
+                    className={`font-mono text-[11px] ${
+                      acct.total_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {acct.total_return_pct >= 0 ? '+' : ''}
+                    {acct.total_return_pct.toFixed(2)}%
+                  </span>
+                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
+                    {acct.positions_count}仓
+                  </span>
+                </button>
+              )
+            })}
           </div>
 
-          {effectiveBackend === 'native' && audit && (
-            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-              <span
-                className={`px-2 py-0.5 rounded-full border ${
-                  audit.all_present
-                    ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
-                    : 'border-rose-700/60 bg-rose-950/40 text-rose-300'
-                }`}
-              >
-                {audit.all_present ? '因子零遗漏校验通过' : `缺失 ${audit.missing_items?.length ?? 0} 项`}
-              </span>
-              <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
-                选币因子 {audit.coin_factors?.length ?? 0}
-              </span>
-              <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
-                仓位因子 {audit.position_factors?.length ?? 0}
-              </span>
+          {/* Inline Create Strategy Sub-Account Form */}
+          {showCreateAccount && (
+            <div className="rounded-lg border border-emerald-800/50 bg-slate-950/90 p-3.5 space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-emerald-200">新建独立策略模拟子账户</span>
+                <span className="text-[11px] text-slate-400">创建后自动分配独立 JSON 账本与独立定时调度任务</span>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-5 gap-2.5">
+                <div className="md:col-span-2">
+                  <label className="block text-slate-400 mb-1">选币策略预设</label>
+                  <select
+                    value={newAcctPresetId}
+                    onChange={e => setNewAcctPresetId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                  >
+                    {presets.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">K 线周期</label>
+                  <select
+                    value={newAcctHold}
+                    onChange={e => setNewAcctHold(e.target.value as '1H' | '4H' | '1D')}
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                  >
+                    <option value="1H">1H（1 小时线）</option>
+                    <option value="4H">4H（4 小时线）</option>
+                    <option value="1D">1D（日线）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">初始资金 (USDT) / 杠杆</label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="number"
+                      min={100}
+                      step={1000}
+                      value={newAcctInitial}
+                      onChange={e => setNewAcctInitial(Number(e.target.value) || 10000)}
+                      className="w-2/3 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-slate-100"
+                    />
+                    <input
+                      type="number"
+                      min={0.1}
+                      max={5}
+                      step={0.1}
+                      value={newAcctLev}
+                      onChange={e => setNewAcctLev(Number(e.target.value) || 1)}
+                      className="w-1/3 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1.5 text-slate-100"
+                      title="杠杆倍数"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-slate-400 mb-1">实例名称（可选）</label>
+                  <input
+                    type="text"
+                    value={newAcctName}
+                    onChange={e => setNewAcctName(e.target.value)}
+                    placeholder="留空自动命名"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateAccount(false)}
+                  className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateAccount}
+                  disabled={createBusy}
+                  className="inline-flex items-center gap-1 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {createBusy ? '创建中...' : '确认创建并切换'}
+                </button>
+              </div>
             </div>
           )}
         </div>
+      )}
 
-        {/* Unified Live Log Viewer */}
-        <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
-            <span className="inline-flex items-center gap-1.5">
-              <Terminal className="w-3.5 h-3.5 text-slate-500" />
-              {effectiveBackend === 'online'
-                ? '在线实时行情模拟盘执行日志'
-                : '原生引擎实时日志（运行中每 3 秒自动刷新）'}
-            </span>
-            <span>
-              {effectiveBackend === 'online'
-                ? sched?.last_run_at
-                  ? `最近执行：${sched.last_run_at}`
-                  : '尚未执行'
-                : nativeTrading?.started_at
-                  ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC`
-                  : '尚未启动'}
-            </span>
+      {/* ===================================================================== */}
+      {/* ALL-STRATEGY COMPARISON OVERVIEW (when viewScope === 'all')           */}
+      {/* ===================================================================== */}
+      {channel !== 'none' && viewScope === 'all' && accountsData && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                <Layers className="w-4 h-4 text-amber-400" />
+                全部策略模拟账户 · 横向对比与汇总看板
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                汇总所有运行中与待机策略子账户的实时权益与盈亏；点击任意行「进入账户」可单独查看其持仓、成交与日志。
+              </p>
+            </div>
           </div>
-          <pre className="p-3 text-[11px] leading-relaxed text-slate-300 font-mono max-h-60 overflow-y-auto whitespace-pre-wrap">
-            {effectiveBackend === 'online'
-              ? formattedOnlineLogs
-              : nativeTrading?.logs_tail?.trim() ||
-                '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
-          </pre>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-[11px] text-slate-400">汇总总权益 (USDT)</div>
+              <div className="text-base font-semibold text-white mt-0.5">
+                ${accountsData.totals.equity_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                初始 ${accountsData.totals.initial_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-[11px] text-slate-400">汇总浮动盈亏</div>
+              <div
+                className={`text-base font-semibold mt-0.5 ${
+                  accountsData.totals.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {accountsData.totals.unrealized_pnl_usdt >= 0 ? '+' : ''}
+                {accountsData.totals.unrealized_pnl_usdt.toFixed(2)} USDT
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                已实现 {accountsData.totals.realized_pnl_usdt >= 0 ? '+' : ''}
+                {accountsData.totals.realized_pnl_usdt.toFixed(2)} USDT
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-[11px] text-slate-400">汇总累计收益率</div>
+              <div
+                className={`text-base font-semibold mt-0.5 ${
+                  accountsData.totals.total_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                }`}
+              >
+                {accountsData.totals.total_return_pct >= 0 ? '+' : ''}
+                {accountsData.totals.total_return_pct.toFixed(2)}%
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                累计手续费 -{accountsData.totals.total_fees_usdt.toFixed(2)} USDT
+              </div>
+            </div>
+            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3">
+              <div className="text-[11px] text-slate-400">运行策略 / 总持仓</div>
+              <div className="text-base font-semibold text-slate-100 mt-0.5">
+                {accountsData.totals.running_count} / {accountsData.totals.account_count} 运行中
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                共 {accountsData.totals.positions_count} 个持仓 · {accountsData.totals.trades_count} 笔成交
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="py-2 pr-3">策略子账户</th>
+                  <th className="py-2 px-3">预设 / 周期 / 杠杆</th>
+                  <th className="py-2 px-3">运行状态</th>
+                  <th className="py-2 px-3 text-right">账户权益 (USDT)</th>
+                  <th className="py-2 px-3 text-right">浮动盈亏</th>
+                  <th className="py-2 px-3 text-right">收益率</th>
+                  <th className="py-2 px-3 text-right">持仓 / 成交</th>
+                  <th className="py-2 pl-3 text-right">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {accounts.map(acct => (
+                  <tr key={acct.account_id} className="hover:bg-slate-800/30">
+                    <td className="py-2.5 pr-3">
+                      <div className="font-medium text-white">{acct.name}</div>
+                      <div className="text-[10px] text-slate-500 font-mono">{acct.account_id}</div>
+                    </td>
+                    <td className="py-2.5 px-3 text-slate-300">
+                      <div>{shortPresetLabel(presets, acct.preset_id)}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {acct.interval.toUpperCase()} · {acct.leverage}x
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-[11px] ${
+                          acct.running
+                            ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${acct.running ? 'bg-emerald-400' : 'bg-slate-500'}`}
+                        />
+                        {acct.running ? '轮询运行中' : '待机'}
+                      </span>
+                      {acct.last_run_at && (
+                        <div className="text-[10px] text-slate-500 mt-0.5">{acct.last_run_at}</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-white">
+                      ${acct.equity_usdt.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono ${
+                        acct.unrealized_pnl_usdt >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {acct.unrealized_pnl_usdt >= 0 ? '+' : ''}
+                      {acct.unrealized_pnl_usdt.toFixed(2)}
+                    </td>
+                    <td
+                      className={`py-2.5 px-3 text-right font-mono font-medium ${
+                        acct.total_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    >
+                      {acct.total_return_pct >= 0 ? '+' : ''}
+                      {acct.total_return_pct.toFixed(2)}%
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono text-slate-300">
+                      {acct.positions_count} 仓 / {acct.trades_count} 笔
+                    </td>
+                    <td className="py-2.5 pl-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSelectAccount(acct.account_id)}
+                          className="px-2.5 py-1 rounded border border-emerald-700/60 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50"
+                        >
+                          进入账户
+                        </button>
+                        {acct.account_id !== 'default' && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAccount(acct.account_id, acct.name)}
+                            disabled={orderBusy}
+                            className="p-1 rounded border border-slate-700 text-slate-400 hover:text-rose-300 hover:border-rose-700/60"
+                            title="删除该策略子账户"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* SECTION 2: Unified Strategy, Position Mgmt & Engine Console           */}
+      {/* ===================================================================== */}
+      {(channel === 'none' || viewScope === 'single') && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-semibold text-white flex flex-wrap items-center gap-2">
+                <ShieldCheck className={`w-4 h-4 ${meta.accent}`} />
+                <span>策略配置、仓位管理与执行引擎控制</span>
+                {channel !== 'none' && activeAccount && (
+                  <span className="text-[11px] font-normal px-2 py-0.5 rounded-full border border-emerald-700/60 bg-emerald-950/50 text-emerald-200">
+                    当前子账户：{activeAccount.name}
+                  </span>
+                )}
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {effectiveBackend === 'online'
+                  ? '在线实时行情模拟引擎：无需本地 BMAC 数据中心，直接拉取币安公开实时行情按所选策略自动调仓，仅写入当前选中子账户。'
+                  : '本机原生引擎：零修改直调原版 position_mgmt_trading/startup.py，启动前全量校验选币因子与仓位管理因子。'}
+              </p>
+            </div>
+
+            {/* Engine Backend Switcher (Paper / Debug supports Online & Native; Live is Native only) */}
+            {channel !== 'none' && (
+              <div className="inline-flex rounded-lg border border-slate-700 bg-slate-950 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEngineBackend('online')
+                    setShowOnlineFallbackBtn(false)
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                    effectiveBackend === 'online'
+                      ? 'bg-emerald-600/25 text-emerald-200 border border-emerald-500/40 font-medium'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  在线行情模拟（云端可用）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEngineBackend('native')}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md transition-colors ${
+                    effectiveBackend === 'native'
+                      ? 'bg-amber-600/25 text-amber-200 border border-amber-500/40 font-medium'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" />
+                  本机原版 BMAC 引擎
+                </button>
+              </div>
+            )}
+          </div>
+
+          {autoDetectedHint && channel !== 'none' && (
+            <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+              <span>{autoDetectedHint}</span>
+              {selectedPreset && (
+                <span className="text-slate-400">
+                  选币因子 <strong className="text-slate-200">{selectedPreset.factor_list.length}</strong> 个 · 过滤{' '}
+                  <strong className="text-slate-200">
+                    {selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}
+                  </strong>{' '}
+                  个 · 偏移 <strong className="text-slate-200">{selectedPreset.offset_count}</strong>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Row 1: Unified Strategy & Position Management Controls */}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block text-slate-400 mb-1">选币策略预设</label>
+              <select
+                value={presetId}
+                onChange={e => setPresetId(e.target.value)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                {presets.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">K 线与调仓周期 (hold_period)</label>
+              <select
+                value={holdPeriod}
+                onChange={e => setHoldPeriod(e.target.value as '1H' | '4H' | '1D')}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                <option value="1H">1H（1 小时线）</option>
+                <option value="4H">4H（4 小时线）</option>
+                <option value="1D">1D（日线）</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">账户总杠杆 (leverage)</label>
+              <input
+                type="number"
+                min={0.1}
+                max={5}
+                step={0.1}
+                value={engineLev}
+                onChange={e => setEngineLev(Number(e.target.value) || 1)}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">仓位管理模式 (position_strategy)</label>
+              <select
+                value={positionStrategy}
+                onChange={e => setPositionStrategy(e.target.value as 'FixedRatioStrategy' | 'RotationStrategy')}
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+              >
+                <option value="FixedRatioStrategy">FixedRatioStrategy（固定比例仓位）</option>
+                <option value="RotationStrategy">RotationStrategy（因子轮动仓位）</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Optional Rotation Factor row (when native RotationStrategy selected) */}
+          {effectiveBackend === 'native' && positionStrategy === 'RotationStrategy' && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-indigo-800/50 bg-indigo-950/25 p-3 text-xs">
+              <div>
+                <label className="block text-indigo-200 mb-1">仓位轮动因子 (rotation_factor)</label>
+                <select
+                  value={rotationFactor}
+                  onChange={e => setRotationFactor(e.target.value)}
+                  className="w-full rounded-lg border border-indigo-700/60 bg-slate-950 px-3 py-2 text-slate-100"
+                >
+                  <option value="PctChange">PctChange（涨跌幅动量）</option>
+                  <option value="Bias">Bias（均线乖离率）</option>
+                  <option value="Momentum">Momentum（区间动量）</option>
+                  <option value="Volatility">Volatility（波动率）</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-indigo-200 mb-1">轮动因子窗口参数 (rotation_param)</label>
+                <input
+                  type="number"
+                  min={2}
+                  max={720}
+                  step={1}
+                  value={rotationParam}
+                  onChange={e => setRotationParam(Math.max(2, Number(e.target.value) || 24))}
+                  className="w-full rounded-lg border border-indigo-700/60 bg-slate-950 px-3 py-2 text-slate-100"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Row 2: Managed BMAC Real-Time Data Center v1.1.12 + Path Link (only in native mode) */}
+          {effectiveBackend === 'native' && (
+            <div className="space-y-3 text-xs">
+              {bmacStatus?.framework_present && (
+                <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-slate-100">BMAC 实时数据中心 (v1.1.12 原版)</span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                          bmacStatus.running
+                            ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}
+                      >
+                        {bmacStatus.running ? `运行中 · PID ${bmacStatus.pid}` : '未启动'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                          bmacStatus.storage_ready
+                            ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
+                            : 'border-amber-700/60 bg-amber-950/35 text-amber-300'
+                        }`}
+                      >
+                        {bmacStatus.storage_ready ? '数据目录已就绪' : '待拉数初始化'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={handleStartBmac}
+                        disabled={bmacBusy || bmacStatus.running}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-40"
+                      >
+                        <Play className="w-3 h-3" />
+                        {bmacBusy ? '启动中...' : '启动 BMAC'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleStopBmac}
+                        disabled={bmacBusy || !bmacStatus.running}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                      >
+                        <Square className="w-3 h-3" />
+                        停止
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (bmacStatus.storage_path) {
+                            setRtPath(bmacStatus.storage_path)
+                            binanceCryptoApi.checkNativePath(bmacStatus.storage_path, 'trading').then(setRtCheck).catch(() => {})
+                          }
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                      >
+                        同步路径到引擎
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowBmacDrawer(v => !v)}
+                        className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                      >
+                        {showBmacDrawer ? '收起设置与日志' : '设置与日志'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {showBmacDrawer && (
+                    <div className="border-t border-slate-800 pt-2.5 space-y-2.5">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        <div>
+                          <label className="block text-slate-400 mb-1">BMAC 数据存储目录 (storage_path)</label>
+                          <input
+                            type="text"
+                            value={bmacStoragePath}
+                            onChange={e => setBmacStoragePath(e.target.value)}
+                            placeholder="留空则默认存入 backend/data_cache/bmac_data"
+                            className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-slate-400 mb-1">HTTP 代理（直连受限时填，如 http://127.0.0.1:7890）</label>
+                          <input
+                            type="text"
+                            value={bmacProxy}
+                            onChange={e => setBmacProxy(e.target.value)}
+                            placeholder="可选，默认读取币安设置中的代理"
+                            className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
+                          />
+                        </div>
+                        <div className="flex items-end gap-3">
+                          <div className="w-28">
+                            <label className="block text-slate-400 mb-1">1H K 线根数</label>
+                            <input
+                              type="number"
+                              min={200}
+                              max={25000}
+                              step={200}
+                              value={bmacKlineCount}
+                              onChange={e => setBmacKlineCount(Number(e.target.value) || 2000)}
+                              className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                            />
+                          </div>
+                          <label className="inline-flex items-center gap-1.5 text-slate-300 pb-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={bmacAllOffsets}
+                              onChange={e => setBmacAllOffsets(e.target.checked)}
+                            />
+                            <span>全部 12 偏移 (0m~55m)</span>
+                          </label>
+                        </div>
+                      </div>
+                      <pre className="rounded-md border border-slate-800 bg-black/50 p-2.5 text-[11px] font-mono text-slate-300 max-h-36 overflow-y-auto whitespace-pre-wrap">
+                        {bmacStatus.logs_tail?.trim() || '暂无 BMAC 运行日志。点击「启动 BMAC」将零修改拉起原版 realtime_data.py。'}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
+              <label className="block text-slate-400">
+                本机 BMAC 实时数据中心目录 (<code className="text-slate-300">realtime_data_path</code>，需含{' '}
+                <code className="text-slate-300">preprocess_1h_resample/</code> 与{' '}
+                <code className="text-slate-300">exginfo/</code>)
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={rtPath}
+                  onChange={e => setRtPath(e.target.value)}
+                  placeholder="例如 D:\coin-realtime-data\data 或 /data/coin-realtime-data/data"
+                  className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={handleCheckPath}
+                  disabled={rtChecking}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-100 disabled:opacity-50"
+                >
+                  <FolderSearch className="w-3.5 h-3.5" />
+                  {rtChecking ? '检测中...' : '检测数据中心目录'}
+                </button>
+              </div>
+              {rtCheck && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-[11px] ${
+                    rtCheck.ready
+                      ? 'border-emerald-700/60 bg-emerald-950/35 text-emerald-200'
+                      : 'border-amber-700/60 bg-amber-950/35 text-amber-200'
+                  }`}
+                >
+                  {rtCheck.summary}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Real-trading confirmation guard (only when channel === 'none') */}
+          {channel === 'none' && (
+            <label className="flex items-start gap-2.5 rounded-lg border border-rose-800/70 bg-rose-950/30 p-3 text-xs text-rose-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmRealTrading}
+                onChange={e => setConfirmRealTrading(e.target.checked)}
+                className="mt-0.5 rounded border-rose-600 bg-slate-950"
+              />
+              <span>
+                <strong>真实资金风险确认：</strong>我已核对下方币安 API Key、策略预设与杠杆参数，确认以真实资金启动{' '}
+                <code>is_simulate=&apos;none&apos;</code> 实盘执行。
+              </span>
+            </label>
+          )}
+
+          {/* Action Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleStartEngine}
+                disabled={engineBusy || (effectiveBackend === 'native' && isNativeRunning)}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${meta.btnClass}`}
+              >
+                <Play className="w-3.5 h-3.5" />
+                {engineBusy
+                  ? '执行中...'
+                  : effectiveBackend === 'online'
+                    ? meta.onlineStartLabel
+                    : meta.startLabel}
+              </button>
+
+              {effectiveBackend === 'online' && channel === 'simulate' && isOnlineRunning && (
+                <button
+                  type="button"
+                  onClick={() => runOnlineSimulation(true)}
+                  disabled={engineBusy}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-emerald-700/60 bg-emerald-950/40 hover:bg-emerald-900/40 text-emerald-200 disabled:opacity-50"
+                >
+                  <Zap className="w-3.5 h-3.5" />
+                  立即再调仓一次
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleStopEngine}
+                disabled={engineBusy || !isCurrentEngineRunning}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+              >
+                <Square className="w-3.5 h-3.5" />
+                {effectiveBackend === 'online' ? '停止定时轮询' : '停止进程'}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRefreshLogs}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs border border-slate-700 text-slate-300 hover:bg-slate-800"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                刷新日志
+              </button>
+            </div>
+
+            {effectiveBackend === 'native' && audit && (
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span
+                  className={`px-2 py-0.5 rounded-full border ${
+                    audit.all_present
+                      ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
+                      : 'border-rose-700/60 bg-rose-950/40 text-rose-300'
+                  }`}
+                >
+                  {audit.all_present ? '因子零遗漏校验通过' : `缺失 ${audit.missing_items?.length ?? 0} 项`}
+                </span>
+                <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                  选币因子 {audit.coin_factors?.length ?? 0}
+                </span>
+                <span className="px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                  仓位因子 {audit.position_factors?.length ?? 0}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Unified Live Log Viewer */}
+          <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
+            <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-slate-500" />
+                {effectiveBackend === 'online'
+                  ? `在线实时行情模拟盘执行日志 · ${activeAccount?.name || activeAccountId}`
+                  : '原生引擎实时日志（运行中每 3 秒自动刷新）'}
+              </span>
+              <span>
+                {effectiveBackend === 'online'
+                  ? sched?.last_run_at
+                    ? `最近执行：${sched.last_run_at}`
+                    : '尚未执行'
+                  : nativeTrading?.started_at
+                    ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC`
+                    : '尚未启动'}
+              </span>
+            </div>
+            <pre className="p-3 text-[11px] leading-relaxed text-slate-300 font-mono max-h-60 overflow-y-auto whitespace-pre-wrap">
+              {effectiveBackend === 'online'
+                ? formattedOnlineLogs
+                : nativeTrading?.logs_tail?.trim() ||
+                  '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
+            </pre>
+          </div>
+        </div>
+      )}
 
       {/* ===================================================================== */}
       {/* SECTION 3: Context-Matched Account Monitor & Collapsible Manual Order */}
@@ -1271,15 +1774,22 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             )}
           </div>
         </div>
-      ) : (
-        /* Paper / Debug Account Monitor */
+      ) : viewScope === 'single' ? (
+        /* Paper / Debug Isolated Strategy Account Monitor */
         <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Wallet className="w-4 h-4 text-emerald-400" />
-              <h3 className="text-sm font-semibold text-white">模拟账户持仓与成交明细</h3>
+              <h3 className="text-sm font-semibold text-white">
+                模拟账户持仓与成交明细 · {activeAccount?.name || activeAccountId}
+              </h3>
+              {activeAccount && (
+                <span className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                  {activeAccount.interval.toUpperCase()} · {activeAccount.leverage}x
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
               <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5">
                 {([
                   ['positions', `持仓 (${summary?.positions.length ?? 0})`],
@@ -1305,8 +1815,19 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                重置 10,000 USDT
+                重置 {(activeAccount?.initial_usdt || 10000).toLocaleString()} USDT
               </button>
+              {activeAccountId !== 'default' && activeAccount && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteAccount(activeAccount.account_id, activeAccount.name)}
+                  disabled={orderBusy}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-800/60 text-rose-300 hover:bg-rose-950/40 disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  删除子账户
+                </button>
+              )}
             </div>
           </div>
 
@@ -1355,7 +1876,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             <div className="overflow-x-auto">
               {!summary?.positions.length ? (
                 <div className="text-center py-8 text-xs text-slate-500">
-                  当前无模拟持仓。点击上方「启动在线模拟盘」或「启动原版模拟盘」，系统将按所选策略自动调仓。
+                  当前策略子账户无模拟持仓。点击上方「启动在线模拟盘」或「启动原版模拟盘」，系统将仅向本子账户自动调仓。
                 </div>
               ) : (
                 <table className="w-full text-xs text-left">
@@ -1425,7 +1946,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           {paperTab === 'trades' && (
             <div className="overflow-x-auto">
               {!summary?.trades.length ? (
-                <div className="text-center py-8 text-xs text-slate-500">暂无模拟成交记录。</div>
+                <div className="text-center py-8 text-xs text-slate-500">当前策略子账户暂无模拟成交记录。</div>
               ) : (
                 <table className="w-full text-xs text-left">
                   <thead className="text-slate-400 border-b border-slate-800">
@@ -1543,7 +2064,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             </div>
           )}
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

@@ -1,7 +1,8 @@
-"""24x7 Binance Cryptocurrency Paper Trading Engine (Spot + USDT-M Futures, Long & Short).
+"""24x7 Binance Cryptocurrency Multi-Strategy Paper Trading Engine (Spot + USDT-M Futures, Long & Short).
 
 Features:
-- Persistent JSON ledger under ``backend/data_cache/binance_crypto_paper.json``
+- Per-strategy isolated persistent JSON sub-ledgers under ``backend/data_cache/crypto_paper_accounts/{account_id}.json``
+  (with seamless backward compatibility for the legacy ``default`` account at ``binance_crypto_paper.json``)
 - Supports both LONG and SHORT positions (including pure-short strategies like 08_82694 & 06_75107)
 - Real-time mark-to-market using official Binance live tickers (zero mock prices)
 - One-click target-weight rebalancing directly from multi-factor backtest ``latest_positions``
@@ -10,6 +11,7 @@ Features:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import uuid
 from datetime import datetime, timezone
@@ -19,7 +21,10 @@ from typing import Any, Dict, List, Optional
 from .crypto_client import fetch_crypto_tickers, fetch_single_live_price
 from .market_data import normalize_crypto_symbol
 
-LEDGER_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "binance_crypto_paper.json"
+DATA_CACHE_DIR = Path(__file__).resolve().parents[2] / "data_cache"
+LEDGER_PATH = DATA_CACHE_DIR / "binance_crypto_paper.json"
+ACCOUNTS_DIR = DATA_CACHE_DIR / "crypto_paper_accounts"
+ACCOUNTS_INDEX_PATH = DATA_CACHE_DIR / "crypto_paper_accounts_index.json"
 _LOCK = threading.Lock()
 
 FEE_BY_MARKET = {
@@ -30,6 +35,23 @@ FEE_BY_MARKET = {
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _sanitize_account_id(account_id: Optional[str]) -> str:
+    raw = str(account_id or "default").strip()
+    if not raw or raw == "default":
+        return "default"
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", raw)[:64]
+    return cleaned or "default"
+
+
+def _resolve_ledger_path(account_id: Optional[str] = None, ledger_path: Optional[Path] = None) -> Path:
+    if ledger_path is not None:
+        return ledger_path
+    aid = _sanitize_account_id(account_id)
+    if aid == "default":
+        return LEDGER_PATH
+    return ACCOUNTS_DIR / f"{aid}.json"
 
 
 def _default_ledger(initial_usdt: float = 10000.0) -> Dict[str, Any]:
@@ -45,8 +67,35 @@ def _default_ledger(initial_usdt: float = 10000.0) -> Dict[str, Any]:
     }
 
 
-def _load_ledger(ledger_path: Optional[Path] = None) -> Dict[str, Any]:
-    p = ledger_path or LEDGER_PATH
+def _load_accounts_index_unlocked() -> List[Dict[str, Any]]:
+    if ACCOUNTS_INDEX_PATH.exists():
+        try:
+            raw = json.loads(ACCOUNTS_INDEX_PATH.read_text(encoding="utf-8"))
+            if isinstance(raw, list) and raw:
+                return raw
+        except Exception:
+            pass
+    default_entry = {
+        "account_id": "default",
+        "name": "默认策略账户 (琴月阴 · 1H)",
+        "preset_id": "crypto_82694_qinyueyin",
+        "interval": "1h",
+        "leverage": 1.0,
+        "initial_usdt": 10000.0,
+        "created_at": _now_iso(),
+    }
+    ACCOUNTS_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ACCOUNTS_INDEX_PATH.write_text(json.dumps([default_entry], ensure_ascii=False, indent=2), encoding="utf-8")
+    return [default_entry]
+
+
+def _save_accounts_index_unlocked(entries: List[Dict[str, Any]]) -> None:
+    ACCOUNTS_INDEX_PATH.parent.mkdir(parents=True, exist_ok=True)
+    ACCOUNTS_INDEX_PATH.write_text(json.dumps(entries, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _load_ledger(ledger_path: Optional[Path] = None, account_id: Optional[str] = None) -> Dict[str, Any]:
+    p = _resolve_ledger_path(account_id=account_id, ledger_path=ledger_path)
     if p.exists():
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -57,8 +106,8 @@ def _load_ledger(ledger_path: Optional[Path] = None) -> Dict[str, Any]:
     return _default_ledger()
 
 
-def _save_ledger(ledger: Dict[str, Any], ledger_path: Optional[Path] = None) -> None:
-    p = ledger_path or LEDGER_PATH
+def _save_ledger(ledger: Dict[str, Any], ledger_path: Optional[Path] = None, account_id: Optional[str] = None) -> None:
+    p = _resolve_ledger_path(account_id=account_id, ledger_path=ledger_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     ledger["updated_at"] = _now_iso()
     p.write_text(json.dumps(ledger, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -77,7 +126,7 @@ def _mark_prices(symbols: List[str], price_overrides: Optional[Dict[str, float]]
     return prices
 
 
-def _compute_summary(ledger: Dict[str, Any], prices: Dict[str, float]) -> Dict[str, Any]:
+def _compute_summary(ledger: Dict[str, Any], prices: Dict[str, float], account_id: str = "default") -> Dict[str, Any]:
     positions_out: List[Dict[str, Any]] = []
     unrealized_total = 0.0
     used_margin_total = 0.0
@@ -129,6 +178,7 @@ def _compute_summary(ledger: Dict[str, Any], prices: Dict[str, float]) -> Dict[s
     net_exposure = long_notional - short_notional
 
     return {
+        "account_id": account_id,
         "initial_usdt": round(initial, 2),
         "cash_usdt": round(cash, 2),
         "equity_usdt": round(equity, 2),
@@ -149,27 +199,197 @@ def _compute_summary(ledger: Dict[str, Any], prices: Dict[str, float]) -> Dict[s
     }
 
 
+def list_crypto_paper_accounts(price_overrides: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
+    """Return all isolated strategy paper accounts with live mark-to-market KPIs and aggregate totals."""
+    with _LOCK:
+        entries = _load_accounts_index_unlocked()
+        ledgers: Dict[str, Dict[str, Any]] = {}
+        all_syms: set[str] = set()
+        for ent in entries:
+            aid = _sanitize_account_id(ent.get("account_id"))
+            lg = _load_ledger(account_id=aid)
+            ledgers[aid] = lg
+            all_syms.update(lg.get("positions", {}).keys())
+
+        prices = _mark_prices(sorted(all_syms), price_overrides=price_overrides)
+
+        accounts_out: List[Dict[str, Any]] = []
+        tot_initial = 0.0
+        tot_equity = 0.0
+        tot_cash = 0.0
+        tot_unrealized = 0.0
+        tot_realized = 0.0
+        tot_fees = 0.0
+        tot_positions = 0
+        tot_trades = 0
+
+        for ent in entries:
+            aid = _sanitize_account_id(ent.get("account_id"))
+            sm = _compute_summary(ledgers[aid], prices, account_id=aid)
+            tot_initial += sm["initial_usdt"]
+            tot_equity += sm["equity_usdt"]
+            tot_cash += sm["cash_usdt"]
+            tot_unrealized += sm["unrealized_pnl_usdt"]
+            tot_realized += sm["realized_pnl_usdt"]
+            tot_fees += sm["total_fees_usdt"]
+            tot_positions += len(sm["positions"])
+            tot_trades += len(ledgers[aid].get("trades", []))
+            accounts_out.append(
+                {
+                    **ent,
+                    "account_id": aid,
+                    "equity_usdt": sm["equity_usdt"],
+                    "cash_usdt": sm["cash_usdt"],
+                    "initial_usdt": sm["initial_usdt"],
+                    "unrealized_pnl_usdt": sm["unrealized_pnl_usdt"],
+                    "realized_pnl_usdt": sm["realized_pnl_usdt"],
+                    "total_fees_usdt": sm["total_fees_usdt"],
+                    "total_return_pct": sm["total_return_pct"],
+                    "positions_count": len(sm["positions"]),
+                    "trades_count": len(ledgers[aid].get("trades", [])),
+                    "net_exposure_usdt": sm["net_exposure_usdt"],
+                    "gross_exposure_usdt": sm["gross_exposure_usdt"],
+                    "updated_at": sm["updated_at"],
+                }
+            )
+
+        tot_ret = ((tot_equity / tot_initial - 1.0) * 100.0) if tot_initial > 1e-6 else 0.0
+        return {
+            "accounts": accounts_out,
+            "totals": {
+                "account_count": len(accounts_out),
+                "initial_usdt": round(tot_initial, 2),
+                "equity_usdt": round(tot_equity, 2),
+                "cash_usdt": round(tot_cash, 2),
+                "unrealized_pnl_usdt": round(tot_unrealized, 2),
+                "realized_pnl_usdt": round(tot_realized, 2),
+                "total_fees_usdt": round(tot_fees, 2),
+                "total_return_pct": round(tot_ret, 2),
+                "positions_count": tot_positions,
+                "trades_count": tot_trades,
+            },
+        }
+
+
+def create_crypto_paper_account(
+    preset_id: str,
+    name: Optional[str] = None,
+    interval: str = "1h",
+    leverage: float = 1.0,
+    initial_usdt: float = 10000.0,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Create a brand-new isolated paper sub-account bound to a strategy instance."""
+    if initial_usdt < 100:
+        raise ValueError("初始资金至少 100 USDT")
+    iv = (interval or "1h").lower().strip()
+    if iv not in ("1h", "4h", "1d"):
+        raise ValueError("K 线周期仅支持 1h / 4h / 1d")
+    lev = max(0.1, min(5.0, float(leverage or 1.0)))
+
+    with _LOCK:
+        entries = _load_accounts_index_unlocked()
+        existing_ids = {e["account_id"] for e in entries}
+        if account_id:
+            aid = _sanitize_account_id(account_id)
+            if aid in existing_ids:
+                raise ValueError(f"策略子账户 ID 已存在: {aid}")
+        else:
+            short_p = re.sub(r"[^a-zA-Z0-9]", "", preset_id)[:24] or "strat"
+            aid = f"acct_{short_p}_{iv}_{uuid.uuid4().hex[:4]}"
+
+        display_name = (name or "").strip() or f"{preset_id} · {iv.upper()}"
+        entry = {
+            "account_id": aid,
+            "name": display_name,
+            "preset_id": preset_id,
+            "interval": iv,
+            "leverage": lev,
+            "initial_usdt": round(float(initial_usdt), 2),
+            "created_at": _now_iso(),
+        }
+        entries.append(entry)
+        _save_accounts_index_unlocked(entries)
+
+        ledger = _default_ledger(initial_usdt)
+        _save_ledger(ledger, account_id=aid)
+        return {
+            "account": entry,
+            "summary": _compute_summary(ledger, {}, account_id=aid),
+        }
+
+
+def update_crypto_paper_account_meta(
+    account_id: str,
+    preset_id: Optional[str] = None,
+    interval: Optional[str] = None,
+    leverage: Optional[float] = None,
+    name: Optional[str] = None,
+) -> None:
+    aid = _sanitize_account_id(account_id)
+    with _LOCK:
+        entries = _load_accounts_index_unlocked()
+        changed = False
+        for ent in entries:
+            if ent.get("account_id") == aid:
+                if preset_id:
+                    ent["preset_id"] = preset_id
+                    changed = True
+                if interval:
+                    ent["interval"] = interval.lower()
+                    changed = True
+                if leverage is not None:
+                    ent["leverage"] = float(leverage)
+                    changed = True
+                if name:
+                    ent["name"] = name.strip()
+                    changed = True
+                break
+        if changed:
+            _save_accounts_index_unlocked(entries)
+
+
+def delete_crypto_paper_account(account_id: str) -> Dict[str, Any]:
+    """Delete an isolated strategy paper sub-account (cannot delete 'default')."""
+    aid = _sanitize_account_id(account_id)
+    if aid == "default":
+        raise ValueError("默认策略账户不可删除，如需清空请使用「重置资金」")
+    with _LOCK:
+        entries = _load_accounts_index_unlocked()
+        new_entries = [e for e in entries if e.get("account_id") != aid]
+        if len(new_entries) == len(entries):
+            raise ValueError(f"未找到策略子账户: {aid}")
+        _save_accounts_index_unlocked(new_entries)
+        p = _resolve_ledger_path(account_id=aid)
+        p.unlink(missing_ok=True)
+        return {"deleted": aid, "remaining": len(new_entries)}
+
+
 def get_crypto_paper_summary(
     price_overrides: Optional[Dict[str, float]] = None,
     ledger_path: Optional[Path] = None,
+    account_id: str = "default",
 ) -> Dict[str, Any]:
+    aid = _sanitize_account_id(account_id)
     with _LOCK:
-        ledger = _load_ledger(ledger_path)
+        ledger = _load_ledger(ledger_path=ledger_path, account_id=aid)
         open_syms = list(ledger.get("positions", {}).keys())
         prices = _mark_prices(open_syms, price_overrides=price_overrides)
-        return _compute_summary(ledger, prices)
+        return _compute_summary(ledger, prices, account_id=aid)
 
 
 def reset_crypto_paper_account(
     initial_usdt: float = 10000.0,
     ledger_path: Optional[Path] = None,
+    account_id: str = "default",
 ) -> Dict[str, Any]:
     if initial_usdt < 100:
         raise ValueError("初始资金至少 100 USDT")
+    aid = _sanitize_account_id(account_id)
     with _LOCK:
         ledger = _default_ledger(initial_usdt)
-        _save_ledger(ledger, ledger_path)
-        return _compute_summary(ledger, {})
+        _save_ledger(ledger, ledger_path=ledger_path, account_id=aid)
+        return _compute_summary(ledger, {}, account_id=aid)
 
 
 def _apply_fill_locked(
@@ -200,7 +420,6 @@ def _apply_fill_locked(
 
     delta_qty = qty_abs if eff_side == "BUY" else -qty_abs
 
-    # Enforce spot no-short & reduce_only
     if eff_market == "spot" and old_qty + delta_qty < -1e-9:
         raise ValueError(f"现货模式不支持做空 {q_sym}（当前持仓 {old_qty:.6f}），请切换至 U 本位永续合约")
     if reduce_only:
@@ -216,11 +435,9 @@ def _apply_fill_locked(
     realized = 0.0
     new_qty = old_qty + delta_qty
     if old_qty == 0.0 or (old_qty > 0 and delta_qty > 0) or (old_qty < 0 and delta_qty < 0):
-        # Opening or adding to existing direction
         total_abs = abs(old_qty) + abs(delta_qty)
         new_entry = (abs(old_qty) * old_entry + abs(delta_qty) * fill_price) / total_abs if total_abs > 0 else fill_price
     else:
-        # Closing part/all or flipping
         closed_abs = min(abs(old_qty), abs(delta_qty))
         direction_sign = 1.0 if old_qty > 0 else -1.0
         realized = (fill_price - old_entry) * closed_abs * direction_sign
@@ -278,8 +495,10 @@ def place_crypto_paper_order(
     note: str = "",
     price_override: Optional[float] = None,
     ledger_path: Optional[Path] = None,
+    account_id: str = "default",
 ) -> Dict[str, Any]:
-    """Place a single 24x7 Binance Crypto paper order (Spot or USDT-M Futures)."""
+    """Place a single 24x7 Binance Crypto paper order inside an isolated strategy sub-account."""
+    aid = _sanitize_account_id(account_id)
     q_sym = normalize_crypto_symbol(symbol)
     fill_price = float(price_override) if price_override and price_override > 0 else fetch_single_live_price(q_sym, market_type=market_type)
     eff_qty = float(qty) if qty and qty > 0 else (float(notional_usdt) / fill_price if notional_usdt and notional_usdt > 0 else 0.0)
@@ -287,7 +506,7 @@ def place_crypto_paper_order(
         raise ValueError("请指定大于 0 的下单金额 (notional_usdt) 或数量 (qty)")
 
     with _LOCK:
-        ledger = _load_ledger(ledger_path)
+        ledger = _load_ledger(ledger_path=ledger_path, account_id=aid)
         trade = _apply_fill_locked(
             ledger=ledger,
             symbol=q_sym,
@@ -299,10 +518,10 @@ def place_crypto_paper_order(
             reduce_only=reduce_only,
             note=note,
         )
-        _save_ledger(ledger, ledger_path)
+        _save_ledger(ledger, ledger_path=ledger_path, account_id=aid)
         open_syms = list(ledger.get("positions", {}).keys())
         prices = _mark_prices(open_syms, price_overrides={q_sym: fill_price})
-        return {"trade": trade, "summary": _compute_summary(ledger, prices)}
+        return {"trade": trade, "summary": _compute_summary(ledger, prices, account_id=aid)}
 
 
 def rebalance_crypto_paper_to_weights(
@@ -312,8 +531,10 @@ def rebalance_crypto_paper_to_weights(
     source_strategy: str = "crypto_multifactor",
     price_overrides: Optional[Dict[str, float]] = None,
     ledger_path: Optional[Path] = None,
+    account_id: str = "default",
 ) -> Dict[str, Any]:
-    """Rebalance the 24x7 Crypto Paper portfolio to signed target weights (LONG > 0, SHORT < 0)."""
+    """Rebalance a specific strategy's isolated 24x7 Crypto Paper sub-account to signed target weights."""
+    aid = _sanitize_account_id(account_id)
     norm_targets: Dict[str, float] = {}
     for sym, w in target_weights.items():
         q_sym = normalize_crypto_symbol(sym)
@@ -324,10 +545,10 @@ def rebalance_crypto_paper_to_weights(
         raise ValueError("目标权重包含做空腿（负权重），请使用 U 本位永续合约 (swap) 模式同步")
 
     with _LOCK:
-        ledger = _load_ledger(ledger_path)
+        ledger = _load_ledger(ledger_path=ledger_path, account_id=aid)
         all_syms = sorted(set(ledger.get("positions", {}).keys()) | set(norm_targets.keys()))
         prices = _mark_prices(all_syms, price_overrides=price_overrides)
-        pre_summary = _compute_summary(ledger, prices)
+        pre_summary = _compute_summary(ledger, prices, account_id=aid)
         equity = float(pre_summary["equity_usdt"])
         if equity <= 10.0:
             raise ValueError("模拟盘账户净值不足 10 USDT，请先重置模拟盘资金")
@@ -360,9 +581,10 @@ def rebalance_crypto_paper_to_weights(
             )
             executed_trades.append(tr)
 
-        _save_ledger(ledger, ledger_path)
-        post_summary = _compute_summary(ledger, prices)
+        _save_ledger(ledger, ledger_path=ledger_path, account_id=aid)
+        post_summary = _compute_summary(ledger, prices, account_id=aid)
         return {
+            "account_id": aid,
             "executed_count": len(executed_trades),
             "executed_trades": executed_trades,
             "skipped_symbols": skipped,

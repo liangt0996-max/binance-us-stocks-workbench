@@ -581,3 +581,104 @@ def test_native_bmac_realtime_data_center_present_and_status():
     assert st["framework_present"] is True
     assert st["running"] is False
     assert st["storage_path"]
+
+
+def test_multi_strategy_isolated_paper_accounts_and_scheduler(monkeypatch, tmp_path):
+    import app.binance_crypto.crypto_paper as cp
+    import app.binance_crypto.crypto_scheduler as sched
+
+    # Isolate all state files inside tmp_path
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "binance_crypto_paper.json")
+    monkeypatch.setattr(cp, "ACCOUNTS_DIR", tmp_path / "crypto_paper_accounts")
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "crypto_paper_accounts_index.json")
+    monkeypatch.setattr(sched, "STATE_PATH", tmp_path / "crypto_scheduler_state.json")
+
+    prices = {"BTC-USDT": 90000.0, "ETH-USDT": 3000.0, "SOL-USDT": 150.0}
+
+    # 1. Create two distinct strategy sub-accounts
+    acct_a = cp.create_crypto_paper_account(
+        preset_id="crypto_75107_xiangdongliu",
+        name="向东流 · 1H",
+        interval="1h",
+        leverage=1.0,
+        initial_usdt=10000.0,
+        account_id="acct_xiangdongliu_1h",
+    )
+    acct_b = cp.create_crypto_paper_account(
+        preset_id="crypto_82694_qinyueyin",
+        name="琴月阴 · 1H",
+        interval="1h",
+        leverage=1.0,
+        initial_usdt=20000.0,
+        account_id="acct_qinyueyin_1h",
+    )
+    assert acct_a["account"]["account_id"] == "acct_xiangdongliu_1h"
+    assert acct_b["account"]["account_id"] == "acct_qinyueyin_1h"
+
+    # 2. Rebalance A to BTC short, B to ETH long — verify 100% isolation
+    reb_a = cp.rebalance_crypto_paper_to_weights(
+        target_weights={"BTC-USDT": -0.5},
+        market_type="swap",
+        leverage=1.0,
+        source_strategy="scheduler:crypto_75107_xiangdongliu",
+        price_overrides=prices,
+        account_id="acct_xiangdongliu_1h",
+    )
+    reb_b = cp.rebalance_crypto_paper_to_weights(
+        target_weights={"ETH-USDT": 0.5, "SOL-USDT": -0.25},
+        market_type="swap",
+        leverage=1.0,
+        source_strategy="scheduler:crypto_82694_qinyueyin",
+        price_overrides=prices,
+        account_id="acct_qinyueyin_1h",
+    )
+    assert reb_a["executed_count"] == 1
+    assert reb_b["executed_count"] == 2
+
+    sum_a = cp.get_crypto_paper_summary(price_overrides=prices, account_id="acct_xiangdongliu_1h")
+    sum_b = cp.get_crypto_paper_summary(price_overrides=prices, account_id="acct_qinyueyin_1h")
+    sum_def = cp.get_crypto_paper_summary(price_overrides=prices, account_id="default")
+
+    assert [p["symbol"] for p in sum_a["positions"]] == ["BTC-USDT"]
+    assert sum_a["positions"][0]["side"] == "SHORT"
+    assert sorted(p["symbol"] for p in sum_b["positions"]) == ["ETH-USDT", "SOL-USDT"]
+    assert sum_def["positions"] == []  # default account untouched
+
+    # 3. Aggregate listing computes cross-strategy totals cleanly
+    listed = cp.list_crypto_paper_accounts(price_overrides=prices)
+    assert listed["totals"]["account_count"] == 3  # default + A + B
+    assert listed["totals"]["positions_count"] == 3
+    assert listed["totals"]["trades_count"] == 3
+
+    # 4. Scheduler config is isolated per account_id
+    st_a = sched.update_scheduler_config(
+        account_id="acct_xiangdongliu_1h",
+        enabled=False,
+        mode="paper",
+        preset_id="crypto_75107_xiangdongliu",
+        interval="1h",
+        interval_hours=1,
+        leverage=1.0,
+    )
+    st_b = sched.update_scheduler_config(
+        account_id="acct_qinyueyin_1h",
+        enabled=False,
+        mode="dry_run",
+        preset_id="crypto_82694_qinyueyin",
+        interval="4h",
+        interval_hours=4,
+        leverage=0.5,
+    )
+    assert st_a["preset_id"] == "crypto_75107_xiangdongliu"
+    assert st_a["interval"] == "1h"
+    assert st_b["preset_id"] == "crypto_82694_qinyueyin"
+    assert st_b["interval"] == "4h"
+    assert sched.get_scheduler_status("acct_xiangdongliu_1h")["preset_id"] == "crypto_75107_xiangdongliu"
+
+    # 5. Deletion removes sub-account and refuses deleting default
+    with pytest.raises(ValueError, match="不可删除"):
+        cp.delete_crypto_paper_account("default")
+    cp.delete_crypto_paper_account("acct_xiangdongliu_1h")
+    sched.delete_scheduler_task("acct_xiangdongliu_1h")
+    listed_after = cp.list_crypto_paper_accounts(price_overrides=prices)
+    assert listed_after["totals"]["account_count"] == 2

@@ -15,7 +15,10 @@ from app.binance_crypto.crypto_client import (
     test_binance_connectivity,
 )
 from app.binance_crypto.crypto_paper import (
+    create_crypto_paper_account,
+    delete_crypto_paper_account,
     get_crypto_paper_summary,
+    list_crypto_paper_accounts,
     place_crypto_paper_order,
     rebalance_crypto_paper_to_weights,
     reset_crypto_paper_account,
@@ -27,7 +30,9 @@ from app.binance_crypto.multi_factor_backtest import (
     run_crypto_multi_factor_backtest,
 )
 from app.binance_crypto.crypto_scheduler import (
+    delete_scheduler_task,
     get_scheduler_status,
+    list_scheduler_tasks,
     run_scheduler_cycle_now,
     update_scheduler_config,
 )
@@ -90,7 +95,17 @@ class CryptoBacktestRequest(BaseModel):
     equity_ma_window: int = 0
 
 
+class CreateCryptoPaperAccountRequest(BaseModel):
+    preset_id: str = "crypto_82694_qinyueyin"
+    name: Optional[str] = None
+    interval: str = "1h"
+    leverage: float = 1.0
+    initial_usdt: float = 10000.0
+    account_id: Optional[str] = None
+
+
 class CryptoPaperOrderRequest(BaseModel):
+    account_id: str = "default"
     symbol: str
     market_type: str = "swap"
     side: str = "BUY"
@@ -102,6 +117,7 @@ class CryptoPaperOrderRequest(BaseModel):
 
 
 class CryptoPaperRebalanceRequest(BaseModel):
+    account_id: str = "default"
     target_weights: Dict[str, float]
     market_type: str = "swap"
     leverage: float = 1.0
@@ -109,6 +125,7 @@ class CryptoPaperRebalanceRequest(BaseModel):
 
 
 class CryptoPaperResetRequest(BaseModel):
+    account_id: str = "default"
     initial_usdt: float = 10000.0
 
 
@@ -238,15 +255,80 @@ def post_crypto_backtest(req: CryptoBacktestRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"加密货币多因子回测执行失败: {exc}")
 
 
+@router.get("/paper/accounts")
+def get_paper_accounts() -> Dict[str, Any]:
+    """List all isolated strategy paper sub-accounts with live KPIs, scheduler state, and aggregate totals."""
+    data = list_crypto_paper_accounts()
+    tasks = list_scheduler_tasks()
+    running_count = 0
+    for acct in data.get("accounts", []):
+        aid = acct["account_id"]
+        t = tasks.get(aid) or {}
+        is_running = bool(t.get("enabled"))
+        if is_running:
+            running_count += 1
+        acct["running"] = is_running
+        acct["mode"] = t.get("mode", "paper")
+        acct["last_run_at"] = t.get("last_run_at")
+        acct["last_status"] = t.get("last_status", "idle")
+        acct["last_message"] = t.get("last_message", "")
+    data["totals"]["running_count"] = running_count
+    return data
+
+
+@router.post("/paper/accounts")
+def post_paper_accounts(req: CreateCryptoPaperAccountRequest) -> Dict[str, Any]:
+    """Create a new isolated strategy paper sub-account and initialize its dedicated scheduler config."""
+    try:
+        res = create_crypto_paper_account(
+            preset_id=req.preset_id,
+            name=req.name,
+            interval=req.interval,
+            leverage=req.leverage,
+            initial_usdt=req.initial_usdt,
+            account_id=req.account_id,
+        )
+        aid = res["account"]["account_id"]
+        iv = res["account"]["interval"]
+        iv_hours = 1 if iv == "1h" else (4 if iv == "4h" else 24)
+        update_scheduler_config(
+            account_id=aid,
+            enabled=False,
+            mode="paper",
+            preset_id=res["account"]["preset_id"],
+            interval=iv,
+            interval_hours=iv_hours,
+            leverage=res["account"]["leverage"],
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"创建策略模拟子账户失败: {exc}")
+
+
+@router.delete("/paper/accounts/{account_id}")
+def delete_paper_account_route(account_id: str) -> Dict[str, Any]:
+    """Delete an isolated strategy paper sub-account and its dedicated scheduler task."""
+    try:
+        res = delete_crypto_paper_account(account_id)
+        delete_scheduler_task(account_id)
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"删除策略模拟子账户失败: {exc}")
+
+
 @router.get("/paper/summary")
-def get_paper_summary() -> Dict[str, Any]:
-    """Return 24x7 Crypto Paper account summary with live mark-to-market prices."""
-    return get_crypto_paper_summary()
+def get_paper_summary(account_id: str = Query(default="default")) -> Dict[str, Any]:
+    """Return 24x7 Crypto Paper account summary with live mark-to-market prices for the specified account_id."""
+    return get_crypto_paper_summary(account_id=account_id)
 
 
 @router.post("/paper/order")
 def post_paper_order(req: CryptoPaperOrderRequest) -> Dict[str, Any]:
-    """Execute a 24x7 Binance Crypto paper order (Spot or USDT-M Futures, Long/Short)."""
+    """Execute a 24x7 Binance Crypto paper order in the specified isolated strategy account."""
     try:
         return place_crypto_paper_order(
             symbol=req.symbol,
@@ -257,6 +339,7 @@ def post_paper_order(req: CryptoPaperOrderRequest) -> Dict[str, Any]:
             leverage=req.leverage,
             reduce_only=req.reduce_only,
             note=req.note,
+            account_id=req.account_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -266,13 +349,14 @@ def post_paper_order(req: CryptoPaperOrderRequest) -> Dict[str, Any]:
 
 @router.post("/paper/rebalance")
 def post_paper_rebalance(req: CryptoPaperRebalanceRequest) -> Dict[str, Any]:
-    """One-click rebalance 24x7 Crypto Paper portfolio to signed target weights."""
+    """One-click rebalance a specific isolated Crypto Paper account to signed target weights."""
     try:
         return rebalance_crypto_paper_to_weights(
             target_weights=req.target_weights,
             market_type=req.market_type,
             leverage=req.leverage,
             source_strategy=req.source_strategy,
+            account_id=req.account_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -282,9 +366,9 @@ def post_paper_rebalance(req: CryptoPaperRebalanceRequest) -> Dict[str, Any]:
 
 @router.post("/paper/reset")
 def post_paper_reset(req: CryptoPaperResetRequest) -> Dict[str, Any]:
-    """Reset 24x7 Crypto Paper account balance."""
+    """Reset a specific isolated Crypto Paper account balance."""
     try:
-        return reset_crypto_paper_account(initial_usdt=req.initial_usdt)
+        return reset_crypto_paper_account(initial_usdt=req.initial_usdt, account_id=req.account_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -397,6 +481,7 @@ class CryptoPortfolioRequest(BaseModel):
 
 
 class CryptoSchedulerConfigRequest(BaseModel):
+    account_id: str = "default"
     enabled: Optional[bool] = None
     mode: Optional[str] = None
     preset_id: Optional[str] = None
@@ -407,9 +492,11 @@ class CryptoSchedulerConfigRequest(BaseModel):
 
 
 class CryptoSchedulerRunRequest(BaseModel):
+    account_id: str = "default"
     preset_id: Optional[str] = None
     mode: Optional[str] = None
     interval: Optional[str] = None
+    leverage: Optional[float] = None
 
 
 @router.post("/portfolio/backtest")
@@ -437,16 +524,17 @@ def post_crypto_portfolio_backtest(req: CryptoPortfolioRequest) -> Dict[str, Any
 
 
 @router.get("/scheduler/status")
-def get_crypto_scheduler_status() -> Dict[str, Any]:
-    """Return 24x7 crypto auto-rebalance scheduler status and recent execution logs."""
-    return get_scheduler_status()
+def get_crypto_scheduler_status(account_id: str = Query(default="default")) -> Dict[str, Any]:
+    """Return 24x7 crypto auto-rebalance scheduler status and recent execution logs for a specific account."""
+    return get_scheduler_status(account_id=account_id)
 
 
 @router.post("/scheduler/config")
 def post_crypto_scheduler_config(req: CryptoSchedulerConfigRequest) -> Dict[str, Any]:
-    """Configure or start/stop the 24x7 crypto auto-rebalance scheduler."""
+    """Configure or start/stop the 24x7 crypto auto-rebalance scheduler for a specific account."""
     try:
         return update_scheduler_config(
+            account_id=req.account_id,
             enabled=req.enabled,
             mode=req.mode,
             preset_id=req.preset_id,
@@ -461,9 +549,15 @@ def post_crypto_scheduler_config(req: CryptoSchedulerConfigRequest) -> Dict[str,
 
 @router.post("/scheduler/run-now")
 def post_crypto_scheduler_run_now(req: CryptoSchedulerRunRequest) -> Dict[str, Any]:
-    """Trigger one immediate scheduler cycle (paper, dry_run, or guarded live)."""
+    """Trigger one immediate scheduler cycle for a specific strategy account."""
     try:
-        return run_scheduler_cycle_now(preset_id=req.preset_id, mode=req.mode, interval=req.interval)
+        return run_scheduler_cycle_now(
+            account_id=req.account_id,
+            preset_id=req.preset_id,
+            mode=req.mode,
+            interval=req.interval,
+            leverage=req.leverage,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
