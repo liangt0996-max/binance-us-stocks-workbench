@@ -260,6 +260,7 @@ def get_environment_diagnostics() -> Dict[str, Any]:
 
     expected_packages = [
         "position_mgmt_trading",
+        "bmac_realtime_data",
         "babiq_rotation",
         "momentum_factors_69",
         "short_strategy_75107",

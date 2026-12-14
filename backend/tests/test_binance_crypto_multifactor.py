@@ -561,3 +561,23 @@ print("LIVE_CHILD_PROCESS_FACTORHUB_OK")
         check=True,
     )
     assert "LIVE_CHILD_PROCESS_FACTORHUB_OK" in proc.stdout
+
+
+def test_native_bmac_realtime_data_center_present_and_status():
+    from app.binance_crypto.native_quantclass_runner import (
+        BMAC_REALTIME_DIR,
+        get_native_bmac_status,
+    )
+    from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
+
+    assert (BMAC_REALTIME_DIR / "realtime_data.py").is_file()
+    assert (BMAC_REALTIME_DIR / "config.py").is_file()
+
+    diag = get_environment_diagnostics()
+    fw_names = {f["name"]: f["present"] for f in diag["frameworks"]}
+    assert fw_names.get("bmac_realtime_data") is True
+
+    st = get_native_bmac_status()
+    assert st["framework_present"] is True
+    assert st["running"] is False
+    assert st["storage_path"]

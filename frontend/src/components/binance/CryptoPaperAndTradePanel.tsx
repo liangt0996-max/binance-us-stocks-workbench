@@ -29,6 +29,7 @@ import {
   type CryptoPreset,
   type CryptoSchedulerStatus,
   type CryptoTickerItem,
+  type NativeBmacStatus,
   type NativePathCheckResult,
   type NativeTradingStatus,
 } from '@/api/binanceCryptoApi'
@@ -113,6 +114,13 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   // Core data
   const [presets, setPresets] = useState<CryptoPreset[]>([])
   const [nativeTrading, setNativeTrading] = useState<NativeTradingStatus | null>(null)
+  const [bmacStatus, setBmacStatus] = useState<NativeBmacStatus | null>(null)
+  const [bmacBusy, setBmacBusy] = useState(false)
+  const [showBmacDrawer, setShowBmacDrawer] = useState(false)
+  const [bmacStoragePath, setBmacStoragePath] = useState('')
+  const [bmacKlineCount, setBmacKlineCount] = useState(2000)
+  const [bmacProxy, setBmacProxy] = useState('')
+  const [bmacAllOffsets, setBmacAllOffsets] = useState(false)
   const [sched, setSched] = useState<CryptoSchedulerStatus | null>(null)
   const [summary, setSummary] = useState<CryptoPaperSummary | null>(null)
   const [liveStatus, setLiveStatus] = useState<CryptoLiveStatus | null>(null)
@@ -154,9 +162,10 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [prRes, ntRes, scRes, pRes, lRes, tRes] = await Promise.all([
+      const [prRes, ntRes, bmacRes, scRes, pRes, lRes, tRes] = await Promise.all([
         binanceCryptoApi.getPresets(),
         binanceCryptoApi.getNativeTradingStatus(),
+        binanceCryptoApi.getNativeBmacStatus(),
         binanceCryptoApi.getSchedulerStatus(),
         binanceCryptoApi.getPaperSummary(),
         binanceCryptoApi.getLiveStatus(),
@@ -164,6 +173,9 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
       ])
       setPresets(prRes.presets)
       setNativeTrading(ntRes)
+      setBmacStatus(bmacRes)
+      if (bmacRes.storage_path) setBmacStoragePath(prev => prev || bmacRes.storage_path)
+      if (bmacRes.proxy) setBmacProxy(prev => prev || bmacRes.proxy)
       setSched(scRes)
       setSummary(pRes)
       setLiveStatus(lRes)
@@ -212,19 +224,23 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     refreshAll()
   }, [refreshAll])
 
-  // Auto-poll native engine status & logs every 3s while running
+  // Auto-poll native engine & BMAC status/logs every 3s while running
   useEffect(() => {
-    if (!nativeTrading?.running) return
+    if (!nativeTrading?.running && !bmacStatus?.running) return
     const timer = window.setInterval(async () => {
       try {
-        const st = await binanceCryptoApi.getNativeTradingStatus()
+        const [st, bm] = await Promise.all([
+          binanceCryptoApi.getNativeTradingStatus(),
+          binanceCryptoApi.getNativeBmacStatus(),
+        ])
         setNativeTrading(st)
+        setBmacStatus(bm)
       } catch {
         // ignore transient poll error
       }
     }, 3000)
     return () => window.clearInterval(timer)
-  }, [nativeTrading?.running])
+  }, [nativeTrading?.running, bmacStatus?.running])
 
   const selectedPreset = useMemo(
     () => presets.find(p => p.id === presetId) || null,
@@ -235,6 +251,48 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     () => tickers.find(t => t.symbol === selectedSymbol) || tickers[0] || null,
     [tickers, selectedSymbol],
   )
+
+  const handleStartBmac = async () => {
+    setBmacBusy(true)
+    setFeedback(null)
+    try {
+      const offsets = bmacAllOffsets
+        ? ['0m', '5m', '10m', '15m', '20m', '25m', '30m', '35m', '40m', '45m', '50m', '55m']
+        : ['0m']
+      const bm = await binanceCryptoApi.startNativeBmac({
+        storage_path: bmacStoragePath.trim() || undefined,
+        kline_count_1h: bmacKlineCount,
+        proxy: bmacProxy.trim() || undefined,
+        enabled_hour_offsets: offsets,
+        funding_rate: true,
+      })
+      setBmacStatus(bm)
+      if (bm.storage_path) setRtPath(bm.storage_path)
+      setShowBmacDrawer(true)
+      setFeedback({
+        kind: 'ok',
+        text: `已启动原版 BMAC 实时数据中心 v1.1.12（PID ${bm.pid ?? '-'}），输出目录已自动同步至下方实盘引擎。`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBmacBusy(false)
+    }
+  }
+
+  const handleStopBmac = async () => {
+    setBmacBusy(true)
+    setFeedback(null)
+    try {
+      const bm = await binanceCryptoApi.stopNativeBmac()
+      setBmacStatus(bm)
+      setFeedback({ kind: 'ok', text: '已停止 BMAC 实时数据中心进程。' })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBmacBusy(false)
+    }
+  }
 
   const handleCheckPath = async () => {
     setRtChecking(true)
@@ -783,9 +841,127 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </div>
         )}
 
-        {/* Row 2: BMAC Local Realtime Data Center Path (only in native mode) */}
+        {/* Row 2: Managed BMAC Real-Time Data Center v1.1.12 + Path Link (only in native mode) */}
         {effectiveBackend === 'native' && (
-          <div className="space-y-2 text-xs">
+          <div className="space-y-3 text-xs">
+            {bmacStatus?.framework_present && (
+              <div className="rounded-lg border border-slate-800 bg-slate-950/75 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-slate-100">BMAC 实时数据中心 (v1.1.12 原版)</span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                        bmacStatus.running
+                          ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
+                          : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}
+                    >
+                      {bmacStatus.running ? `运行中 · PID ${bmacStatus.pid}` : '未启动'}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full border text-[11px] ${
+                        bmacStatus.storage_ready
+                          ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
+                          : 'border-amber-700/60 bg-amber-950/35 text-amber-300'
+                      }`}
+                    >
+                      {bmacStatus.storage_ready ? '数据目录已就绪' : '待拉数初始化'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleStartBmac}
+                      disabled={bmacBusy || bmacStatus.running}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-medium disabled:opacity-40"
+                    >
+                      <Play className="w-3 h-3" />
+                      {bmacBusy ? '启动中...' : '启动 BMAC'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleStopBmac}
+                      disabled={bmacBusy || !bmacStatus.running}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-40"
+                    >
+                      <Square className="w-3 h-3" />
+                      停止
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (bmacStatus.storage_path) {
+                          setRtPath(bmacStatus.storage_path)
+                          binanceCryptoApi.checkNativePath(bmacStatus.storage_path, 'trading').then(setRtCheck).catch(() => {})
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-300 hover:bg-slate-800"
+                    >
+                      同步路径到引擎
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowBmacDrawer(v => !v)}
+                      className="px-2.5 py-1 rounded-md border border-slate-700 text-slate-400 hover:text-slate-200 hover:bg-slate-800"
+                    >
+                      {showBmacDrawer ? '收起设置与日志' : '设置与日志'}
+                    </button>
+                  </div>
+                </div>
+
+                {showBmacDrawer && (
+                  <div className="border-t border-slate-800 pt-2.5 space-y-2.5">
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                      <div>
+                        <label className="block text-slate-400 mb-1">BMAC 数据存储目录 (storage_path)</label>
+                        <input
+                          type="text"
+                          value={bmacStoragePath}
+                          onChange={e => setBmacStoragePath(e.target.value)}
+                          placeholder="留空则默认存入 backend/data_cache/bmac_data"
+                          className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-slate-400 mb-1">HTTP 代理（直连受限时填，如 http://127.0.0.1:7890）</label>
+                        <input
+                          type="text"
+                          value={bmacProxy}
+                          onChange={e => setBmacProxy(e.target.value)}
+                          placeholder="可选，默认读取币安设置中的代理"
+                          className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100 font-mono text-[11px]"
+                        />
+                      </div>
+                      <div className="flex items-end gap-3">
+                        <div className="w-28">
+                          <label className="block text-slate-400 mb-1">1H K 线根数</label>
+                          <input
+                            type="number"
+                            min={200}
+                            max={25000}
+                            step={200}
+                            value={bmacKlineCount}
+                            onChange={e => setBmacKlineCount(Number(e.target.value) || 2000)}
+                            className="w-full rounded-md border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                          />
+                        </div>
+                        <label className="inline-flex items-center gap-1.5 text-slate-300 pb-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={bmacAllOffsets}
+                            onChange={e => setBmacAllOffsets(e.target.checked)}
+                          />
+                          <span>全部 12 偏移 (0m~55m)</span>
+                        </label>
+                      </div>
+                    </div>
+                    <pre className="rounded-md border border-slate-800 bg-black/50 p-2.5 text-[11px] font-mono text-slate-300 max-h-36 overflow-y-auto whitespace-pre-wrap">
+                      {bmacStatus.logs_tail?.trim() || '暂无 BMAC 运行日志。点击「启动 BMAC」将零修改拉起原版 realtime_data.py。'}
+                    </pre>
+                  </div>
+                )}
+              </div>
+            )}
             <label className="block text-slate-400">
               本机 BMAC 实时数据中心目录 (<code className="text-slate-300">realtime_data_path</code>，需含{' '}
               <code className="text-slate-300">preprocess_1h_resample/</code> 与{' '}

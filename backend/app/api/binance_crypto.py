@@ -33,7 +33,10 @@ from app.binance_crypto.crypto_scheduler import (
 )
 from app.binance_crypto.native_quantclass_runner import (
     get_native_trading_status,
+    get_native_bmac_status,
+    start_native_bmac,
     start_native_trading,
+    stop_native_bmac,
     stop_native_trading,
     validate_local_data_path,
 )
@@ -525,3 +528,44 @@ def post_native_trading_start(req: NativeTradingStartRequest) -> Dict[str, Any]:
 def post_native_trading_stop() -> Dict[str, Any]:
     """Stop the running position_mgmt_trading/startup.py subprocess."""
     return stop_native_trading()
+
+
+class NativeBmacStartRequest(BaseModel):
+    storage_path: Optional[str] = None
+    kline_count_1h: int = 2000
+    proxy: Optional[str] = None
+    enabled_hour_offsets: Optional[List[str]] = None
+    funding_rate: bool = True
+    use_api_kline: bool = False
+    data_api_uuid: str = ""
+    data_api_key: str = ""
+
+
+@router.get("/native/bmac/status")
+def get_native_bmac_state() -> Dict[str, Any]:
+    """Return status and live logs of untouched bmac_realtime_data/realtime_data.py."""
+    return get_native_bmac_status()
+
+
+@router.post("/native/bmac/start")
+def post_native_bmac_start(req: NativeBmacStartRequest) -> Dict[str, Any]:
+    """Launch untouched bmac_realtime_data/realtime_data.py as a managed background process."""
+    try:
+        return start_native_bmac(
+            storage_path=req.storage_path,
+            kline_count_1h=req.kline_count_1h,
+            proxy=req.proxy,
+            enabled_hour_offsets=req.enabled_hour_offsets,
+            funding_rate=req.funding_rate,
+            use_api_kline=req.use_api_kline,
+            data_api_uuid=req.data_api_uuid,
+            data_api_key=req.data_api_key,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/native/bmac/stop")
+def post_native_bmac_stop() -> Dict[str, Any]:
+    """Stop the running bmac_realtime_data/realtime_data.py subprocess."""
+    return stop_native_bmac()

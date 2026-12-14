@@ -370,6 +370,23 @@ export interface NativeFactorAudit {
   total_available_sections?: number
 }
 
+export interface NativeBmacStatus {
+  framework_present: boolean
+  running: boolean
+  pid: number | null
+  exit_code: number | null
+  storage_path: string
+  storage_ready: boolean
+  storage_summary: string
+  kline_count_1h: number
+  proxy: string
+  enabled_hour_offsets: string[]
+  funding_rate: boolean
+  use_api_kline: boolean
+  started_at: string | null
+  logs_tail: string
+}
+
 export interface NativeTradingStatus {
   framework_present: boolean
   running: boolean
@@ -603,4 +620,19 @@ export const binanceCryptoApi = {
     }),
   stopNativeTrading: () =>
     fetchJson<NativeTradingStatus>('/api/binance/crypto/native/trading/stop', { method: 'POST' }),
+  getNativeBmacStatus: () =>
+    fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/status'),
+  startNativeBmac: (payload: {
+    storage_path?: string
+    kline_count_1h?: number
+    proxy?: string
+    enabled_hour_offsets?: string[]
+    funding_rate?: boolean
+  }) =>
+    fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  stopNativeBmac: () =>
+    fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/stop', { method: 'POST' }),
 }

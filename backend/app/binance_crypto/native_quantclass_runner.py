@@ -658,3 +658,193 @@ def stop_native_trading() -> Dict[str, Any]:
         except Exception:
             proc.kill()
     return get_native_trading_status()
+
+
+# =============================================================================
+# Managed BMAC Real-Time Data Center (v1.1.12) — 100% Untouched Original Code
+# =============================================================================
+BMAC_REALTIME_DIR = FRAMEWORKS_ROOT / "bmac_realtime_data"
+NATIVE_BMAC_ROOT = BACKEND_ROOT / "data_cache" / "native_bmac"
+DEFAULT_BMAC_STORAGE_PATH = BACKEND_ROOT / "data_cache" / "bmac_data"
+_BMAC_PROC: Optional[subprocess.Popen[str]] = None
+
+
+def _bmac_meta_path() -> Path:
+    return NATIVE_BMAC_ROOT / "meta.json"
+
+
+def get_native_bmac_status() -> Dict[str, Any]:
+    global _BMAC_PROC
+    creds = _load_binance_credentials()
+    meta: Dict[str, Any] = {
+        "storage_path": str(DEFAULT_BMAC_STORAGE_PATH),
+        "kline_count_1h": 2000,
+        "proxy": creds.get("http_proxy") or "",
+        "enabled_hour_offsets": ["0m"],
+        "funding_rate": True,
+        "use_api_kline": False,
+        "started_at": None,
+    }
+    if _bmac_meta_path().exists():
+        try:
+            meta.update(json.loads(_bmac_meta_path().read_text(encoding="utf-8")))
+        except Exception:
+            pass
+
+    log_path = NATIVE_BMAC_ROOT / "bmac.log"
+    logs_tail = ""
+    if log_path.exists():
+        lines = log_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        logs_tail = "\n".join(lines[-120:])
+
+    with _LOCK:
+        proc = _BMAC_PROC
+
+    running = False
+    exit_code: Optional[int] = None
+    pid: Optional[int] = None
+    if proc is not None:
+        pid = proc.pid
+        rc = proc.poll()
+        if rc is None:
+            running = True
+        else:
+            exit_code = rc
+
+    chk = validate_local_data_path(str(meta.get("storage_path") or ""), kind="trading")
+    return {
+        "framework_present": BMAC_REALTIME_DIR.is_dir(),
+        "running": running,
+        "pid": pid,
+        "exit_code": exit_code,
+        "storage_ready": bool(chk.get("ready")),
+        "storage_summary": chk.get("summary", ""),
+        **meta,
+        "logs_tail": logs_tail,
+    }
+
+
+def start_native_bmac(
+    storage_path: Optional[str] = None,
+    kline_count_1h: int = 2000,
+    proxy: Optional[str] = None,
+    enabled_hour_offsets: Optional[List[str]] = None,
+    funding_rate: bool = True,
+    use_api_kline: bool = False,
+    data_api_uuid: str = "",
+    data_api_key: str = "",
+) -> Dict[str, Any]:
+    """Spawn untouched ``backend/frameworks/bmac_realtime_data/realtime_data.py`` as a managed subprocess."""
+    global _BMAC_PROC
+    if not BMAC_REALTIME_DIR.is_dir():
+        raise ValueError("未找到原版 BMAC 数据中心目录 backend/frameworks/bmac_realtime_data/")
+
+    with _LOCK:
+        if _BMAC_PROC is not None and _BMAC_PROC.poll() is None:
+            raise ValueError("BMAC 实时数据中心进程已在运行中，请先停止后再重新启动")
+
+    target_storage = Path(storage_path).expanduser() if (storage_path and storage_path.strip()) else DEFAULT_BMAC_STORAGE_PATH
+    target_storage.mkdir(parents=True, exist_ok=True)
+    resolved_storage = str(target_storage.resolve())
+
+    creds = _load_binance_credentials()
+    eff_proxy = (proxy if proxy is not None else (creds.get("http_proxy") or "")).strip()
+    valid_offsets = [o for o in (enabled_hour_offsets or ["0m"]) if o in (
+        "0m", "5m", "10m", "15m", "20m", "25m", "30m", "35m", "40m", "45m", "50m", "55m"
+    )]
+    if not valid_offsets:
+        valid_offsets = ["0m"]
+
+    eff_kline = max(200, min(25000, int(kline_count_1h or 2000)))
+
+    NATIVE_BMAC_ROOT.mkdir(parents=True, exist_ok=True)
+    runtime_dir = NATIVE_BMAC_ROOT / "runtime"
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+
+    # Write spawn-safe config.py shim in runtime_dir so BOTH main process AND Windows
+    # ProcessPoolExecutor('spawn') worker processes load the overridden storage_path & proxy
+    # without modifying a single byte of backend/frameworks/bmac_realtime_data/config.py!
+    config_shim = f"""import importlib.util, sys
+from pathlib import Path
+
+_orig_cfg_path = Path({str(BMAC_REALTIME_DIR / "config.py")!r})
+_spec = importlib.util.spec_from_file_location("_orig_bmac_config", str(_orig_cfg_path))
+_orig = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_orig)
+for _k, _v in _orig.__dict__.items():
+    if not _k.startswith("__"):
+        globals()[_k] = _v
+
+storage_path = {resolved_storage!r}
+kline_count_1h = {eff_kline!r}
+proxy = {eff_proxy!r} if {bool(eff_proxy)!r} else None
+enabled_hour_offsets = {tuple(valid_offsets)!r}
+funding_rate = {bool(funding_rate)!r}
+preprocess = True
+use_api = {{'kline': {bool(use_api_kline)!r}, 'coin_cap': False}}
+data_api_uuid = {data_api_uuid!r}
+data_api_key = {data_api_key!r}
+"""
+    (runtime_dir / "config.py").write_text(config_shim, encoding="utf-8")
+
+    wrapper_code = f"""import os, sys, runpy
+sys.path.insert(0, {str(BMAC_REALTIME_DIR)!r})
+sys.path.insert(0, {str(runtime_dir)!r})
+os.chdir({str(BMAC_REALTIME_DIR)!r})
+import config
+print(
+    f"[Workbench] Starting untouched BMAC v1.1.12 realtime_data.py | "
+    f"storage_path={{config.storage_path}} | kline_count_1h={{config.kline_count_1h}} | "
+    f"offsets={{config.enabled_hour_offsets}} | proxy={{config.proxy}}",
+    flush=True,
+)
+runpy.run_path({str(BMAC_REALTIME_DIR / "realtime_data.py")!r}, run_name="__main__")
+"""
+    wrapper_path = runtime_dir / "run_bmac_wrapper.py"
+    wrapper_path.write_text(wrapper_code, encoding="utf-8")
+
+    meta = {
+        "storage_path": resolved_storage,
+        "kline_count_1h": eff_kline,
+        "proxy": eff_proxy,
+        "enabled_hour_offsets": valid_offsets,
+        "funding_rate": bool(funding_rate),
+        "use_api_kline": bool(use_api_kline),
+        "started_at": _utc_now(),
+    }
+    _bmac_meta_path().write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    log_path = NATIVE_BMAC_ROOT / "bmac.log"
+    log_fh = open(log_path, "w", encoding="utf-8")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUNBUFFERED"] = "1"
+    existing_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = os.pathsep.join(
+        [p for p in (str(runtime_dir), str(BMAC_REALTIME_DIR), existing_pp) if p]
+    )
+    proc = subprocess.Popen(
+        [sys.executable, str(wrapper_path)],
+        cwd=str(BMAC_REALTIME_DIR),
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        env=env,
+        text=True,
+    )
+    with _LOCK:
+        _BMAC_PROC = proc
+
+    return get_native_bmac_status()
+
+
+def stop_native_bmac() -> Dict[str, Any]:
+    global _BMAC_PROC
+    with _LOCK:
+        proc = _BMAC_PROC
+    if proc is not None and proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+    return get_native_bmac_status()
