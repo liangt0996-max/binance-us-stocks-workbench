@@ -30,6 +30,7 @@ export function BinanceApiSettingsCard() {
   const [envDiag, setEnvDiag] = useState<CryptoEnvDiagnostics | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
+  const [closingKey, setClosingKey] = useState<string | null>(null)
 
   const loadStatus = useCallback(async () => {
     try {
@@ -75,6 +76,33 @@ export function BinanceApiSettingsCard() {
       setMsg({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
     } finally {
       setBusy(false)
+    }
+  }
+
+  const handleLiveClose = async (symbol: string | undefined, dryRun: boolean) => {
+    const label = symbol ? `实盘持仓 ${symbol}` : '全部实盘永续持仓'
+    if (!dryRun && !window.confirm(`确认通过币安实盘市价单${symbol ? `平掉 ${symbol}` : '一键全平所有永续合约持仓'}？（仅减仓 Reduce-Only）`)) {
+      return
+    }
+    setClosingKey(symbol || (dryRun ? '__ALL_DRY__' : '__ALL_LIVE__'))
+    setMsg(null)
+    try {
+      const res = await binanceCryptoApi.closeAllLivePositions({ symbol, dry_run: dryRun })
+      if (res.errors && res.errors.length > 0) {
+        setMsg({ kind: 'err', text: `${label}${dryRun ? '演练' : '平仓'}部分异常：${res.errors.join('；')}` })
+      } else {
+        setMsg({
+          kind: 'ok',
+          text: `${dryRun ? '[演练 Dry-Run] ' : ''}${label}已提交 ${res.closed_count} 笔 Reduce-Only 市价平仓单。`,
+        })
+      }
+      if (!dryRun) {
+        await loadStatus()
+      }
+    } catch (e) {
+      setMsg({ kind: 'err', text: e instanceof Error ? e.message : String(e) })
+    } finally {
+      setClosingKey(null)
     }
   }
 
@@ -319,8 +347,30 @@ export function BinanceApiSettingsCard() {
 
           {account.futures_positions.length > 0 && (
             <div className="overflow-x-auto">
-              <div className="mb-1 text-[11px] font-medium text-secondary">
-                U 本位永续合约持仓（{account.futures_positions.length}）
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-medium text-secondary">
+                  U 本位永续合约持仓（{account.futures_positions.length}）
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="live-close-all-dry-btn"
+                    onClick={() => handleLiveClose(undefined, true)}
+                    disabled={closingKey !== null}
+                    className="rounded border border-sky-700/60 bg-sky-950/40 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-900/50 disabled:opacity-50"
+                  >
+                    {closingKey === '__ALL_DRY__' ? '演练中...' : '演练全平 (Dry-Run)'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="live-close-all-btn"
+                    onClick={() => handleLiveClose(undefined, false)}
+                    disabled={closingKey !== null}
+                    className="rounded border border-rose-700/70 bg-rose-600/85 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-rose-500 disabled:opacity-50"
+                  >
+                    {closingKey === '__ALL_LIVE__' ? '平仓中...' : '实盘一键全平'}
+                  </button>
+                </div>
               </div>
               <table className="w-full text-left text-xs">
                 <thead>
@@ -331,6 +381,7 @@ export function BinanceApiSettingsCard() {
                     <th className="py-1">开仓/标记价</th>
                     <th className="py-1">强平价</th>
                     <th className="py-1 text-right">浮动盈亏</th>
+                    <th className="py-1 text-right">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -358,6 +409,16 @@ export function BinanceApiSettingsCard() {
                       >
                         {p.unrealized_pnl >= 0 ? '+' : ''}
                         {p.unrealized_pnl} U
+                      </td>
+                      <td className="py-1 text-right">
+                        <button
+                          type="button"
+                          onClick={() => handleLiveClose(p.symbol, false)}
+                          disabled={closingKey !== null}
+                          className="rounded border border-rose-700/60 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-950/50 disabled:opacity-50"
+                        >
+                          {closingKey === p.symbol ? '平仓中...' : '平仓'}
+                        </button>
                       </td>
                     </tr>
                   ))}

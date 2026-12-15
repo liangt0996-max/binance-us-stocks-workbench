@@ -742,6 +742,28 @@ export const binanceCryptoApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  closeAllPaperPositions: (accountId: string = 'default') =>
+    fetchJson<{
+      ok: boolean
+      scope: string
+      closed_accounts: Array<{ account_id: string; name: string; closed_orders: number }>
+      total_closed_orders: number
+      accounts_data: CryptoPaperAccountsResponse
+    }>('/api/binance/crypto/paper/close-all', {
+      method: 'POST',
+      body: JSON.stringify({ account_id: accountId }),
+    }),
+  closeAllLivePositions: (payload?: { symbol?: string; dry_run?: boolean }) =>
+    fetchJson<{
+      ok: boolean
+      dry_run: boolean
+      closed_count: number
+      results: Array<{ symbol: string; side: string; qty: number; result: unknown }>
+      errors: string[]
+    }>('/api/binance/crypto/live/close-all', {
+      method: 'POST',
+      body: JSON.stringify(payload || { dry_run: true }),
+    }),
   stopNativeBmac: () =>
     fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/stop', { method: 'POST' }),
 }

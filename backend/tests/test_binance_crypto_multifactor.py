@@ -768,3 +768,66 @@ def test_original_1h_presets_and_candle_close_scheduler(monkeypatch, tmp_path):
     # Existing SOL-USDT short must have been closed to flat cash
     s_after = cp.get_crypto_paper_summary(price_overrides={"SOL-USDT": 150.0}, account_id="default")
     assert len(s_after["positions"]) == 0
+
+
+def test_paper_and_live_close_all_endpoints(monkeypatch, tmp_path):
+    """Verify one-click close-all endpoints for paper sub-accounts and live futures positions."""
+    import app.binance_crypto.crypto_paper as cp
+    import app.api.binance_crypto as api
+
+    monkeypatch.setattr(cp, "DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "crypto_paper_accounts_index.json")
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "paper_close_all.json")
+    cp.reset_crypto_paper_account(initial_usdt=10000.0, account_id="default")
+    cp.create_crypto_paper_account(
+        preset_id="crypto_75107_xiangdongliu",
+        name="向东流测试",
+        interval="1h",
+        leverage=0.5,
+        initial_usdt=10000.0,
+        account_id="sub_75107",
+    )
+    monkeypatch.setattr(cp, "_mark_prices", lambda syms, price_overrides=None: {s: 100.0 for s in syms})
+    cp.place_crypto_paper_order(symbol="SOL-USDT", market_type="swap", side="SELL", notional_usdt=2000.0, leverage=0.5, price_override=100.0, account_id="default")
+    cp.place_crypto_paper_order(symbol="ETH-USDT", market_type="swap", side="SELL", notional_usdt=2000.0, leverage=0.5, price_override=100.0, account_id="default")
+    cp.place_crypto_paper_order(symbol="BNB-USDT", market_type="swap", side="SELL", notional_usdt=1500.0, leverage=0.5, price_override=100.0, account_id="sub_75107")
+
+    # 1. Close all positions in 'default' only -> 'sub_75107' stays open
+    res_one = api.post_paper_close_all(api.CryptoPaperCloseAllRequest(account_id="default"))
+    assert res_one["ok"] is True
+    assert res_one["total_closed_orders"] == 2
+    by_id = {a["account_id"]: a for a in res_one["accounts_data"]["accounts"]}
+    assert by_id["default"]["positions_count"] == 0
+    assert by_id["default"]["trades_count"] == 4  # 2 opens + 2 closes preserved
+    assert by_id["sub_75107"]["positions_count"] == 1
+
+    # 2. Close all remaining positions across all accounts
+    res_all = api.post_paper_close_all(api.CryptoPaperCloseAllRequest(account_id="__ALL__"))
+    assert res_all["ok"] is True
+    assert res_all["total_closed_orders"] == 1
+    assert res_all["accounts_data"]["totals"]["positions_count"] == 0
+
+    # 3. Live close-all dry_run & single symbol
+    monkeypatch.setattr(
+        api,
+        "fetch_live_binance_account",
+        lambda: {
+            "configured": True,
+            "futures_positions": [
+                {"symbol": "BTC-USDT", "side": "SHORT", "qty": 0.05},
+                {"symbol": "SOL-USDT", "side": "LONG", "qty": 5.0},
+            ],
+        },
+    )
+    calls = []
+
+    def fake_live_order(**kwargs):
+        calls.append(kwargs)
+        return {"ok": True, "dry_run": kwargs.get("dry_run")}
+
+    monkeypatch.setattr(api, "submit_crypto_live_order", fake_live_order)
+    live_res = api.post_live_close_all(api.CryptoLiveCloseAllRequest(dry_run=True))
+    assert live_res["ok"] is True
+    assert live_res["closed_count"] == 2
+    assert calls[0]["side"] == "BUY" and calls[0]["reduce_only"] is True
+    assert calls[1]["side"] == "SELL" and calls[1]["reduce_only"] is True

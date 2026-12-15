@@ -129,6 +129,15 @@ class CryptoPaperResetRequest(BaseModel):
     initial_usdt: float = 10000.0
 
 
+class CryptoPaperCloseAllRequest(BaseModel):
+    account_id: Optional[str] = "default"  # pass "__ALL__" to flatten every strategy sub-account
+
+
+class CryptoLiveCloseAllRequest(BaseModel):
+    symbol: Optional[str] = None  # omit to close all open futures positions
+    dry_run: bool = True
+
+
 class CryptoLiveConfigRequest(BaseModel):
     api_key: Optional[str] = None
     api_secret: Optional[str] = None
@@ -376,6 +385,50 @@ def post_paper_reset(req: CryptoPaperResetRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/paper/close-all")
+def post_paper_close_all(req: CryptoPaperCloseAllRequest) -> Dict[str, Any]:
+    """Flatten all open positions for one strategy sub-account or all sub-accounts ('__ALL__'), preserving realized PnL & trades."""
+    try:
+        accts_data = list_crypto_paper_accounts()
+        accounts = accts_data.get("accounts", [])
+        if req.account_id == "__ALL__":
+            targets = [a for a in accounts if a.get("positions")]
+        else:
+            aid = req.account_id or "default"
+            targets = [a for a in accounts if a["account_id"] == aid]
+            if not targets:
+                raise ValueError(f"未找到模拟策略子账户: {aid}")
+
+        closed_accounts: List[Dict[str, Any]] = []
+        total_closed_orders = 0
+        for acct in targets:
+            aid = acct["account_id"]
+            if not acct.get("positions"):
+                continue
+            reb = rebalance_crypto_paper_to_weights(
+                target_weights={},
+                market_type="swap",
+                leverage=float(acct.get("leverage") or 0.5),
+                source_strategy="manual_close_all",
+                account_id=aid,
+            )
+            cnt = int(reb.get("executed_count", len(reb.get("executed_trades", []))))
+            total_closed_orders += cnt
+            closed_accounts.append({"account_id": aid, "name": acct.get("name", aid), "closed_orders": cnt})
+
+        return {
+            "ok": True,
+            "scope": "all" if req.account_id == "__ALL__" else (req.account_id or "default"),
+            "closed_accounts": closed_accounts,
+            "total_closed_orders": total_closed_orders,
+            "accounts_data": list_crypto_paper_accounts(),
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"模拟盘一键平仓失败: {exc}")
+
+
 @router.get("/live/status")
 def get_live_status() -> Dict[str, Any]:
     """Check Binance Crypto API key readiness & endpoint configuration."""
@@ -427,6 +480,55 @@ def post_live_order(req: CryptoLiveOrderRequest) -> Dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"币安加密货币实盘下单失败: {exc}")
+
+
+@router.post("/live/close-all")
+def post_live_close_all(req: CryptoLiveCloseAllRequest) -> Dict[str, Any]:
+    """Close one or all open Binance USDT-M Futures positions using reduce_only MARKET orders (supports dry_run)."""
+    try:
+        acct = fetch_live_binance_account()
+        if not acct.get("configured"):
+            raise ValueError("尚未配置币安 API Key / Secret，无法执行实盘平仓")
+        positions = list(acct.get("futures_positions") or [])
+        if req.symbol:
+            target_sym = req.symbol.strip().upper()
+            positions = [p for p in positions if str(p.get("symbol", "")).upper() == target_sym]
+            if not positions:
+                raise ValueError(f"当前实盘账户未持有 {req.symbol} 永续合约仓位")
+
+        results: List[Dict[str, Any]] = []
+        errors: List[str] = []
+        for pos in positions:
+            sym = pos["symbol"]
+            qty = float(pos.get("qty") or 0.0)
+            if qty <= 0:
+                continue
+            close_side = "SELL" if pos.get("side") == "LONG" else "BUY"
+            try:
+                res = submit_crypto_live_order(
+                    symbol=sym,
+                    market_type="swap",
+                    side=close_side,
+                    order_type="MARKET",
+                    quantity=qty,
+                    reduce_only=True,
+                    dry_run=req.dry_run,
+                )
+                results.append({"symbol": sym, "side": close_side, "qty": qty, "result": res})
+            except Exception as oe:
+                errors.append(f"{sym}: {oe}")
+
+        return {
+            "ok": len(errors) == 0,
+            "dry_run": req.dry_run,
+            "closed_count": len(results),
+            "results": results,
+            "errors": errors,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"币安实盘一键平仓失败: {exc}")
 
 
 @router.post("/bridge/audit")

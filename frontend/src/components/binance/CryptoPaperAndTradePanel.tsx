@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  Activity,
   AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
@@ -175,6 +174,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   // Context-matched Section 3 state
   const [paperTabByAccount, setPaperTabByAccount] = useState<Record<string, 'positions' | 'trades' | 'manual'>>({})
   const [showAllStrategyBoxes, setShowAllStrategyBoxes] = useState(true)
+  const [showEngineLogs, setShowEngineLogs] = useState(false)
   const [showLiveManual, setShowLiveManual] = useState(false)
   const [marketType, setMarketType] = useState<'swap' | 'spot'>('swap')
   const [tickers, setTickers] = useState<CryptoTickerItem[]>([])
@@ -655,6 +655,38 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     }
   }
 
+  const handleCloseAllPaper = async (targetAccountId: string, targetAccountName?: string) => {
+    const isAll = targetAccountId === '__ALL__'
+    const label = isAll ? '全部策略子账户' : targetAccountName || targetAccountId
+    if (!window.confirm(`确认一键全平【${label}】的当前全部模拟持仓？（将按市价平回现金，保留成交记录与已实现盈亏）`)) {
+      return
+    }
+    setOrderBusy(true)
+    setFeedback(null)
+    try {
+      const res = await binanceCryptoApi.closeAllPaperPositions(targetAccountId)
+      setAccountsData(res.accounts_data)
+      if (!isAll && targetAccountId === activeAccountId) {
+        const pRes = await binanceCryptoApi.getPaperSummary(activeAccountId)
+        setSummary(pRes)
+      } else if (isAll) {
+        const pRes = await binanceCryptoApi.getPaperSummary(activeAccountId)
+        setSummary(pRes)
+      }
+      setFeedback({
+        kind: 'ok',
+        text:
+          res.total_closed_orders > 0
+            ? `【${label}】已完成一键全平，共成交 ${res.total_closed_orders} 笔平仓单（已实现盈亏与成交明细已保留）。`
+            : `【${label}】当前无持仓需要平仓。`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setOrderBusy(false)
+    }
+  }
+
   const handleResetPaper = async (targetAccountId?: string, targetAccountName?: string, targetInitial?: number) => {
     const aid = targetAccountId || activeAccountId
     const aname = targetAccountName || activeAccount?.name || aid
@@ -732,99 +764,88 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   return (
     <div className="space-y-5">
       {/* ===================================================================== */}
-      {/* SECTION 1: Unified Execution Channel Switcher (Paper == Live Engine)  */}
+      {/* SECTION 1: Sleek Top Bar & Compact Segmented Mode Switcher            */}
       {/* ===================================================================== */}
-      <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <Coins className="w-5 h-5 text-amber-400" />
-              <h2 className="text-base font-semibold text-white">币安加密货币 · 统一模拟 / 实盘执行中心</h2>
-              <span className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-800 text-slate-300">
-                position_mgmt_trading v2.4.1
-              </span>
-            </div>
-            <p className="text-xs text-slate-400 mt-1">
-              模拟盘与实盘共用同一套选币因子与策略逻辑：每个模拟策略独立分账（独立持仓、盈亏、成交与日志），互不覆盖。
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2 text-xs">
+      <div className="rounded-xl border border-slate-800/80 bg-slate-900/80 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <Coins className="w-5 h-5 text-amber-400" />
+            <h2 className="text-base font-semibold text-white tracking-tight">币安永续交易工作台</h2>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] ${
                 isNativeRunning || totalRunningCount > 0
-                  ? 'border-emerald-700/70 bg-emerald-950/60 text-emerald-300'
-                  : 'border-slate-700 bg-slate-800/80 text-slate-400'
+                  ? 'border-emerald-700/70 bg-emerald-950/50 text-emerald-300'
+                  : 'border-slate-700 bg-slate-950 text-slate-400'
               }`}
             >
-              <Activity className="w-3.5 h-3.5" />
+              <span className={`w-1.5 h-1.5 rounded-full ${isNativeRunning || totalRunningCount > 0 ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
               {isNativeRunning
-                ? `原生引擎运行中 · PID ${nativeTrading?.pid}`
+                ? `原生引擎 · PID ${nativeTrading?.pid}`
                 : totalRunningCount > 0
-                  ? `在线模拟运行中 · ${totalRunningCount} 个策略`
-                  : '引擎未启动'}
+                  ? `整点运行中 · ${totalRunningCount} 策略`
+                  : '待机'}
             </span>
             <span
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border ${
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border text-[11px] ${
                 liveStatus?.configured
-                  ? 'border-emerald-700/70 bg-emerald-950/60 text-emerald-300'
-                  : 'border-amber-700/60 bg-amber-950/40 text-amber-300'
+                  ? 'border-emerald-700/60 bg-emerald-950/40 text-emerald-300'
+                  : 'border-slate-700 bg-slate-950 text-slate-400'
               }`}
             >
-              <KeyRound className="w-3.5 h-3.5" />
-              {liveStatus?.configured ? '币安 API 已就绪' : '币安 API 未配置'}
+              <KeyRound className="w-3 h-3" />
+              {liveStatus?.configured ? 'API 已就绪' : 'API 未配置'}
             </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {/* Compact Segmented Mode Switcher */}
+            <div className="inline-flex rounded-lg border border-slate-700/80 bg-slate-950 p-0.5">
+              {(['simulate', 'debug', 'none'] as ExecutionChannel[]).map(ch => {
+                const m = CHANNEL_META[ch]
+                const active = channel === ch
+                return (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => {
+                      setChannel(ch)
+                      setFeedback(null)
+                      setShowOnlineFallbackBtn(false)
+                    }}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                      active
+                        ? ch === 'none'
+                          ? 'bg-rose-600/85 text-white'
+                          : ch === 'debug'
+                            ? 'bg-sky-600/80 text-white'
+                            : 'bg-emerald-600/85 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                )
+              })}
+            </div>
+
             <Link
               to="/backtest?market=crypto"
-              className="px-2.5 py-1 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-700/80 text-slate-300 hover:bg-slate-800"
             >
-              在线策略预览
+              回测实验室
             </Link>
             <button
               onClick={refreshAll}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 text-slate-300 hover:bg-slate-800"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-700/80 text-slate-300 hover:bg-slate-800"
             >
               <RefreshCw className="w-3.5 h-3.5" />
               刷新
             </button>
           </div>
         </div>
-
-        {/* 3-Channel Selector Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          {(['simulate', 'debug', 'none'] as ExecutionChannel[]).map(ch => {
-            const m = CHANNEL_META[ch]
-            const active = channel === ch
-            return (
-              <button
-                key={ch}
-                type="button"
-                onClick={() => {
-                  setChannel(ch)
-                  setFeedback(null)
-                  setShowOnlineFallbackBtn(false)
-                }}
-                className={`text-left rounded-xl border p-3.5 transition-all ${
-                  active
-                    ? m.activeCard
-                    : 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700 hover:bg-slate-900'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className={`text-sm font-semibold ${active ? 'text-white' : 'text-slate-200'}`}>
-                    {m.label}
-                  </span>
-                  <span
-                    className={`text-[11px] px-2 py-0.5 rounded-full border ${
-                      active ? 'border-white/25 bg-black/25 text-white' : 'border-slate-700 bg-slate-900 text-slate-400'
-                    }`}
-                  >
-                    {m.badge}
-                  </span>
-                </div>
-                <p className="text-[11px] opacity-80 mt-1.5 leading-relaxed">{m.desc}</p>
-              </button>
-            )
-          })}
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span>{meta.desc}</span>
+          <span className="font-mono text-slate-500">1H 原版永续 · UTC 整点收盘对齐</span>
         </div>
 
         {feedback && (
@@ -882,6 +903,16 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                   </strong>
                 </span>
               )}
+              <button
+                type="button"
+                data-testid="close-all-paper-global-btn"
+                onClick={() => handleCloseAllPaper('__ALL__')}
+                disabled={orderBusy || !(accountsData?.totals?.positions_count)}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-700/70 bg-rose-950/40 hover:bg-rose-900/50 text-rose-200 font-medium disabled:opacity-40"
+              >
+                <Square className="w-3 h-3" />
+                全部策略一键全平
+              </button>
               <button
                 type="button"
                 onClick={() => setShowCreateAccount(v => !v)}
@@ -1255,18 +1286,17 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             )}
           </div>
 
-          {autoDetectedHint && channel !== 'none' && (
-            <div className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-              <span>{autoDetectedHint}</span>
-              {selectedPreset && (
-                <span className="text-slate-400">
-                  选币因子 <strong className="text-slate-200">{selectedPreset.factor_list.length}</strong> 个 · 过滤{' '}
-                  <strong className="text-slate-200">
-                    {selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}
-                  </strong>{' '}
-                  个 · 偏移 <strong className="text-slate-200">{selectedPreset.offset_count}</strong>
-                </span>
-              )}
+          {selectedPreset && channel !== 'none' && (
+            <div className="text-[11px] text-slate-400 flex flex-wrap items-center justify-between gap-2 px-0.5">
+              <span>
+                因子结构：选币 <strong className="text-slate-200">{selectedPreset.factor_list.length}</strong> · 过滤{' '}
+                <strong className="text-slate-200">
+                  {selectedPreset.filter_list.length + selectedPreset.filter_list_post.length}
+                </strong>{' '}
+                · 持仓 <strong className="text-slate-200">{selectedPreset.hold_period_bars}</strong> 根 · 偏移{' '}
+                <strong className="text-slate-200">{selectedPreset.offset_count}</strong>
+              </span>
+              {autoDetectedHint && <span className="text-slate-500">{autoDetectedHint}</span>}
             </div>
           )}
 
@@ -1572,11 +1602,18 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
 
               <button
                 type="button"
-                onClick={handleRefreshLogs}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs border border-slate-700 text-slate-300 hover:bg-slate-800"
+                onClick={() => {
+                  setShowEngineLogs(v => !v)
+                  if (!showEngineLogs) handleRefreshLogs()
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs border transition-colors ${
+                  showEngineLogs
+                    ? 'border-sky-600/60 bg-sky-950/40 text-sky-200'
+                    : 'border-slate-700 text-slate-300 hover:bg-slate-800'
+                }`}
               >
-                <RefreshCw className="w-3.5 h-3.5" />
-                刷新日志
+                <Terminal className="w-3.5 h-3.5" />
+                {showEngineLogs ? '收起执行日志' : '查看执行日志'}
               </button>
             </div>
 
@@ -1601,32 +1638,44 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             )}
           </div>
 
-          {/* Unified Live Log Viewer */}
-          <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
-            <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
-              <span className="inline-flex items-center gap-1.5">
-                <Terminal className="w-3.5 h-3.5 text-slate-500" />
+          {/* Collapsible Live Log Viewer (collapsed by default for clean workspace) */}
+          {showEngineLogs && (
+            <div className="rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
+              <div className="flex items-center justify-between px-3 py-1.5 border-b border-slate-800 text-[11px] text-slate-400">
+                <span className="inline-flex items-center gap-1.5">
+                  <Terminal className="w-3.5 h-3.5 text-slate-500" />
+                  {effectiveBackend === 'online'
+                    ? `在线模拟执行日志 · ${activeAccount?.name || activeAccountId}`
+                    : '原生引擎实时日志（运行中每 3 秒自动刷新）'}
+                </span>
+                <div className="flex items-center gap-2">
+                  <span>
+                    {effectiveBackend === 'online'
+                      ? sched?.last_run_at
+                        ? `最近执行：${sched.last_run_at}`
+                        : '尚未执行'
+                      : nativeTrading?.started_at
+                        ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC`
+                        : '尚未启动'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleRefreshLogs}
+                    className="text-slate-400 hover:text-white"
+                    title="刷新日志"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+              <pre className="p-3 text-[11px] leading-relaxed text-slate-300 font-mono max-h-52 overflow-y-auto whitespace-pre-wrap">
                 {effectiveBackend === 'online'
-                  ? `在线实时行情模拟盘执行日志 · ${activeAccount?.name || activeAccountId}`
-                  : '原生引擎实时日志（运行中每 3 秒自动刷新）'}
-              </span>
-              <span>
-                {effectiveBackend === 'online'
-                  ? sched?.last_run_at
-                    ? `最近执行：${sched.last_run_at}`
-                    : '尚未执行'
-                  : nativeTrading?.started_at
-                    ? `最近启动：${nativeTrading.started_at.slice(0, 19).replace('T', ' ')} UTC`
-                    : '尚未启动'}
-              </span>
+                  ? formattedOnlineLogs
+                  : nativeTrading?.logs_tail?.trim() ||
+                    '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
+              </pre>
             </div>
-            <pre className="p-3 text-[11px] leading-relaxed text-slate-300 font-mono max-h-60 overflow-y-auto whitespace-pre-wrap">
-              {effectiveBackend === 'online'
-                ? formattedOnlineLogs
-                : nativeTrading?.logs_tail?.trim() ||
-                  '暂无日志。请先配置并检测本机 BMAC 数据中心目录，然后点击上方启动按钮。'}
-            </pre>
-          </div>
+          )}
         </div>
       )}
 
@@ -1903,6 +1952,16 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                         </button>
                       ))}
                     </div>
+                    <button
+                      type="button"
+                      data-testid={`close-all-paper-btn-${acct.account_id}`}
+                      onClick={() => handleCloseAllPaper(acct.account_id, acct.name)}
+                      disabled={orderBusy || cardPositions.length === 0}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-700/70 bg-rose-950/40 text-rose-200 hover:bg-rose-900/50 disabled:opacity-40"
+                    >
+                      <Square className="w-3 h-3" />
+                      一键全平 ({cardPositions.length})
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleResetPaper(acct.account_id, acct.name, acct.initial_usdt)}
