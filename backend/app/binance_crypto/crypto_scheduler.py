@@ -26,7 +26,7 @@ from .crypto_paper import (
     update_crypto_paper_account_meta,
 )
 from .multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
-from .quantclass_bridge import build_live_reconcile_diff
+from .quantclass_bridge import build_live_reconcile_diff, fetch_active_usdt_universe
 
 STATE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto_scheduler_state.json"
 
@@ -236,11 +236,17 @@ def run_scheduler_cycle_now(
             lookback_days = 45 if eff_interval == "1h" else (90 if eff_interval == "4h" else 180)
             start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
             end_str = now_utc.strftime("%Y-%m-%d")
+            # Use dynamic active USDT universe (top 60) so strategies aren't artificially capped to 24 coins
+            uni_res = fetch_active_usdt_universe(top_n=60)
+            dyn_symbols = list(uni_res.get("symbols") or [])
+            if dyn_symbols and "BTC-USDT" not in dyn_symbols:
+                dyn_symbols.insert(0, "BTC-USDT")
             bt = run_crypto_multi_factor_backtest(
                 preset_id=eff_preset,
                 interval=eff_interval,
                 start_date=start_str,
                 end_date=end_str,
+                symbols=dyn_symbols or None,
                 leverage=task["leverage"],
             )
             target_weights = {

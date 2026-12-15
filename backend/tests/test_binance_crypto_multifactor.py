@@ -831,3 +831,56 @@ def test_paper_and_live_close_all_endpoints(monkeypatch, tmp_path):
     assert live_res["closed_count"] == 2
     assert calls[0]["side"] == "BUY" and calls[0]["reduce_only"] is True
     assert calls[1]["side"] == "SELL" and calls[1]["reduce_only"] is True
+
+
+def test_other_market_new_coin_hours_and_fee_6bps(monkeypatch, tmp_path):
+    """Verify OtherMarketNewCoin computes real elapsed listing hours (<430h), 75107 select_coin_num=999, and 6bps swap fee."""
+    import app.binance_crypto.factor_runner as fr
+    import app.binance_crypto.multi_factor_backtest as mfb
+    import app.binance_crypto.crypto_paper as cp
+
+    assert mfb.CRYPTO_PRESETS["crypto_75107_xiangdongliu"]["select_coin_num"] == 999
+    assert cp.FEE_BY_MARKET["swap"] == 0.0006
+
+    # Fake listing times: NEWCOIN listed 100h before bar end (qualifies), OLDCOIN listed 1000h before (filtered out)
+    end_ts = pd.Timestamp("2026-12-15 00:00:00")
+    monkeypatch.setattr(
+        fr,
+        "_load_other_market_listing_times",
+        lambda: {
+            "NEWCOIN": end_ts - pd.Timedelta(hours=100),
+            "OLDCOIN": end_ts - pd.Timedelta(hours=1000),
+        },
+    )
+    panel = _make_synthetic_panel(n_bars=5, freq="1h")
+    ts = pd.date_range(end_ts - pd.Timedelta(hours=4), periods=5, freq="1h")
+    base_df = panel["SOL-USDT"].copy()
+    base_df["candle_begin_time"] = ts
+    test_panel = {
+        "NEWCOIN-USDT": base_df.assign(symbol="NEWCOIN-USDT"),
+        "OLDCOIN-USDT": base_df.assign(symbol="OLDCOIN-USDT"),
+        "UNLISTED-USDT": base_df.assign(symbol="UNLISTED-USDT"),
+    }
+    mat, _ = fr.compute_factor_matrix(test_panel, list(test_panel.keys()), "OtherMarketNewCoin", 1)
+    m_gt0 = fr.apply_filter_expr(mat, "val:>0")
+    m_lt430 = fr.apply_filter_expr(mat, "val:<430")
+    passed = m_gt0 & m_lt430
+    assert bool(passed.iloc[-1]["NEWCOIN-USDT"]) is True
+    assert bool(passed.iloc[-1]["OLDCOIN-USDT"]) is False
+    assert bool(passed.iloc[-1]["UNLISTED-USDT"]) is False
+
+    # Verify paper swap order charges 0.0006 (6 bps)
+    monkeypatch.setattr(cp, "DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "idx.json")
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "paper.json")
+    cp.reset_crypto_paper_account(initial_usdt=10000.0, account_id="default")
+    res = cp.place_crypto_paper_order(
+        symbol="BTC-USDT",
+        market_type="swap",
+        side="SELL",
+        notional_usdt=2000.0,
+        leverage=0.5,
+        price_override=50000.0,
+        account_id="default",
+    )
+    assert res["trade"]["fee_usdt"] == 1.2  # 2000 * 0.0006

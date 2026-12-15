@@ -28,7 +28,7 @@ ACCOUNTS_INDEX_PATH = DATA_CACHE_DIR / "crypto_paper_accounts_index.json"
 _LOCK = threading.Lock()
 
 FEE_BY_MARKET = {
-    "swap": 0.0005,  # 0.05% USDT-M Futures taker
+    "swap": 0.0006,  # 0.06% USDT-M Futures taker (aligned with Quantclass swap_c_rate = 6/10000)
     "spot": 0.0010,  # 0.10% Spot taker
 }
 

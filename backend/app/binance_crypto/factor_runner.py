@@ -133,29 +133,63 @@ class FactorSpec:
 _LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "listings_all.csv"
 _OKX_LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "okx_spot_listing.csv"
 _OTHER_MARKET_BASES_CACHE: Optional[set[str]] = None
+_OTHER_MARKET_LISTING_TIMES_CACHE: Optional[Dict[str, pd.Timestamp]] = None
+
+
+def _normalize_base_coin(val: str) -> str:
+    s = str(val or "").strip().upper().replace("/", "-").replace("_", "-")
+    base = s.split("-")[0]
+    if base.endswith("USDT") and len(base) > 4:
+        base = base[:-4]
+    return base
+
+
+def _load_other_market_listing_times() -> Dict[str, pd.Timestamp]:
+    """Load each coin's latest external-market listing timestamp (naive UTC) from 06_75107 CSVs."""
+    global _OTHER_MARKET_LISTING_TIMES_CACHE
+    if _OTHER_MARKET_LISTING_TIMES_CACHE is not None:
+        return _OTHER_MARKET_LISTING_TIMES_CACHE
+    times: Dict[str, pd.Timestamp] = {}
+
+    # 1. okx_spot_listing.csv (columns: symbol, first, last)
+    if _OKX_LISTING_CSV_PATH.exists():
+        try:
+            df_okx = pd.read_csv(_OKX_LISTING_CSV_PATH)
+            if "symbol" in df_okx.columns and "first" in df_okx.columns:
+                parsed = pd.to_datetime(df_okx["first"], errors="coerce", utc=True).dt.tz_localize(None)
+                for sym_val, ts in zip(df_okx["symbol"], parsed):
+                    base = _normalize_base_coin(sym_val)
+                    if base and pd.notna(ts):
+                        prev = times.get(base)
+                        if prev is None or ts > prev:
+                            times[base] = ts
+        except Exception:
+            pass
+
+    # 2. listings_all.csv (columns: symbol, date, market, type, source) — overrides with newer announcements
+    if _LISTING_CSV_PATH.exists():
+        try:
+            df_all = pd.read_csv(_LISTING_CSV_PATH)
+            if "symbol" in df_all.columns and "date" in df_all.columns:
+                parsed = pd.to_datetime(df_all["date"], errors="coerce", utc=True).dt.tz_localize(None)
+                for sym_val, ts in zip(df_all["symbol"], parsed):
+                    base = _normalize_base_coin(sym_val)
+                    if base and pd.notna(ts):
+                        prev = times.get(base)
+                        if prev is None or ts > prev:
+                            times[base] = ts
+        except Exception:
+            pass
+
+    _OTHER_MARKET_LISTING_TIMES_CACHE = times
+    return times
 
 
 def _load_other_market_bases() -> set[str]:
     global _OTHER_MARKET_BASES_CACHE
     if _OTHER_MARKET_BASES_CACHE is not None:
         return _OTHER_MARKET_BASES_CACHE
-    bases: set[str] = set()
-    for csv_path in (_LISTING_CSV_PATH, _OKX_LISTING_CSV_PATH):
-        if not csv_path.exists():
-            continue
-        try:
-            df = pd.read_csv(csv_path)
-            for col in df.columns:
-                if "symbol" in col.lower() or "coin" in col.lower() or "base" in col.lower():
-                    for val in df[col].dropna().astype(str):
-                        s = val.strip().upper().replace("/", "-").replace("_", "-")
-                        base = s.split("-")[0]
-                        if base.endswith("USDT") and len(base) > 4:
-                            base = base[:-4]
-                        if base:
-                            bases.add(base)
-        except Exception:
-            continue
+    bases = set(_load_other_market_listing_times().keys())
     _OTHER_MARKET_BASES_CACHE = bases
     return bases
 
@@ -282,23 +316,36 @@ def compute_factor_matrix(
     (``is_cross=True``, e.g. ``ClassicTwoRiskResidual``). Never applies ``bfill()``.
     """
     if factor_name == "OtherMarketNewCoin":
-        bases = _load_other_market_bases()
+        listing_times = _load_other_market_listing_times()
         series_map: Dict[str, pd.Series] = {}
         for sym in symbols:
             df = panel.get(sym)
             if df is None or df.empty:
                 continue
-            base = sym.split("-")[0].upper()
-            flag = 1.0 if base in bases else 0.0
-            series_map[sym] = pd.Series(flag, index=pd.DatetimeIndex(df["candle_begin_time"]), dtype=float)
+            base = _normalize_base_coin(sym)
+            idx = pd.DatetimeIndex(df["candle_begin_time"])
+            if idx.tz is not None:
+                idx_naive = idx.tz_convert("UTC").tz_localize(None)
+            else:
+                idx_naive = idx
+            list_ts = listing_times.get(base)
+            if list_ts is None:
+                series_map[sym] = pd.Series(np.nan, index=idx, dtype=float)
+            else:
+                hours = (idx_naive - list_ts).total_seconds() / 3600.0
+                # Only valid (>0) after listing timestamp; before listing is NaN
+                vals = np.where(hours > 0.0, hours, np.nan)
+                series_map[sym] = pd.Series(vals, index=idx, dtype=float)
         mat = pd.DataFrame(series_map).sort_index() if series_map else pd.DataFrame(columns=symbols)
+        total_cells = int(mat.size) if not mat.empty else 0
+        valid_cells = int(mat.notna().sum().sum()) if not mat.empty else 0
         return mat, {
             "name": "OtherMarketNewCoin",
             "param": _coerce_param(param, 1),
             "category": "strategy_75107",
             "is_cross": False,
             "needs_btc": False,
-            "valid_ratio_pct": 100.0 if not mat.empty else 0.0,
+            "valid_ratio_pct": round(valid_cells / total_cells * 100.0, 2) if total_cells > 0 else 0.0,
         }
 
     mod, spec = load_factor_module(factor_name)

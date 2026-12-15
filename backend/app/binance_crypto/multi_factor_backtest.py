@@ -68,13 +68,13 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         "description": (
             "严格对齐 06_75107 原版 config.py：1H 永续合约每小时整点计算，Volume(100H, 升序) 精选低成交额弱势标的，"
             "前置过滤外部上市表因子 OtherMarketNewCoin(val:>0 & val:<430) 与 HoursSinceSpotAndSwap(val:>0)，"
-            "8H 持仓 / 7 偏移滚动 / 0.5x 杠杆 / 万6手续费（在线固定币池默认精选 4 币避免等权做空全池）。"
+            "8H 持仓 / 7 偏移滚动 / 0.5x 杠杆 / 万6手续费 / select_coin_num=999（命中 430H 内新币信号即全选，无信号则空仓观望）。"
         ),
         "market_type": "swap",
         "interval": "1h",
         "direction": "short_only",
         "leverage": 0.5,
-        "select_coin_num": 4,
+        "select_coin_num": 999,
         "hold_period_bars": 8,
         "offset_count": 7,
         "fee_rate": 0.0006,
