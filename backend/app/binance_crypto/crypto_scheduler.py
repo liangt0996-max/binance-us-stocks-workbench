@@ -39,6 +39,52 @@ def _utc_now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
+def compute_next_candle_close_utc(
+    interval: str = "1h",
+    interval_hours: int = 1,
+    now_utc: Optional[datetime] = None,
+    buffer_sec: int = 20,
+) -> datetime:
+    """Compute the next strict UTC candle-close execution timestamp (+buffer_sec for bar settlement).
+
+    Examples (buffer_sec=20):
+    - 1h (interval_hours=1) at 14:35:00 UTC -> 15:00:20 UTC
+    - 4h (interval_hours=4) at 14:35:00 UTC -> 16:00:20 UTC
+    - 1d (interval_hours=24) at 14:35:00 UTC -> next day 00:00:20 UTC
+    """
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    else:
+        ref = ref.astimezone(timezone.utc)
+
+    iv = (interval or "1h").lower()
+    if iv == "1d":
+        step_hours = max(24, int(interval_hours or 24))
+    elif iv == "4h":
+        step_hours = max(4, int(interval_hours or 4))
+    else:
+        step_hours = max(1, int(interval_hours or 1))
+
+    if step_hours >= 24:
+        day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+        candidate = day_start + timedelta(seconds=buffer_sec)
+        if candidate <= ref:
+            candidate = day_start + timedelta(days=1, seconds=buffer_sec)
+        return candidate
+
+    day_start = ref.replace(hour=0, minute=0, second=0, microsecond=0)
+    hours_since_midnight = ref.hour
+    next_slot_hour = ((hours_since_midnight // step_hours) + 1) * step_hours
+    candidate = day_start + timedelta(hours=next_slot_hour, seconds=buffer_sec)
+    # If we are still before the current slot's buffer (e.g. 14:00:05 < 14:00:20), run at 14:00:20
+    curr_slot_hour = (hours_since_midnight // step_hours) * step_hours
+    curr_candidate = day_start + timedelta(hours=curr_slot_hour, seconds=buffer_sec)
+    if curr_candidate > ref:
+        return curr_candidate
+    return candidate
+
+
 def _default_task_state(account_id: str = "default") -> Dict[str, Any]:
     return {
         "account_id": account_id,
@@ -47,11 +93,14 @@ def _default_task_state(account_id: str = "default") -> Dict[str, Any]:
         "preset_id": "crypto_82694_qinyueyin",
         "interval": "1h",
         "interval_hours": 1,
-        "leverage": 1.0,
+        "leverage": 0.5,
         "allow_live_orders": False,
+        "schedule_mode": "candle_close_utc",
+        "next_run_at": None,
         "last_run_at": None,
         "last_status": "idle",
         "last_message": "调度器未启动（默认安全关闭）",
+        "last_signal_audit": None,
         "logs": [],
     }
 
@@ -106,8 +155,17 @@ def _any_task_enabled(store: Dict[str, Any]) -> bool:
 
 
 def get_scheduler_status_unlocked(task: Dict[str, Any]) -> Dict[str, Any]:
+    next_run_str = None
+    if task.get("enabled"):
+        nxt = compute_next_candle_close_utc(
+            interval=str(task.get("interval") or "1h"),
+            interval_hours=int(task.get("interval_hours") or 1),
+        )
+        next_run_str = nxt.strftime("%Y-%m-%d %H:%M:%S UTC")
     return {
         **task,
+        "schedule_mode": "candle_close_utc",
+        "next_run_at": next_run_str,
         "worker_alive": bool(_WORKER_THREAD and _WORKER_THREAD.is_alive() and task.get("enabled")),
     }
 
@@ -173,9 +231,9 @@ def run_scheduler_cycle_now(
         preset = CRYPTO_PRESETS[eff_preset]
         ts = _utc_now()
         try:
-            # Fast rolling lookback window tailored for 1h / 4h / 1d live & paper signals
+            # Rolling lookback window: 45d (~1080 bars) on 1h so 600H factors (UpVolumeRatio/CorrBTC) have full warm-up
             now_utc = datetime.now(timezone.utc)
-            lookback_days = 35 if eff_interval == "1h" else (90 if eff_interval == "4h" else 180)
+            lookback_days = 45 if eff_interval == "1h" else (90 if eff_interval == "4h" else 180)
             start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
             end_str = now_utc.strftime("%Y-%m-%d")
             bt = run_crypto_multi_factor_backtest(
@@ -187,6 +245,19 @@ def run_scheduler_cycle_now(
             )
             target_weights = {
                 p["symbol"]: float(p["weight"]) for p in bt.get("latest_positions", [])
+            }
+            signal_audit = bt.get("signal_audit") or {
+                "latest_bar_time": "",
+                "interval": eff_interval,
+                "market_type": preset.get("market_type", "swap"),
+                "sources": list((bt.get("data_audit") or {}).get("sources") or []),
+                "universe_count": int((bt.get("config") or {}).get("symbols_count", 0)),
+                "pre_filter_passed_count": 0,
+                "post_filter_passed_count": 0,
+                "post_filter_passed": True,
+                "selected_count": len(target_weights),
+                "selected_symbols": list(target_weights.keys()),
+                "is_flat_cash": len(target_weights) == 0,
             }
             executed_count = 0
             detail = ""
@@ -206,7 +277,11 @@ def run_scheduler_cycle_now(
                     leverage=task["leverage"],
                 )
                 executed_count = int(reb.get("executed_count", len(reb.get("executed_trades", []))))
-                detail = f"模拟盘自动调仓完成，执行 {executed_count} 笔，目标持仓 {len(target_weights)} 个币种"
+                if not target_weights:
+                    reason = "BTCBias 择时拦截" if not signal_audit.get("post_filter_passed", True) else "无符合原版因子条件币种"
+                    detail = f"模拟盘空仓观望（{reason}，已平仓/调仓 {executed_count} 笔）"
+                else:
+                    detail = f"模拟盘整点调仓完成，执行 {executed_count} 笔，目标持仓 {len(target_weights)} 个币种"
             elif eff_mode == "dry_run":
                 diff = build_live_reconcile_diff(target_weights)
                 actionable = [d for d in diff.get("diffs", []) if d["suggested_action"] != "HOLD"]
@@ -252,10 +327,12 @@ def run_scheduler_cycle_now(
                 "target_count": len(target_weights),
                 "executed_orders": executed_count,
                 "detail": detail,
+                "signal_audit": signal_audit,
             }
             task["last_run_at"] = ts
             task["last_status"] = "OK"
             task["last_message"] = detail
+            task["last_signal_audit"] = signal_audit
             task["logs"] = [log_entry] + list(task.get("logs") or [])
             _save_store_unlocked(store)
             return {"log": log_entry, "status": get_scheduler_status_unlocked(task)}
@@ -280,7 +357,8 @@ def run_scheduler_cycle_now(
 
 
 def _scheduler_loop() -> None:
-    next_run_ts: Dict[str, float] = {}
+    # Map account_id -> next UTC epoch timestamp aligned strictly to candle close + 20s
+    next_run_epoch: Dict[str, float] = {}
     while not _STOP_EVENT.is_set():
         with _LOCK:
             store = _load_store_unlocked()
@@ -290,20 +368,24 @@ def _scheduler_loop() -> None:
         if not enabled_tasks:
             break
 
-        now = time.monotonic()
+        now_utc = datetime.now(timezone.utc)
+        now_ts = now_utc.timestamp()
         # Clean up disabled/deleted tasks
-        for aid in list(next_run_ts.keys()):
+        for aid in list(next_run_epoch.keys()):
             if aid not in enabled_tasks:
-                del next_run_ts[aid]
+                del next_run_epoch[aid]
 
         due_accounts: List[str] = []
         for aid, t in enabled_tasks.items():
-            interval_sec = max(300, int(t.get("interval_hours", 1)) * 3600)
-            if aid not in next_run_ts:
-                next_run_ts[aid] = now + interval_sec
-            elif now >= next_run_ts[aid]:
+            iv = str(t.get("interval") or "1h")
+            iv_hours = int(t.get("interval_hours", 1))
+            if aid not in next_run_epoch:
+                next_run_epoch[aid] = compute_next_candle_close_utc(iv, iv_hours, now_utc=now_utc).timestamp()
+            elif now_ts >= next_run_epoch[aid]:
                 due_accounts.append(aid)
-                next_run_ts[aid] = now + interval_sec
+                next_run_epoch[aid] = compute_next_candle_close_utc(
+                    iv, iv_hours, now_utc=now_utc + timedelta(seconds=2)
+                ).timestamp()
 
         for aid in due_accounts:
             if _STOP_EVENT.is_set():
@@ -371,11 +453,16 @@ def update_scheduler_config(
                 if not live_st.get("configured") or not task.get("allow_live_orders"):
                     raise ValueError("启用实盘自动调度前，必须先配置币安 API Key 并开启 allow_live_orders")
             task["enabled"] = bool(enabled)
-            task["last_message"] = (
-                f"调度器已启动（{task.get('interval', '1h')} K线 · 每 {task['interval_hours']} 小时执行一次 · 模式 {task['mode']}）"
-                if task["enabled"]
-                else "调度器已停止"
-            )
+            if task["enabled"]:
+                nxt_str = compute_next_candle_close_utc(
+                    interval=str(task.get("interval") or "1h"),
+                    interval_hours=int(task.get("interval_hours") or 1),
+                ).strftime("%H:%M:%S UTC")
+                task["last_message"] = (
+                    f"整点调度已启动（{task.get('interval', '1h')} K线收盘对齐 · 下次触发 {nxt_str} · 模式 {task['mode']}）"
+                )
+            else:
+                task["last_message"] = "调度器已停止"
         _save_store_unlocked(store)
         _ensure_worker_state(_any_task_enabled(store))
         update_crypto_paper_account_meta(

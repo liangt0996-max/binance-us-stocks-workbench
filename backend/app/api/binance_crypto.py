@@ -270,8 +270,11 @@ def get_paper_accounts() -> Dict[str, Any]:
         acct["running"] = is_running
         acct["mode"] = t.get("mode", "paper")
         acct["last_run_at"] = t.get("last_run_at")
+        acct["next_run_at"] = t.get("next_run_at")
+        acct["schedule_mode"] = t.get("schedule_mode", "candle_close_utc")
         acct["last_status"] = t.get("last_status", "idle")
         acct["last_message"] = t.get("last_message", "")
+        acct["last_signal_audit"] = t.get("last_signal_audit")
     data["totals"]["running_count"] = running_count
     return data
 

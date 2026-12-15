@@ -682,3 +682,89 @@ def test_multi_strategy_isolated_paper_accounts_and_scheduler(monkeypatch, tmp_p
     sched.delete_scheduler_task("acct_xiangdongliu_1h")
     listed_after = cp.list_crypto_paper_accounts(price_overrides=prices)
     assert listed_after["totals"]["account_count"] == 2
+
+
+def test_original_1h_presets_and_candle_close_scheduler(monkeypatch, tmp_path):
+    """Verify faithful 1H original strategy params (82694 & 75107), UTC candle-close scheduling, and flat-cash rebalance."""
+    from datetime import datetime, timezone
+    import app.binance_crypto.multi_factor_backtest as mfb
+    import app.binance_crypto.crypto_scheduler as sched
+    import app.binance_crypto.crypto_paper as cp
+
+    # 1. Verify 08_82694 & 06_75107 presets faithfully match original 1H perp parameters
+    p82 = mfb.CRYPTO_PRESETS["crypto_82694_qinyueyin"]
+    assert p82["market_type"] == "swap"
+    assert p82["interval"] == "1h"
+    assert p82["direction"] == "short_only"
+    assert p82["leverage"] == 0.5
+    assert p82["hold_period_bars"] == 24
+    assert p82["offset_count"] == 24
+    assert p82["fee_rate"] == 0.0006
+    assert [f["param"] for f in p82["factor_list"]] == [300, 400, 500, 600]
+    assert any(f["name"] == "CorrBTC" and f["expr"] == "pct:<0.1" for f in p82["filter_list"])
+    assert any(f["name"] == "BTCBias" and f["param"] == 24 and f["expr"] == "val:>0" for f in p82["filter_list_post"])
+
+    p75 = mfb.CRYPTO_PRESETS["crypto_75107_xiangdongliu"]
+    assert p75["market_type"] == "swap"
+    assert p75["interval"] == "1h"
+    assert p75["direction"] == "short_only"
+    assert p75["leverage"] == 0.5
+    assert p75["hold_period_bars"] == 8
+    assert p75["offset_count"] == 7
+    assert p75["fee_rate"] == 0.0006
+    assert p75["factor_list"] == [{"name": "Volume", "param": 100, "is_sort_asc": True, "weight": 1.0}]
+
+    # 2. Verify strict UTC candle-close schedule calculation (+20s settlement buffer)
+    t_mid = datetime(2026, 12, 14, 14, 35, 10, tzinfo=timezone.utc)
+    assert sched.compute_next_candle_close_utc("1h", 1, now_utc=t_mid) == datetime(2026, 12, 14, 15, 0, 20, tzinfo=timezone.utc)
+    assert sched.compute_next_candle_close_utc("4h", 4, now_utc=t_mid) == datetime(2026, 12, 14, 16, 0, 20, tzinfo=timezone.utc)
+    assert sched.compute_next_candle_close_utc("1d", 24, now_utc=t_mid) == datetime(2026, 12, 15, 0, 0, 20, tzinfo=timezone.utc)
+
+    # Just before buffer (14:00:05 < 14:00:20) should trigger at 14:00:20
+    t_edge = datetime(2026, 12, 14, 14, 0, 5, tzinfo=timezone.utc)
+    assert sched.compute_next_candle_close_utc("1h", 1, now_utc=t_edge) == datetime(2026, 12, 14, 14, 0, 20, tzinfo=timezone.utc)
+
+    # 3. Verify scheduler persists signal_audit and closes positions cleanly when target_weights is empty (flat cash)
+    monkeypatch.setattr(sched, "STATE_PATH", tmp_path / "sched_flat.json")
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "paper_flat.json")
+    cp.reset_crypto_paper_account(initial_usdt=10000.0, account_id="default")
+    cp.place_crypto_paper_order(
+        symbol="SOL-USDT",
+        market_type="swap",
+        side="SELL",
+        notional_usdt=2000.0,
+        leverage=0.5,
+        price_override=150.0,
+        account_id="default",
+    )
+    monkeypatch.setattr(cp, "_mark_prices", lambda syms, price_overrides=None: {s: 150.0 for s in syms})
+
+    def fake_flat_bt(**kwargs):
+        return {
+            "latest_positions": [],
+            "data_audit": {"sources": ["gate_usdt_perp"]},
+            "signal_audit": {
+                "latest_bar_time": "2026-12-14 14:00 UTC",
+                "interval": "1h",
+                "market_type": "swap",
+                "sources": ["gate_usdt_perp"],
+                "universe_count": 24,
+                "pre_filter_passed_count": 2,
+                "post_filter_passed_count": 0,
+                "post_filter_passed": False,
+                "selected_count": 0,
+                "selected_symbols": [],
+                "is_flat_cash": True,
+            },
+        }
+
+    monkeypatch.setattr(sched, "run_crypto_multi_factor_backtest", fake_flat_bt)
+    out = sched.run_scheduler_cycle_now(preset_id="crypto_82694_qinyueyin", mode="paper", interval="1h", leverage=0.5, account_id="default")
+    assert out["log"]["status"] == "OK"
+    assert "空仓观望" in out["log"]["detail"]
+    assert "BTCBias" in out["log"]["detail"]
+    assert out["status"]["last_signal_audit"]["is_flat_cash"] is True
+    assert out["status"]["last_signal_audit"]["sources"] == ["gate_usdt_perp"]
+    # Existing SOL-USDT short must have been closed to flat cash
+    s_after = cp.get_crypto_paper_summary(price_overrides={"SOL-USDT": 150.0}, account_id="default")
+    assert len(s_after["positions"]) == 0

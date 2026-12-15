@@ -139,7 +139,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [createBusy, setCreateBusy] = useState(false)
   const [newAcctPresetId, setNewAcctPresetId] = useState('crypto_75107_xiangdongliu')
   const [newAcctHold, setNewAcctHold] = useState<'1H' | '4H' | '1D'>('1H')
-  const [newAcctLev, setNewAcctLev] = useState(1.0)
+  const [newAcctLev, setNewAcctLev] = useState(0.5)
   const [newAcctInitial, setNewAcctInitial] = useState(10000)
   const [newAcctName, setNewAcctName] = useState('')
 
@@ -163,7 +163,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [rtChecking, setRtChecking] = useState(false)
   const [presetId, setPresetId] = useState('crypto_82694_qinyueyin')
   const [holdPeriod, setHoldPeriod] = useState<'1H' | '4H' | '1D'>('1H')
-  const [engineLev, setEngineLev] = useState(1.0)
+  const [engineLev, setEngineLev] = useState(0.5)
   const [positionStrategy, setPositionStrategy] = useState<'FixedRatioStrategy' | 'RotationStrategy'>(
     'FixedRatioStrategy',
   )
@@ -1922,6 +1922,55 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                         <Trash2 className="w-3.5 h-3.5" />
                         删除子账户
                       </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Compact per-strategy original 1H factor & UTC candle-close schedule audit strip */}
+                <div
+                  data-testid={`strategy-audit-strip-${acct.account_id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/90 bg-slate-950/75 px-3 py-2 text-[11px] text-slate-300"
+                >
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    {acct.last_signal_audit ? (
+                      <>
+                        <span className="text-slate-400">
+                          数据源：
+                          <span className="text-sky-300 font-mono">
+                            {acct.last_signal_audit.sources?.length
+                              ? acct.last_signal_audit.sources.join(' / ')
+                              : acct.last_signal_audit.market_type}
+                          </span>
+                        </span>
+                        <span className="text-slate-400">
+                          最新 K 线：
+                          <span className="text-slate-200 font-mono">
+                            {acct.last_signal_audit.latest_bar_time || '-'}
+                          </span>
+                        </span>
+                        <span className="text-slate-400">
+                          选币漏斗：
+                          <span className="text-emerald-300 font-mono">
+                            候选 {acct.last_signal_audit.universe_count} → 过滤后 {acct.last_signal_audit.pre_filter_passed_count} →{' '}
+                            {acct.last_signal_audit.is_flat_cash
+                              ? acct.last_signal_audit.post_filter_passed
+                                ? '空仓观望 (0 币)'
+                                : 'BTCBias 择时拦截 (空仓)'
+                              : `选中 ${acct.last_signal_audit.selected_count} 币`}
+                          </span>
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-slate-400">
+                        原版 {acct.interval.toUpperCase()} 永续因子就绪 · 点击「立即再调仓一次」或等待整点触发
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2 text-slate-400 font-mono">
+                    {acct.running && acct.next_run_at ? (
+                      <span className="text-emerald-300">下次整点计算：{acct.next_run_at}</span>
+                    ) : (
+                      <span>整点对齐：K 线收盘后 +20s (UTC)</span>
                     )}
                   </div>
                 </div>

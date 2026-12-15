@@ -235,9 +235,29 @@ export interface CryptoPaperAccountOverview {
   updated_at: string
   running: boolean
   mode: string
+  schedule_mode?: string
+  next_run_at?: string | null
   last_run_at: string | null
   last_status: string
   last_message: string
+  last_signal_audit?: CryptoSignalAudit | null
+}
+
+export interface CryptoSignalAudit {
+  latest_bar_time: string
+  interval: string
+  market_type: string
+  sources: string[]
+  universe_count: number
+  pre_filter_passed_count: number
+  post_filter_passed_count: number
+  post_filter_passed: boolean
+  selected_count: number
+  selected_symbols: string[]
+  hold_period_bars?: number
+  offset_count?: number
+  leverage?: number
+  is_flat_cash: boolean
 }
 
 export interface CryptoPaperAccountsResponse {
@@ -367,9 +387,12 @@ export interface CryptoSchedulerStatus {
   interval_hours: number
   leverage: number
   allow_live_orders: boolean
+  schedule_mode?: string
+  next_run_at?: string | null
   last_run_at: string | null
   last_status: string
   last_message: string
+  last_signal_audit?: CryptoSignalAudit | null
   logs: Array<{
     time: string
     account_id?: string

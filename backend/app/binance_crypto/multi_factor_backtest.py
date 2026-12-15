@@ -31,58 +31,60 @@ from .market_data import DEFAULT_CRYPTO_UNIVERSE, fetch_crypto_ohlcv_bundle, fet
 CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
     "crypto_82694_qinyueyin": {
         "id": "crypto_82694_qinyueyin",
-        "name": "落单狗 2.0 · 琴月阴（合约纯空多因子）",
+        "name": "落单狗 2.0 · 琴月阴（1H 原版永续纯空）",
         "source_package": "short_strategy_82694",
         "description": (
-            "复刻 08_82694 琴月阴核心逻辑：使用 UpVolumeRatio 多周期等权打分做纯空选币，"
-            "前置过滤 CorrBTC（筛选低相关性独立弱势币）与 HoursSinceSpotAndSwap（双市场上市），"
-            "后置过滤 BTCBias（大盘环境校验），0.5 倍杠杆多偏移滚动。"
+            "严格对齐 08_82694 原版 config.py：1H 永续合约每小时整点计算，UpVolumeRatio(300/400/500/600H) 等权纯空，"
+            "前置过滤 CorrBTC(300H, pct:<0.1) 与 HoursSinceSpotAndSwap(val:>0)，"
+            "后置大盘择时 BTCBias(24H, val:>0)（BTC 低于 24H 均线时该偏移自动空仓），24H 持仓 / 24 偏移滚动 / 0.5x 杠杆 / 万6手续费。"
         ),
         "market_type": "swap",
-        "interval": "1d",
+        "interval": "1h",
         "direction": "short_only",
         "leverage": 0.5,
-        "select_coin_num": 0.25,
-        "hold_period_bars": 1,
-        "offset_count": 1,
-        "fee_rate": 0.0005,
+        "select_coin_num": 0.5,
+        "hold_period_bars": 24,
+        "offset_count": 24,
+        "fee_rate": 0.0006,
         "symbols": DEFAULT_CRYPTO_UNIVERSE,
         "factor_list": [
-            {"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 1.0},
-            {"name": "UpVolumeRatio", "param": 21, "is_sort_asc": False, "weight": 1.0},
-            {"name": "UpVolumeRatio", "param": 30, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 300, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 400, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 500, "is_sort_asc": False, "weight": 1.0},
+            {"name": "UpVolumeRatio", "param": 600, "is_sort_asc": False, "weight": 1.0},
         ],
         "filter_list": [
-            {"name": "CorrBTC", "param": 20, "expr": "pct:<0.5", "ascending": True},
+            {"name": "CorrBTC", "param": 300, "expr": "pct:<0.1", "ascending": True},
             {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
         ],
         "filter_list_post": [
-            {"name": "BTCBias", "param": 20, "expr": "val:>-0.08", "ascending": True},
+            {"name": "BTCBias", "param": 24, "expr": "val:>0", "ascending": True},
         ],
     },
     "crypto_75107_xiangdongliu": {
         "id": "crypto_75107_xiangdongliu",
-        "name": "向东流 · 高成交额弱势纯空策略（06_75107）",
+        "name": "向东流 · 新币低成交额空头（1H 原版永续纯空）",
         "source_package": "short_strategy_75107",
         "description": (
-            "复刻 06_75107 向东流纯空架构：默认启用第 75 号外部上市表因子 OtherMarketNewCoin（listings_all.csv / okx_spot_listing.csv）"
-            "叠加 Volume 与 UpVolumeRatio 在 U 本位永续合约上以 0.5 倍杠杆做空尾部标的。"
+            "严格对齐 06_75107 原版 config.py：1H 永续合约每小时整点计算，Volume(100H, 升序) 精选低成交额弱势标的，"
+            "前置过滤外部上市表因子 OtherMarketNewCoin(val:>0 & val:<430) 与 HoursSinceSpotAndSwap(val:>0)，"
+            "8H 持仓 / 7 偏移滚动 / 0.5x 杠杆 / 万6手续费（在线固定币池默认精选 4 币避免等权做空全池）。"
         ),
         "market_type": "swap",
-        "interval": "1d",
+        "interval": "1h",
         "direction": "short_only",
         "leverage": 0.5,
         "select_coin_num": 4,
-        "hold_period_bars": 2,
-        "offset_count": 2,
-        "fee_rate": 0.0005,
+        "hold_period_bars": 8,
+        "offset_count": 7,
+        "fee_rate": 0.0006,
         "symbols": DEFAULT_CRYPTO_UNIVERSE,
         "factor_list": [
-            {"name": "Volume", "param": 14, "is_sort_asc": False, "weight": 1.0},
-            {"name": "UpVolumeRatio", "param": 14, "is_sort_asc": False, "weight": 0.5},
+            {"name": "Volume", "param": 100, "is_sort_asc": True, "weight": 1.0},
         ],
         "filter_list": [
-            {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>=1", "ascending": True},
+            {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>0", "ascending": True},
+            {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:<430", "ascending": True},
             {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
         ],
         "filter_list_post": [],
@@ -614,6 +616,32 @@ def run_crypto_multi_factor_backtest(
             "slippage_bps": round(float(slippage_bps), 2),
             "enable_funding_rate": use_funding,
             "funding_source": funding_source,
+        },
+        "signal_audit": {
+            "latest_bar_time": (
+                timestamps[-1].strftime("%Y-%m-%d %H:%M UTC")
+                if (timestamps and eff_interval != "1d")
+                else (timestamps[-1].strftime("%Y-%m-%d") if timestamps else "")
+            ),
+            "interval": eff_interval,
+            "market_type": eff_market,
+            "sources": list(data_audit.get("sources") or []),
+            "universe_count": len(loaded_symbols),
+            "pre_filter_passed_count": int(eligible_mask.iloc[-1].sum()) if not eligible_mask.empty else 0,
+            "post_filter_passed_count": (
+                int((eligible_mask.iloc[-1] & post_mask.iloc[-1]).sum())
+                if (not eligible_mask.empty and not post_mask.empty)
+                else 0
+            ),
+            "post_filter_passed": (
+                bool(post_mask.iloc[-1].any()) if (eff_post_filters and not post_mask.empty) else True
+            ),
+            "selected_count": len(latest_positions),
+            "selected_symbols": [p["symbol"] for p in latest_positions],
+            "hold_period_bars": eff_hold,
+            "offset_count": eff_offsets,
+            "leverage": eff_leverage,
+            "is_flat_cash": len(latest_positions) == 0,
         },
         "factor_diagnostics": factor_diagnostics,
         "data_audit": data_audit,
