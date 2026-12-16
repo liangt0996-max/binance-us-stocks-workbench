@@ -102,6 +102,7 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
         (FRAMEWORKS_ROOT / "short_strategy_75107" / "factors", False),
         (FRAMEWORKS_ROOT / "strategy_94598_btc_surge" / "factors", False),
         (FRAMEWORKS_ROOT / "factor_94134_taker_buy" / "factors", False),
+        (FRAMEWORKS_ROOT / "strategy_93514_token_unlock" / "factors", False),
     ]
     available_factors: List[str] = []
     seen_factors: set[str] = set()
@@ -127,6 +128,55 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
             (factors_dir / f"{alias}.py").write_text(_OTHER_MARKET_NEW_COIN_CODE, encoding="utf-8")
             seen_factors.add(alias)
             available_factors.append(alias)
+
+    if "TokenUnlockEvent" not in seen_factors:
+        _token_unlock_code = """# -*- coding: utf-8 -*-
+\"\"\"TokenUnlockEvent：DefiLlama 公开代币解锁事件因子（07_93514 原生仓位管理兼容层）。\"\"\"
+import numpy as np
+import pandas as pd
+
+
+def _calc_token_unlock(df: pd.DataFrame, param) -> pd.Series:
+    from app.binance_crypto.token_unlock_data import fetch_token_unlock_events_for_symbols, normalize_base_symbol
+    if isinstance(param, (list, tuple)) and len(param) >= 3:
+        win_h, min_r, max_r = float(param[0]), float(param[1]), float(param[2])
+    else:
+        win_h, min_r, max_r = 720.0, 0.001, 10.0
+    sym = str(df["symbol"].iloc[0]) if "symbol" in df.columns and len(df) > 0 else ""
+    if not sym:
+        return pd.Series(np.nan, index=df.index)
+    umap, _ = fetch_token_unlock_events_for_symbols([sym])
+    evs = [e for e in umap.get(normalize_base_symbol(sym), []) if min_r <= float(e.get("unlock_ratio") or 0.0) <= max_r]
+    if not evs:
+        return pd.Series(np.nan, index=df.index)
+    idx = pd.DatetimeIndex(pd.to_datetime(df["candle_begin_time"], errors="coerce"))
+    idx_naive = idx.tz_convert("UTC").tz_localize(None) if idx.tz is not None else idx
+    bar_ts = ((idx_naive - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
+    ev_ts = np.array([int(e["timestamp"]) for e in evs], dtype=np.int64)
+    ev_r = np.array([float(e["unlock_ratio"]) for e in evs], dtype=float)
+    pos = np.searchsorted(ev_ts, bar_ts, side="right") - 1
+    valid = pos >= 0
+    vals = np.full(len(bar_ts), np.nan, dtype=float)
+    if valid.any():
+        dt = bar_ts[valid] - ev_ts[pos[valid]]
+        in_win = (dt >= 0) & (dt <= win_h * 3600.0)
+        m = np.flatnonzero(valid)[in_win]
+        vals[m] = ev_r[pos[m]]
+    return pd.Series(vals, index=df.index, dtype=float)
+
+
+def signal(*args):
+    df, param, factor_name = args[0], args[1], args[2]
+    df[factor_name] = _calc_token_unlock(df, param)
+    return df
+
+
+def signal_multi_params(df, param_list) -> dict:
+    return {str(p): _calc_token_unlock(df, p) for p in param_list}
+"""
+        (factors_dir / "TokenUnlockEvent.py").write_text(_token_unlock_code, encoding="utf-8")
+        seen_factors.add("TokenUnlockEvent")
+        available_factors.append("TokenUnlockEvent")
 
     section_sources = [
         primary_framework_dir / "sections",

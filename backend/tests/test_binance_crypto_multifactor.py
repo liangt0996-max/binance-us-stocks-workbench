@@ -69,7 +69,7 @@ def test_symbol_normalization():
 
 def test_discover_all_74_quantclass_factors():
     reg = discover_all_factors(force_refresh=True)
-    assert len(reg) == 79
+    assert len(reg) == 82
     assert 'OtherMarketNewCoin' in reg
     assert 'BtcRollingSmallCap' in reg
     assert 'TakerBuyQuoteRatio' in reg
@@ -85,7 +85,7 @@ def test_discover_all_74_quantclass_factors():
     assert "BTCBias" in reg
     assert "HoursSinceSpotAndSwap" in reg
     assert "Volume" in reg
-    assert len(list_all_factors_metadata()) == 79
+    assert len(list_all_factors_metadata()) == 82
 
 
 def test_filter_expressions():
@@ -155,7 +155,7 @@ def test_multi_factor_backtest_with_mocked_market_data(monkeypatch):
 
     monkeypatch.setattr("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", fake_fetch)
 
-    assert len(list_crypto_presets()) == 5
+    assert len(list_crypto_presets()) == 8
 
     # Pure-short 08_82694 preset with pre-filters & post-filter
     res_short = run_crypto_multi_factor_backtest(preset_id="crypto_82694_qinyueyin", symbols=syms)
@@ -400,7 +400,7 @@ def test_gap5_environment_diagnostics():
     from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
     diag = get_environment_diagnostics()
     assert diag["pyodide_used"] is False
-    assert diag["registered_factors"] == 79
+    assert diag["registered_factors"] == 82
     assert diag["frameworks_intact"] is True
     assert diag["launcher_scripts_present"] is True
     assert diag["cache_writable"] is True
@@ -989,3 +989,90 @@ def test_94134_taker_buy_factors_75107_2_filters_and_default_name_sync(monkeypat
     cp.update_crypto_paper_account_meta("default", preset_id="crypto_82694_qinyueyin", interval="1h", leverage=0.5)
     accts2 = cp.list_crypto_paper_accounts()
     assert accts2["accounts"][0]["name"] == "默认策略账户 (琴月阴 · 1H)"
+
+
+def test_93514_token_unlock_and_supply_factors(monkeypatch):
+    """Verify 07_93514 untouched factors (本所现货标记, 流通量增加事件) + TokenUnlockEvent + 3 presets."""
+    from app.binance_crypto.factor_runner import discover_all_factors, compute_factor_matrix, apply_filter_expr
+    from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS
+    from app.binance_crypto.quantclass_bridge import audit_strategy_for_live
+    from app.binance_crypto import token_unlock_data
+
+    reg = discover_all_factors(force_refresh=True)
+    assert len(reg) >= 82
+    assert "本所现货标记" in reg
+    assert "流通量增加事件" in reg
+    assert "TokenUnlockEvent" in reg
+
+    for pid in (
+        "crypto_93514_unlock_short",
+        "crypto_93514_unlock_long_perponly",
+        "crypto_93514_supply_short",
+    ):
+        assert pid in CRYPTO_PRESETS
+        preset = CRYPTO_PRESETS[pid]
+        audit = audit_strategy_for_live(
+            market_type=preset["market_type"],
+            interval=preset["interval"],
+            direction=preset["direction"],
+            leverage=preset["leverage"],
+            factor_list=preset["factor_list"],
+            filter_list=preset["filter_list"],
+            filter_list_post=preset["filter_list_post"],
+        )
+        assert audit["blockers"] == 0
+
+    # Synthetic 100-hour panel for testing untouched 07_93514 factors & TokenUnlockEvent
+    idx = pd.date_range("2026-12-01 00:00:00", periods=100, freq="1h")
+    sup_a = np.full(100, 1000.0)
+    sup_a[30:] = 1050.0  # +5% circulating supply jump at bar 30
+    df_a = pd.DataFrame({
+        "candle_begin_time": idx,
+        "symbol": "STRK-USDT",
+        "symbol_spot": "STRK-USDT",
+        "circulating_supply": sup_a,
+        "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0, "quote_volume": 100.0,
+    })
+    df_b = pd.DataFrame({
+        "candle_begin_time": idx,
+        "symbol": "PERPONLY-USDT",
+        "symbol_spot": "",
+        "circulating_supply": np.full(100, 1000.0),
+        "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 100.0, "quote_volume": 100.0,
+    })
+    panel = {"STRK-USDT": df_a, "PERPONLY-USDT": df_b}
+
+    # 1. 本所现货标记 (untouched 07_93514)
+    mat_spot, _ = compute_factor_matrix(panel, ["STRK-USDT", "PERPONLY-USDT"], "本所现货标记", 1)
+    assert mat_spot["STRK-USDT"].iloc[-1] == 1
+    assert mat_spot["PERPONLY-USDT"].iloc[-1] == 0
+
+    # 2. 流通量增加事件 (untouched 07_93514)
+    mat_sup, _ = compute_factor_matrix(panel, ["STRK-USDT", "PERPONLY-USDT"], "流通量增加事件", 0.01)
+    assert pd.isna(mat_sup["STRK-USDT"].iloc[20])
+    assert mat_sup["STRK-USDT"].iloc[30] == 1.0
+    assert mat_sup["STRK-USDT"].iloc[-1] == 1.0
+    assert mat_sup["PERPONLY-USDT"].isna().all()
+
+    # 3. TokenUnlockEvent (B1 720H vs B2 72H & <= 20% cap)
+    ev_ts_a = int(pd.Timestamp("2026-12-02 00:00:00").timestamp())  # bar 24
+    ev_ts_b = int(pd.Timestamp("2026-12-04 00:00:00").timestamp())  # bar 72
+    mock_events = {
+        "STRK": [{"timestamp": ev_ts_a, "tokens": 30000.0, "unlock_ratio": 0.03, "unlock_type": "cliff", "category": "insiders"}],
+        "PERPONLY": [{"timestamp": ev_ts_b, "tokens": 250000.0, "unlock_ratio": 0.25, "unlock_type": "cliff", "category": "insiders"}],
+    }
+    monkeypatch.setattr(
+        token_unlock_data,
+        "fetch_token_unlock_events_for_symbols",
+        lambda syms, force_refresh=False: (mock_events, {"unlock_source": "mock"}),
+    )
+    mat_b1, _ = compute_factor_matrix(panel, ["STRK-USDT", "PERPONLY-USDT"], "TokenUnlockEvent", [720, 0.001, 10.0])
+    assert pd.isna(mat_b1["STRK-USDT"].iloc[23])
+    assert abs(mat_b1["STRK-USDT"].iloc[24] - 0.03) < 1e-6
+    assert abs(mat_b1["PERPONLY-USDT"].iloc[-1] - 0.25) < 1e-6
+
+    # B2 caps unlock_ratio <= 0.20 so PERPONLY (0.25) is excluded
+    mat_b2, _ = compute_factor_matrix(panel, ["STRK-USDT", "PERPONLY-USDT"], "TokenUnlockEvent", [72, 0.001, 0.20])
+    assert mat_b2["PERPONLY-USDT"].isna().all()
+    assert abs(mat_b2["STRK-USDT"].iloc[24] - 0.03) < 1e-6
+    assert pd.isna(mat_b2["STRK-USDT"].iloc[97])  # 73h > 72h window

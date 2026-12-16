@@ -180,7 +180,7 @@ class BridgeReconcileRequest(BaseModel):
 
 @router.get("/factors")
 def get_crypto_factors() -> Dict[str, Any]:
-    """List all unified Quantclass factors (79 total including 06_75107, 12_94598 BtcRollingSmallCap & 11_94134 TakerBuyQuoteRatio)."""
+    """List all unified Quantclass factors (82 total including 06_75107, 12_94598, 11_94134 & 07_93514 TokenUnlockEvent)."""
     factors = list_all_factors_metadata()
     by_category: Dict[str, int] = {}
     for f in factors:
@@ -195,7 +195,7 @@ def get_crypto_factors() -> Dict[str, Any]:
 
 @router.get("/presets")
 def get_crypto_presets() -> Dict[str, Any]:
-    """List built-in Binance Crypto multi-factor strategy presets (including 08_82694, 06_75107 & 12_94598)."""
+    """List built-in Binance Crypto multi-factor strategy presets (including 08_82694, 06_75107, 12_94598 & 07_93514)."""
     presets = list_crypto_presets()
     return {"total": len(presets), "presets": presets}
 

@@ -105,6 +105,16 @@ FACTOR_SOURCES: List[Dict[str, Any]] = [
         "needs_eth": False,
         "default_param": 24,
     },
+    {
+        "dir": FRAMEWORKS_ROOT / "strategy_93514_token_unlock" / "factors",
+        "category": "strategy_93514",
+        "category_label": "07_93514 代币解锁与流通量事件因子",
+        "source_package": "strategy_93514_token_unlock",
+        "is_cross": False,
+        "needs_btc": False,
+        "needs_eth": False,
+        "default_param": 1,
+    },
 ]
 
 _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
@@ -118,6 +128,9 @@ _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
     "TakerBuyQuoteRatio": 24,
     "PctChangeMax": 24,
     "VolumeSum": 24,
+    "本所现货标记": 1,
+    "流通量增加事件": 0.01,
+    "TokenUnlockEvent": [720, 0.001, 10.0],
 }
 
 _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
@@ -130,6 +143,9 @@ _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
     "TakerBuyQuoteRatio": "过去 N 小时主动买入成交额占比（taker_buy_quote_asset_volume ÷ quote_volume，论坛帖 94134 主动买盘过滤因子）",
     "PctChangeMax": "过去 N 根 K 线单根涨跌幅绝对值最大值（用于剔除插针或极端暴涨暴跌币种）",
     "VolumeSum": "过去 N 根 K 线累计成交额 quote_volume 总和（用于按流动性排名过滤冷门币）",
+    "本所现货标记": "币安现货合约域标记：1=币安同时上线现货与永续合约，0=仅合约域（07_93514 原版因子）",
+    "流通量增加事件": "流通量日环比增幅超过阈值（默认 1%）后触发 720H 事件窗口（07_93514 原版因子，接入 CoinGecko 流通量日度快照）",
+    "TokenUnlockEvent": "公开代币解锁事件因子（DefiLlama 公开解锁日历）：参数 [窗口小时数, 最小解锁占比, 最大解锁占比]，解锁后窗口内输出 解锁量÷流通量，窗口外为 NaN",
 }
 
 
@@ -294,6 +310,18 @@ def discover_all_factors(force_refresh: bool = False) -> Dict[str, FactorSpec]:
             default_param=1,
             description="基于 06_75107 原包 listings_all.csv / okx_spot_listing.csv 标记其他交易所新上线币种（1=命中，0=未命中）",
         )
+    registry["TokenUnlockEvent"] = FactorSpec(
+        name="TokenUnlockEvent",
+        file_path=FRAMEWORKS_ROOT / "strategy_93514_token_unlock" / "config.py",
+        category="strategy_93514",
+        category_label="07_93514 代币解锁与流通量事件因子",
+        source_package="strategy_93514_token_unlock",
+        is_cross=False,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=[720, 0.001, 10.0],
+        description=_CUSTOM_DESCRIPTIONS["TokenUnlockEvent"],
+    )
     _REGISTRY_CACHE = registry
     return registry
 
@@ -620,6 +648,69 @@ def compute_factor_matrix(
             "latest_gate_active": bool(gate[-1]) if len(gate) > 0 else False,
         }
 
+    if factor_name == "TokenUnlockEvent":
+        from .token_unlock_data import fetch_token_unlock_events_for_symbols, normalize_base_symbol
+
+        coerced = _coerce_param(param, [720, 0.001, 10.0])
+        if isinstance(coerced, (list, tuple)) and len(coerced) >= 3:
+            win_hours = max(1.0, float(coerced[0]))
+            min_ratio = max(0.0, float(coerced[1]))
+            max_ratio = max(min_ratio, float(coerced[2]))
+        elif isinstance(coerced, (list, tuple)) and len(coerced) == 2:
+            win_hours = max(1.0, float(coerced[0]))
+            min_ratio = max(0.0, float(coerced[1]))
+            max_ratio = 10.0
+        elif isinstance(coerced, (int, float)):
+            win_hours = max(1.0, float(coerced))
+            min_ratio = 0.001
+            max_ratio = 10.0
+        else:
+            win_hours, min_ratio, max_ratio = 720.0, 0.001, 10.0
+
+        unlock_map, unlock_diag = fetch_token_unlock_events_for_symbols(symbols)
+        series_map: Dict[str, pd.Series] = {}
+        win_sec = win_hours * 3600.0
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                continue
+            idx = pd.DatetimeIndex(df_s["candle_begin_time"])
+            idx_naive = idx.tz_convert("UTC").tz_localize(None) if idx.tz is not None else idx
+            bar_ts = ((idx_naive - pd.Timestamp("1970-01-01")) // pd.Timedelta("1s")).to_numpy(dtype=np.int64)
+            base = normalize_base_symbol(sym)
+            evs = [
+                e for e in unlock_map.get(base, [])
+                if min_ratio <= float(e.get("unlock_ratio") or 0.0) <= max_ratio
+            ]
+            if not evs:
+                series_map[sym] = pd.Series(np.nan, index=idx, dtype=float)
+                continue
+            ev_ts = np.array([int(e["timestamp"]) for e in evs], dtype=np.int64)
+            ev_ratio = np.array([float(e["unlock_ratio"]) for e in evs], dtype=float)
+            pos = np.searchsorted(ev_ts, bar_ts, side="right") - 1
+            valid = pos >= 0
+            vals = np.full(len(bar_ts), np.nan, dtype=float)
+            if valid.any():
+                dt_sec = bar_ts[valid] - ev_ts[pos[valid]]
+                in_win = (dt_sec >= 0) & (dt_sec <= win_sec)
+                matched_idx = np.flatnonzero(valid)[in_win]
+                vals[matched_idx] = ev_ratio[pos[matched_idx]]
+            series_map[sym] = pd.Series(vals, index=idx, dtype=float)
+
+        mat = pd.DataFrame(series_map).sort_index() if series_map else pd.DataFrame(columns=symbols)
+        total_cells = int(mat.size) if not mat.empty else 0
+        valid_cells = int(mat.notna().sum().sum()) if not mat.empty else 0
+        diag = {
+            "name": "TokenUnlockEvent",
+            "param": [win_hours, min_ratio, max_ratio],
+            "category": "strategy_93514",
+            "is_cross": False,
+            "needs_btc": False,
+            "valid_ratio_pct": round(valid_cells / total_cells * 100.0, 2) if total_cells > 0 else 0.0,
+            **unlock_diag,
+        }
+        return mat, diag
+
     if factor_name == "OtherMarketNewCoin":
         listing_times = _load_other_market_listing_times()
         series_map: Dict[str, pd.Series] = {}
@@ -673,12 +764,36 @@ def compute_factor_matrix(
         )
         mat = mat.reindex(columns=[s for s in symbols if s in mat.columns])
     else:
+        spot_bases_93514 = None
+        if factor_name == "本所现货标记":
+            from .token_unlock_data import fetch_binance_spot_bases, normalize_base_symbol as _norm_base_93514
+            spot_bases_93514 = fetch_binance_spot_bases()
+        if factor_name == "流通量增加事件":
+            from .token_unlock_data import fetch_coingecko_supply_map, load_supply_history_series, normalize_base_symbol as _norm_base_93514
+            fetch_coingecko_supply_map()
+
         series_map: Dict[str, pd.Series] = {}
         for sym in symbols:
             df = panel.get(sym)
             if df is None or df.empty:
                 continue
             work = df.copy().reset_index(drop=True)
+            if factor_name == "本所现货标记" and "symbol_spot" not in work.columns and spot_bases_93514 is not None:
+                base_c = _norm_base_93514(sym)
+                work["symbol_spot"] = sym if base_c in spot_bases_93514 else ""
+            if factor_name == "流通量增加事件" and "circulating_supply" not in work.columns:
+                hist_s = load_supply_history_series(sym)
+                if not hist_s.empty:
+                    t_ser = pd.to_datetime(work["candle_begin_time"], errors="coerce")
+                    if getattr(t_ser.dt, "tz", None) is not None:
+                        t_ser = t_ser.dt.tz_convert("UTC").dt.tz_localize(None)
+                    merged_s = pd.merge_asof(
+                        pd.DataFrame({"t": t_ser}).sort_values("t"),
+                        hist_s.rename("circulating_supply").rename_axis("t").reset_index().sort_values("t"),
+                        on="t",
+                        direction="backward",
+                    )
+                    work["circulating_supply"] = merged_s["circulating_supply"].to_numpy()
             try:
                 with warnings.catch_warnings():
                     warnings.simplefilter('ignore')

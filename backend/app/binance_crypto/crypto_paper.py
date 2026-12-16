@@ -330,6 +330,9 @@ _PRESET_SHORT_NAMES: Dict[str, str] = {
     "crypto_82694_qinyueyin": "琴月阴",
     "crypto_75107_xiangdongliu": "向东流",
     "crypto_94598_btc_surge": "BTC急涨小市值",
+    "crypto_93514_unlock_short": "93514解锁长空",
+    "crypto_93514_unlock_long_perponly": "93514解锁短多",
+    "crypto_93514_supply_short": "93514流通量长空",
     "crypto_multifactor_long_short": "多因子多空",
     "crypto_btc_alpha_long": "BTC Alpha纯多",
 }

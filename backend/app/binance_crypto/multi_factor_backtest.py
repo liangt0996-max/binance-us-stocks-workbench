@@ -4,7 +4,7 @@ Implements the complete 沧浪亭 multi-factor selection + pre/post filter + mul
 rebalancing + long/short/pure-short execution loop on live/cached Binance kline data.
 
 Key features:
-- Multi-factor weighted composite scoring (``factor_list``) across all 79 registered factors
+- Multi-factor weighted composite scoring (``factor_list``) across all 82 registered factors
 - Pre-filters (``filter_list``) applied before ranking and post-filters (``filter_list_post``)
   applied to market/coin eligibility (e.g. ``BTCBias(24, val:>0)``)
 - Multi-offset portfolio averaging (``offset_count``), replicating Quantclass ``offset_list``
@@ -111,6 +111,87 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         ],
         "filter_list": [
             {"name": "BtcRollingSmallCap", "param": [0.05, 72, 0.20], "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_93514_unlock_short": {
+        "id": "crypto_93514_unlock_short",
+        "name": "93514 代币解锁长空 · 现货合约域（720H 永续纯空）",
+        "source_package": "strategy_93514_token_unlock",
+        "description": (
+            "对齐 Quantclass 帖 93514（杯莫停）后半部分 B1 策略：基于 DefiLlama 公开解锁日历（367 协议，免 Key），"
+            "筛出近 720H（30 天）内发生过代币解锁（解锁规模 ≥ 0.1% 流通量）且币安同时有现货的币种（本所现货标记==1），"
+            "按解锁占比降序等权纯空；0.5x 杠杆 / 24H 调仓 / 万6手续费 / select_coin_num=999。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "short_only",
+        "leverage": 0.5,
+        "select_coin_num": 999,
+        "hold_period_bars": 24,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "TokenUnlockEvent", "param": [720, 0.001, 10.0], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "本所现货标记", "param": 1, "expr": "val:==1", "ascending": True},
+            {"name": "TokenUnlockEvent", "param": [720, 0.001, 10.0], "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_93514_unlock_long_perponly": {
+        "id": "crypto_93514_unlock_long_perponly",
+        "name": "93514 代币解锁短多 · 仅合约域（72H 永续纯多）",
+        "source_package": "strategy_93514_token_unlock",
+        "description": (
+            "对齐 Quantclass 帖 93514（杯莫停）后半部分 B2 策略：基于 DefiLlama 公开解锁日历，"
+            "筛出近 72H 内刚发生解锁（解锁规模 0.1%~20%，剔除 >20% 巨额解锁）且币安无现货的仅合约币种（本所现货标记==0），"
+            "捕捉庄家解锁初期短线拉盘行情；0.5x 杠杆 / 1H 调仓 / 万6手续费 / select_coin_num=999。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 0.5,
+        "select_coin_num": 999,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "TokenUnlockEvent", "param": [72, 0.001, 0.20], "is_sort_asc": True, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "本所现货标记", "param": 1, "expr": "val:==0", "ascending": True},
+            {"name": "TokenUnlockEvent", "param": [72, 0.001, 0.20], "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_93514_supply_short": {
+        "id": "crypto_93514_supply_short",
+        "name": "93514 流通量增加长空 · 现货合约域（原版 07_93514）",
+        "source_package": "strategy_93514_token_unlock",
+        "description": (
+            "严格对齐 07_93514_代币解锁事件 原版 config.py：流通量日环比增幅 > 1% 后持空 720H（30 天），"
+            "叠加本所现货标记==1（现货合约域）；线上通过 CoinGecko 流通量每日快照持续累积差分，"
+            "0.5x 杠杆 / 1H 调仓 / 万6手续费 / select_coin_num=999。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "short_only",
+        "leverage": 0.5,
+        "select_coin_num": 999,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "流通量增加事件", "param": 0.01, "is_sort_asc": True, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "本所现货标记", "param": 1, "expr": "val:==1", "ascending": True},
+            {"name": "流通量增加事件", "param": 0.01, "expr": "val:==1", "ascending": True},
         ],
         "filter_list_post": [],
     },

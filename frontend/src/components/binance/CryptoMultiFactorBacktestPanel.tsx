@@ -428,8 +428,8 @@ export function CryptoMultiFactorBacktestPanel() {
                 币安加密货币 · 沧浪亭多因子回测引擎（现货 + U 本位永续合约）
               </h2>
               <p className="mt-0.5 text-xs text-secondary">
-                原生适配全部 <strong className="text-emerald-400">{factors.length || 79}</strong> 个 Quantclass
-                因子（时序 OHLCV / BTC 基准 / 双大盘截面 / 08_82694 琴月阴 / 06_75107 向东流 / 12_94598 BTC急涨小市值 / 11_94134 主动买入过滤），支持多因子加权打分、前置与后置过滤、多偏移分仓与纯空/多空回测。
+                原生适配全部 <strong className="text-emerald-400">{factors.length || 82}</strong> 个 Quantclass
+                因子（时序 OHLCV / BTC 基准 / 双大盘截面 / 08_82694 琴月阴 / 06_75107 向东流 / 12_94598 BTC急涨小市值 / 11_94134 主动买入过滤 / 07_93514 代币解锁事件），支持多因子加权打分、前置与后置过滤、多偏移分仓与纯空/多空回测。
               </p>
             </div>
           </div>
