@@ -95,11 +95,14 @@ def audit_strategy_for_live(
     # Check extra_data dependencies
     needs_btc = [name for name, _ in all_items if name in reg and reg[name].needs_btc]
     uses_newcoin = any(name == "OtherMarketNewCoin" for name, _ in all_items)
+    uses_btc_surge = any(name == "BtcRollingSmallCap" for name, _ in all_items)
     extra_deps = []
     if needs_btc:
         extra_deps.append(f"coin-btc ({', '.join(sorted(set(needs_btc)))})")
     if uses_newcoin:
         extra_deps.append("listings_all.csv / okx_spot_listing.csv (06_75107)")
+    if uses_btc_surge:
+        extra_deps.append("CoinGecko 流通市值 + BTC 24h 基准 (12_94598)")
     checks.append(
         {
             "item": "extra_data_dict 外部数据依赖",
@@ -265,6 +268,7 @@ def get_environment_diagnostics() -> Dict[str, Any]:
         "momentum_factors_69",
         "short_strategy_75107",
         "short_strategy_82694",
+        "strategy_94598_btc_surge",
     ]
     pkg_status = [
         {"name": p, "present": (fw_root / p).is_dir()}
@@ -298,6 +302,6 @@ def get_environment_diagnostics() -> Dict[str, Any]:
         "http_proxy": live_st.get("http_proxy") or "",
         "spot_base_url": live_st.get("spot_base_url"),
         "fapi_base_url": live_st.get("fapi_base_url"),
-        "local_launch_hint": "Linux/macOS/VPS 运行 ./start_local.sh；Windows 双击 start_local.bat（原生 FastAPI 后端执行全部 75 个因子，零 Pyodide CDN 依赖）",
+        "local_launch_hint": "Linux/macOS/VPS 运行 ./start_local.sh；Windows 双击 start_local.bat（原生 FastAPI 后端执行全部 76 个因子，零 Pyodide CDN 依赖）",
         "launcher_scripts_present": (repo_root / "start_local.sh").exists() and (repo_root / "start_local.bat").exists(),
     }

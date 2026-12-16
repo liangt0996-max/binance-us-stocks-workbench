@@ -69,8 +69,9 @@ def test_symbol_normalization():
 
 def test_discover_all_74_quantclass_factors():
     reg = discover_all_factors(force_refresh=True)
-    assert len(reg) == 75
+    assert len(reg) == 76
     assert 'OtherMarketNewCoin' in reg
+    assert 'BtcRollingSmallCap' in reg
     assert "ClassicBias" in reg
     assert "ClassicBTCAlpha" in reg
     assert reg["ClassicBTCAlpha"].needs_btc is True
@@ -81,7 +82,7 @@ def test_discover_all_74_quantclass_factors():
     assert "BTCBias" in reg
     assert "HoursSinceSpotAndSwap" in reg
     assert "Volume" in reg
-    assert len(list_all_factors_metadata()) == 75
+    assert len(list_all_factors_metadata()) == 76
 
 
 def test_filter_expressions():
@@ -151,7 +152,7 @@ def test_multi_factor_backtest_with_mocked_market_data(monkeypatch):
 
     monkeypatch.setattr("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", fake_fetch)
 
-    assert len(list_crypto_presets()) == 4
+    assert len(list_crypto_presets()) == 5
 
     # Pure-short 08_82694 preset with pre-filters & post-filter
     res_short = run_crypto_multi_factor_backtest(preset_id="crypto_82694_qinyueyin", symbols=syms)
@@ -396,7 +397,7 @@ def test_gap5_environment_diagnostics():
     from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
     diag = get_environment_diagnostics()
     assert diag["pyodide_used"] is False
-    assert diag["registered_factors"] == 75
+    assert diag["registered_factors"] == 76
     assert diag["frameworks_intact"] is True
     assert diag["launcher_scripts_present"] is True
     assert diag["cache_writable"] is True
@@ -884,3 +885,64 @@ def test_other_market_new_coin_hours_and_fee_6bps(monkeypatch, tmp_path):
         account_id="default",
     )
     assert res["trade"]["fee_usdt"] == 1.2  # 2000 * 0.0006
+
+
+def test_btc_rolling_small_cap_94598_faithful_logic():
+    """Verify 12_94598 BtcRollingSmallCap exact gate extension (72h), bottom-20% mcap, and flat-cash idle."""
+    import app.binance_crypto.factor_runner as fr
+    import app.binance_crypto.multi_factor_backtest as mfb
+
+    p94 = mfb.CRYPTO_PRESETS["crypto_94598_btc_surge"]
+    assert p94["market_type"] == "swap"
+    assert p94["interval"] == "1h"
+    assert p94["direction"] == "long_only"
+    assert p94["leverage"] == 1.0
+    assert p94["select_coin_num"] == 9999
+    assert p94["hold_period_bars"] == 1
+    assert p94["offset_count"] == 1
+    assert p94["fee_rate"] == 0.0006
+    assert p94["factor_list"][0]["name"] == "BtcRollingSmallCap"
+    assert p94["factor_list"][0]["param"] == [0.05, 72, 0.20]
+    assert p94["filter_list"][0]["expr"] == "val:>0"
+
+    # Build 160 hourly bars:
+    # - bars 0..39: BTC flat at 100 (no trigger)
+    # - bar 40: BTC jumps from 100 to 106 (+6% > 5%) -> triggers gate for bars 40..111 (72 bars)
+    # - bars 41..159: BTC stays flat at 106 -> gate expires at bar 112
+    n = 160
+    idx = pd.date_range("2026-12-01 00:00:00", periods=n, freq="1h")
+    btc_close = np.full(n, 100.0)
+    btc_close[40:] = 106.0
+
+    syms = ["BTC-USDT"] + [f"C{i}-USDT" for i in range(1, 10)]  # 10 coins total -> floor(10 * 0.20) = 2 smallest
+    panel = {}
+    for i, sym in enumerate(syms):
+        c = btc_close if sym == "BTC-USDT" else np.full(n, 10.0 + i)
+        # C9 has smallest mcap (10), C8 second smallest (20), ..., BTC largest (1000)
+        mcap = 1000.0 if sym == "BTC-USDT" else float((10 - i) * 10.0)
+        panel[sym] = pd.DataFrame({
+            "candle_begin_time": idx,
+            "symbol": sym,
+            "open": c,
+            "high": c,
+            "low": c,
+            "close": c,
+            "volume": 1000.0,
+            "quote_volume": 10000.0,
+            "circulating_mcap": mcap,
+        })
+
+    mat, diag = fr.compute_factor_matrix(panel, syms, "BtcRollingSmallCap", "0.05, 72, 0.20")
+    assert diag["mcap_source"] == "panel_circulating_mcap"
+    # Rolling 24h return > 5% triggers at bars 40..63 (repeated trigger extends 72h from bar 63 -> active 40..134 = 95 bars)
+    assert diag["gate_active_bars"] == 95
+
+    # Before trigger (bar 39): all 0.0 -> val:>0 selects 0 coins (flat cash)
+    assert (mat.iloc[39] == 0.0).all()
+    # Active window (bar 40 and extended bar 134): ONLY C8-USDT & C9-USDT are 1.0
+    for bar_i in (40, 134):
+        row = mat.iloc[bar_i]
+        selected = [s for s in syms if row[s] > 0]
+        assert selected == ["C8-USDT", "C9-USDT"]
+    # Expired (bar 135): back to all 0.0 (flat cash)
+    assert (mat.iloc[135] == 0.0).all()

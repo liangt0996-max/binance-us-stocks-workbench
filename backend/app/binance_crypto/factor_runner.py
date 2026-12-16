@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import logging
+import math
 import re
+import time
+import urllib.request
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +85,16 @@ FACTOR_SOURCES: List[Dict[str, Any]] = [
         "needs_eth": False,
         "default_param": 24,
     },
+    {
+        "dir": FRAMEWORKS_ROOT / "strategy_94598_btc_surge" / "factors",
+        "category": "strategy_94598",
+        "category_label": "12_94598 BTC急涨小市值专属因子",
+        "source_package": "strategy_94598_btc_surge",
+        "is_cross": True,
+        "needs_btc": True,
+        "needs_eth": False,
+        "default_param": [0.05, 72, 0.20],
+    },
 ]
 
 _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
@@ -90,6 +104,7 @@ _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
     "HoursSinceSpotAndSwap": 1,
     "Volume": 24,
     "ClassicTwoRiskResidual": 24,
+    "BtcRollingSmallCap": [0.05, 72, 0.20],
 }
 
 _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
@@ -98,6 +113,7 @@ _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
     "BTCBias": "BTC 收盘价相对 N 周期均线乖离率（大盘择时后置过滤器，val:>0 判断强势环境）",
     "HoursSinceSpotAndSwap": "同时上线现货与永续合约至今的小时数（用于剔除单市场或新上线极短币种）",
     "Volume": "滚动 N 周期累计成交额 quote_volume（向东流空头选币因子）",
+    "BtcRollingSmallCap": "BTC 滚动 24h 涨幅严格 > 5% 触发，触发后有效 72 小时（重复触发顺延），做多流通市值最小的 20% 币种（未触发窗口期空仓）",
 }
 
 
@@ -292,16 +308,148 @@ def load_factor_module(factor_name: str) -> Tuple[Any, FactorSpec]:
 def _coerce_param(param: Any, default_param: Any) -> Any:
     if param is None or param == "":
         return default_param
+    if isinstance(param, (list, tuple)):
+        return list(param)
     if isinstance(param, (int, float)):
         return int(param) if float(param).is_integer() else float(param)
     if isinstance(param, str):
         s = param.strip()
+        if (s.startswith("(") and s.endswith(")")) or (s.startswith("[") and s.endswith("]")):
+            try:
+                parsed = ast.literal_eval(s)
+                if isinstance(parsed, (list, tuple)):
+                    return list(parsed)
+            except Exception:
+                pass
+        if "," in s:
+            parts = [x.strip() for x in s.split(",") if x.strip()]
+            out_parts = []
+            ok = True
+            for part in parts:
+                try:
+                    fv = float(part)
+                    out_parts.append(int(fv) if fv.is_integer() else fv)
+                except ValueError:
+                    ok = False
+                    break
+            if ok and out_parts:
+                return out_parts
         try:
             v = float(s)
             return int(v) if v.is_integer() else v
         except ValueError:
             return s
     return param
+
+
+_STABLE_BASE_COINS = {
+    "BKRW", "USDC", "USDP", "TUSD", "BUSD", "FDUSD", "DAI", "EUR", "GBP",
+    "USBP", "SUSD", "PAXG", "AEUR", "EURI", "USDE", "KGST", "BFUSD", "XUSD",
+    "RLUSD", "U", "USD1", "USDS", "USDT",
+}
+_MCAP_CACHE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto" / "coingecko_mcap_cache.json"
+_MCAP_MEM_CACHE: Tuple[float, Dict[str, float]] = (0.0, {})
+_MCAP_TTL_SECONDS = 6 * 3600
+
+
+def _parse_btc_rolling_param(param: Any) -> Tuple[float, int, float]:
+    coerced = _coerce_param(param, [0.05, 72, 0.20])
+    if not isinstance(coerced, (list, tuple)) or len(coerced) != 3:
+        return 0.05, 72, 0.20
+    try:
+        threshold = float(coerced[0])
+        hold = max(1, int(round(float(coerced[1]))))
+        fraction = float(coerced[2])
+        if not np.isfinite(threshold) or not (0.0 < fraction <= 1.0):
+            return 0.05, 72, 0.20
+        return threshold, hold, fraction
+    except Exception:
+        return 0.05, 72, 0.20
+
+
+def _fetch_circulating_market_caps() -> Dict[str, float]:
+    """Fetch CoinGecko top-500 circulating market caps (cached 6h on disk & memory)."""
+    global _MCAP_MEM_CACHE
+    now = time.time()
+    ts_mem, data_mem = _MCAP_MEM_CACHE
+    if data_mem and (now - ts_mem) < _MCAP_TTL_SECONDS:
+        return data_mem
+
+    if _MCAP_CACHE_PATH.exists():
+        try:
+            cached = json.loads(_MCAP_CACHE_PATH.read_text(encoding="utf-8"))
+            c_ts = float(cached.get("fetched_at") or 0.0)
+            c_map = {str(k).upper(): float(v) for k, v in (cached.get("caps") or {}).items() if float(v) > 0}
+            if c_map and (now - c_ts) < _MCAP_TTL_SECONDS:
+                _MCAP_MEM_CACHE = (c_ts, c_map)
+                return c_map
+        except Exception:
+            pass
+
+    caps: Dict[str, float] = {}
+    ua = "Mozilla/5.0 (compatible; Google-Agent; +https://developers.google.com/crawling/docs/crawlers-fetchers/google-agent)"
+    for page in (1, 2):
+        url = (
+            "https://api.coingecko.com/api/v3/coins/markets"
+            f"?vs_currency=usd&order=market_cap_desc&per_page=250&page={page}&sparkline=false"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": ua})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                rows = json.loads(resp.read().decode("utf-8"))
+            if isinstance(rows, list):
+                for row in rows:
+                    sym = str(row.get("symbol") or "").strip().upper()
+                    mc = row.get("market_cap")
+                    if sym and mc is not None:
+                        try:
+                            mcv = float(mc)
+                            if mcv > 0 and sym not in caps:
+                                caps[sym] = mcv
+                        except Exception:
+                            pass
+        except Exception as exc:
+            logger.debug("CoinGecko mcap page %s fetch failed: %s", page, exc)
+            break
+
+    if caps:
+        try:
+            _MCAP_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _MCAP_CACHE_PATH.write_text(
+                json.dumps({"fetched_at": now, "caps": caps}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        _MCAP_MEM_CACHE = (now, caps)
+        return caps
+
+    # Stale disk cache fallback
+    if _MCAP_CACHE_PATH.exists():
+        try:
+            cached = json.loads(_MCAP_CACHE_PATH.read_text(encoding="utf-8"))
+            c_map = {str(k).upper(): float(v) for k, v in (cached.get("caps") or {}).items() if float(v) > 0}
+            if c_map:
+                _MCAP_MEM_CACHE = (now - _MCAP_TTL_SECONDS + 300, c_map)
+                return c_map
+        except Exception:
+            pass
+
+    return {}
+
+
+def _lookup_mcap(base_coin: str, mcap_map: Dict[str, float]) -> float:
+    b = base_coin.upper()
+    if b in mcap_map:
+        return mcap_map[b]
+    for prefix in ("1000000", "100000", "10000", "1000", "1M"):
+        if b.startswith(prefix) and len(b) > len(prefix):
+            stripped = b[len(prefix):]
+            if stripped in mcap_map:
+                return mcap_map[stripped]
+    if b == "GRAM" and "TON" in mcap_map:
+        return mcap_map["TON"]
+    return float("nan")
 
 
 def compute_factor_matrix(
@@ -315,6 +463,147 @@ def compute_factor_matrix(
     Handles both time-series factors (``is_cross=False``) and cross-sectional panel factors
     (``is_cross=True``, e.g. ``ClassicTwoRiskResidual``). Never applies ``bfill()``.
     """
+    if factor_name == "BtcRollingSmallCap":
+        threshold, hold_hours, fraction = _parse_btc_rolling_param(param)
+        # Collect unified sorted timestamp index across symbols + BTC
+        idx_parts = []
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is not None and not df_s.empty:
+                idx_parts.append(pd.DatetimeIndex(df_s["candle_begin_time"]))
+        btc_df = panel.get("BTC-USDT")
+        if btc_df is not None and not btc_df.empty:
+            idx_parts.append(pd.DatetimeIndex(btc_df["candle_begin_time"]))
+        if not idx_parts:
+            return pd.DataFrame(columns=symbols), {
+                "name": "BtcRollingSmallCap",
+                "param": [threshold, hold_hours, fraction],
+                "category": "strategy_94598",
+                "is_cross": True,
+                "needs_btc": True,
+                "valid_ratio_pct": 0.0,
+                "mcap_source": "none",
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+
+        # Infer bar duration in hours (1h -> 1.0, 4h -> 4.0, 1d -> 24.0)
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+                else:
+                    bar_hours = 1.0
+        lookback_bars = max(1, int(round(24.0 / bar_hours)))
+        hold_bars = max(1, int(round(float(hold_hours) / bar_hours)))
+
+        # Compute BTC rolling 24h return & 72h rolling extension gate
+        if btc_df is not None and not btc_df.empty:
+            btc_close = (
+                btc_df.drop_duplicates("candle_begin_time", keep="last")
+                .set_index("candle_begin_time")["close"]
+                .astype(float)
+                .reindex(all_idx)
+            )
+            btc_ret_24h = btc_close / btc_close.shift(lookback_bars) - 1.0
+            ret_arr = btc_ret_24h.to_numpy(float)
+            hit = np.isfinite(ret_arr) & (ret_arr > threshold)
+            ix = np.arange(len(hit), dtype=np.int64)
+            latest = np.maximum.accumulate(np.where(hit, ix, -10**12))
+            gate = (ix - latest) < hold_bars
+        else:
+            gate = np.zeros(len(all_idx), dtype=bool)
+
+        # Build close/valid-bar matrix & market-cap matrix
+        n_t = len(all_idx)
+        n_s = len(symbols)
+        has_bar = np.zeros((n_t, n_s), dtype=bool)
+        cap_mat = np.full((n_t, n_s), np.nan, dtype=float)
+        has_inline_mcap = False
+        for j, sym in enumerate(symbols):
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                continue
+            dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+            c_ser = pd.to_numeric(dedup["close"], errors="coerce").reindex(all_idx).to_numpy(float)
+            valid_c = np.isfinite(c_ser) & (c_ser > 0)
+            has_bar[:, j] = valid_c
+            if "circulating_mcap" in dedup.columns:
+                has_inline_mcap = True
+                mc_ser = pd.to_numeric(dedup["circulating_mcap"], errors="coerce").reindex(all_idx).to_numpy(float)
+                cap_mat[:, j] = np.where(valid_c & np.isfinite(mc_ser) & (mc_ser > 0), mc_ser, np.nan)
+
+        mcap_source = "panel_circulating_mcap"
+        if not has_inline_mcap:
+            mcap_map = _fetch_circulating_market_caps()
+            if mcap_map:
+                mcap_source = "coingecko_circulating_mcap"
+                for j, sym in enumerate(symbols):
+                    base = _normalize_base_coin(sym)
+                    if base in _STABLE_BASE_COINS:
+                        continue
+                    mc_val = _lookup_mcap(base, mcap_map)
+                    if np.isfinite(mc_val) and mc_val > 0:
+                        cap_mat[:, j] = np.where(has_bar[:, j], mc_val, np.nan)
+            else:
+                mcap_source = "quote_volume_fallback"
+                for j, sym in enumerate(symbols):
+                    base = _normalize_base_coin(sym)
+                    if base in _STABLE_BASE_COINS:
+                        continue
+                    df_s = panel.get(sym)
+                    if df_s is None or df_s.empty or "quote_volume" not in df_s.columns:
+                        continue
+                    dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+                    qv = pd.to_numeric(dedup["quote_volume"], errors="coerce").reindex(all_idx).rolling(168, min_periods=1).mean().to_numpy(float)
+                    cap_mat[:, j] = np.where(has_bar[:, j] & np.isfinite(qv) & (qv > 0), qv, np.nan)
+
+        # Exclude stablecoins even if inline mcap was provided
+        for j, sym in enumerate(symbols):
+            if _normalize_base_coin(sym) in _STABLE_BASE_COINS:
+                cap_mat[:, j] = np.nan
+
+        out_mat = np.where(has_bar, 0.0, np.nan)
+        for t in range(n_t):
+            if not gate[t]:
+                continue
+            valid_idx = np.flatnonzero(has_bar[t] & np.isfinite(cap_mat[t]) & (cap_mat[t] > 0))
+            count = len(valid_idx)
+            if count == 0:
+                continue
+            bottom = int(math.floor(count * fraction + 1e-12))
+            if bottom <= 0:
+                continue
+            order = valid_idx[np.argsort(-cap_mat[t, valid_idx], kind="stable")]
+            rank_desc = np.zeros(n_s, dtype=np.int64)
+            rank_desc[order] = np.arange(1, count + 1, dtype=np.int64)
+            small_mask = (rank_desc > count - bottom) & (rank_desc > 0)
+            out_mat[t, small_mask] = 1.0
+
+        mat = pd.DataFrame(out_mat, index=all_idx, columns=symbols)
+        total_cells = int(mat.size) if not mat.empty else 0
+        valid_cells = int(mat.notna().sum().sum()) if not mat.empty else 0
+        return mat, {
+            "name": "BtcRollingSmallCap",
+            "param": [threshold, hold_hours, fraction],
+            "category": "strategy_94598",
+            "is_cross": True,
+            "needs_btc": True,
+            "valid_ratio_pct": round(valid_cells / total_cells * 100.0, 2) if total_cells > 0 else 0.0,
+            "mcap_source": mcap_source,
+            "gate_active_bars": int(gate.sum()),
+            "gate_total_bars": int(len(gate)),
+            "latest_gate_active": bool(gate[-1]) if len(gate) > 0 else False,
+        }
+
     if factor_name == "OtherMarketNewCoin":
         listing_times = _load_other_market_listing_times()
         series_map: Dict[str, pd.Series] = {}

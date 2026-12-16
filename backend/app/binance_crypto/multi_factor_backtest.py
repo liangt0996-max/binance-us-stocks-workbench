@@ -4,7 +4,7 @@ Implements the complete 沧浪亭 multi-factor selection + pre/post filter + mul
 rebalancing + long/short/pure-short execution loop on live/cached Binance kline data.
 
 Key features:
-- Multi-factor weighted composite scoring (``factor_list``) across all 74 registered factors
+- Multi-factor weighted composite scoring (``factor_list``) across all 76 registered factors
 - Pre-filters (``filter_list``) applied before ranking and post-filters (``filter_list_post``)
   applied to market/coin eligibility (e.g. ``BTCBias(24, val:>0)``)
 - Multi-offset portfolio averaging (``offset_count``), replicating Quantclass ``offset_list``
@@ -86,6 +86,32 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
             {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>0", "ascending": True},
             {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:<430", "ascending": True},
             {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_94598_btc_surge": {
+        "id": "crypto_94598_btc_surge",
+        "name": "BTC急涨小市值 · 事件驱动（1H 原版永续纯多）",
+        "source_package": "strategy_94598_btc_surge",
+        "description": (
+            "严格对齐 12_94598 原版 config.py：BTC 滚动 24h 涨幅严格 > 5% 时触发，"
+            "触发后有效 72 小时（重复触发自动顺延），做多流通市值最小的 20% 币种（floor(N×0.20) 等权），"
+            "未触发窗口期空仓持现金；1H 持仓 / 1 偏移 / 1.0x 杠杆 / 万6手续费 / select_coin_num=9999。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 9999,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BtcRollingSmallCap", "param": [0.05, 72, 0.20], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcRollingSmallCap", "param": [0.05, 72, 0.20], "expr": "val:>0", "ascending": True},
         ],
         "filter_list_post": [],
     },
