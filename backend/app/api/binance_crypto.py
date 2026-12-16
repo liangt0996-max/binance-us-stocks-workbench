@@ -180,7 +180,7 @@ class BridgeReconcileRequest(BaseModel):
 
 @router.get("/factors")
 def get_crypto_factors() -> Dict[str, Any]:
-    """List all unified Quantclass factors (76 total including 06_75107 OtherMarketNewCoin & 12_94598 BtcRollingSmallCap)."""
+    """List all unified Quantclass factors (79 total including 06_75107, 12_94598 BtcRollingSmallCap & 11_94134 TakerBuyQuoteRatio)."""
     factors = list_all_factors_metadata()
     by_category: Dict[str, int] = {}
     for f in factors:

@@ -22,29 +22,136 @@ from .crypto_client import fetch_live_binance_account, get_crypto_live_status
 from .factor_runner import discover_all_factors
 from .market_data import DEFAULT_CRYPTO_UNIVERSE, USER_AGENT, normalize_crypto_symbol
 
-STABLE_BASES = {"USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "EUR", "AEUR", "USTC", "USDE"}
+STABLE_BASES = {
+    "USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "EUR", "AEUR",
+    "USTC", "USDE", "EURI", "BFUSD", "XUSD", "RLUSD", "USD1", "USDS", "PAXG", "XAUT",
+}
+_NON_PERP_STOCK_TOKENS = {
+    "SOXLB", "TSLAB", "NVDAX", "AAPLX", "COINX", "MSTRX", "QQQX", "SPYX", "AMZNX", "GOOGLX", "METAX", "MSFTX",
+}
 
 
-def fetch_active_usdt_universe(top_n: int = 40) -> Dict[str, Any]:
-    """Fetch top-N active Binance USDT trading pairs sorted by 24h quote volume."""
-    top_n = max(10, min(120, int(top_n)))
+def _is_valid_crypto_base(base: str) -> bool:
+    b = str(base or "").strip().upper()
+    if not b or b in STABLE_BASES or b in _NON_PERP_STOCK_TOKENS:
+        return False
+    if b.endswith(("UP", "DOWN", "BULL", "BEAR", "3L", "3S", "5L", "5S")):
+        return False
+    return True
+
+
+def _http_get_json_simple(url: str, timeout: float = 10.0) -> Any:
     try:
-        req = urllib.request.Request(
-            "https://data-api.binance.vision/api/v3/ticker/24hr",
-            headers={"User-Agent": USER_AGENT},
-        )
-        with urllib.request.urlopen(req, timeout=10.0) as resp:
-            rows = json.loads(resp.read().decode("utf-8"))
-        ranked: List[tuple[str, float]] = []
+        import httpx
+        with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=timeout) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            return resp.json()
+    except ImportError:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+
+def fetch_active_usdt_universe(top_n: int = 40, market_type: str = "swap") -> Dict[str, Any]:
+    """Fetch top-N active USDT trading pairs sorted by 24h quote volume.
+
+    When ``market_type == "swap"``, queries real USDT-M perpetual contract tickers
+    (Binance FAPI -> Gate USDT Perp -> OKX USDT SWAP) so spot-only / tokenized-stock
+    symbols (e.g. SOXLB) never enter perpetual strategy universes.
+    """
+    top_n = max(10, min(120, int(top_n)))
+    mtype = str(market_type or "swap").strip().lower()
+
+    if mtype == "swap":
+        # 1. Binance FAPI USDT-M 24hr tickers (respects local fapi shim if configured)
+        try:
+            live_st = get_crypto_live_status()
+            fapi_base = str(live_st.get("fapi_base_url") or "https://fapi.binance.com").rstrip("/")
+            rows = _http_get_json_simple(f"{fapi_base}/fapi/v1/ticker/24hr", timeout=6.0)
+            if isinstance(rows, list):
+                ranked: List[tuple[str, float]] = []
+                for r in rows:
+                    raw = str(r.get("symbol", "")).upper()
+                    if not raw.endswith("USDT"):
+                        continue
+                    base = raw[:-4]
+                    if not _is_valid_crypto_base(base):
+                        continue
+                    qvol = float(r.get("quoteVolume", 0.0) or 0.0)
+                    last_px = float(r.get("lastPrice", 0.0) or 0.0)
+                    if qvol > 5_000_000 and last_px > 0:
+                        ranked.append((f"{base}-USDT", qvol))
+                ranked.sort(key=lambda x: x[1], reverse=True)
+                syms = [s for s, _ in ranked[:top_n]]
+                if syms:
+                    return {"symbols": syms, "count": len(syms), "source": "binance_fapi_24h_top_volume"}
+        except Exception:
+            pass
+
+        # 2. Gate.io USDT Perpetual 24hr tickers
+        try:
+            rows = _http_get_json_simple("https://api.gateio.ws/api/v4/futures/usdt/tickers", timeout=8.0)
+            if isinstance(rows, list):
+                ranked = []
+                for r in rows:
+                    contract = str(r.get("contract", "")).upper()
+                    if not contract.endswith("_USDT"):
+                        continue
+                    base = contract[:-5]
+                    if base == "GRAM":
+                        base = "TON"
+                    if not _is_valid_crypto_base(base):
+                        continue
+                    qvol = float(r.get("volume_24h_quote", 0.0) or 0.0)
+                    last_px = float(r.get("last", 0.0) or 0.0)
+                    if qvol > 5_000_000 and last_px > 0:
+                        ranked.append((f"{base}-USDT", qvol))
+                ranked.sort(key=lambda x: x[1], reverse=True)
+                syms = [s for s, _ in ranked[:top_n]]
+                if syms:
+                    return {"symbols": syms, "count": len(syms), "source": "gate_perp_24h_top_volume"}
+        except Exception:
+            pass
+
+        # 3. OKX USDT SWAP 24hr tickers
+        try:
+            payload = _http_get_json_simple("https://www.okx.com/api/v5/market/tickers?instType=SWAP", timeout=8.0)
+            rows = payload.get("data", []) if isinstance(payload, dict) else []
+            if isinstance(rows, list):
+                ranked = []
+                for r in rows:
+                    inst = str(r.get("instId", "")).upper()
+                    if not inst.endswith("-USDT-SWAP"):
+                        continue
+                    base = inst[:-10]
+                    if not _is_valid_crypto_base(base):
+                        continue
+                    last_px = float(r.get("last", 0.0) or 0.0)
+                    vol_ccy = float(r.get("volCcy24h", 0.0) or 0.0)
+                    qvol = vol_ccy * last_px
+                    if qvol > 5_000_000 and last_px > 0:
+                        ranked.append((f"{base}-USDT", qvol))
+                ranked.sort(key=lambda x: x[1], reverse=True)
+                syms = [s for s, _ in ranked[:top_n]]
+                if syms:
+                    return {"symbols": syms, "count": len(syms), "source": "okx_perp_24h_top_volume"}
+        except Exception:
+            pass
+
+    # Spot mode (or final public fallback with stock-token exclusion)
+    try:
+        rows = _http_get_json_simple("https://data-api.binance.vision/api/v3/ticker/24hr", timeout=10.0)
+        ranked = []
         for r in rows:
             raw = str(r.get("symbol", "")).upper()
             if not raw.endswith("USDT"):
                 continue
             base = raw[:-4]
-            if not base or base in STABLE_BASES or base.endswith("UP") or base.endswith("DOWN"):
+            if not _is_valid_crypto_base(base):
                 continue
-            qvol = float(r.get("quoteVolume", 0.0))
-            last_px = float(r.get("lastPrice", 0.0))
+            qvol = float(r.get("quoteVolume", 0.0) or 0.0)
+            last_px = float(r.get("lastPrice", 0.0) or 0.0)
             if qvol > 5_000_000 and last_px > 0:
                 ranked.append((f"{base}-USDT", qvol))
         ranked.sort(key=lambda x: x[1], reverse=True)
@@ -269,6 +376,7 @@ def get_environment_diagnostics() -> Dict[str, Any]:
         "short_strategy_75107",
         "short_strategy_82694",
         "strategy_94598_btc_surge",
+        "factor_94134_taker_buy",
     ]
     pkg_status = [
         {"name": p, "present": (fw_root / p).is_dir()}
@@ -302,6 +410,6 @@ def get_environment_diagnostics() -> Dict[str, Any]:
         "http_proxy": live_st.get("http_proxy") or "",
         "spot_base_url": live_st.get("spot_base_url"),
         "fapi_base_url": live_st.get("fapi_base_url"),
-        "local_launch_hint": "Linux/macOS/VPS 运行 ./start_local.sh；Windows 双击 start_local.bat（原生 FastAPI 后端执行全部 76 个因子，零 Pyodide CDN 依赖）",
+        "local_launch_hint": "Linux/macOS/VPS 运行 ./start_local.sh；Windows 双击 start_local.bat（原生 FastAPI 后端执行全部 79 个因子，零 Pyodide CDN 依赖）",
         "launcher_scripts_present": (repo_root / "start_local.sh").exists() and (repo_root / "start_local.bat").exists(),
     }

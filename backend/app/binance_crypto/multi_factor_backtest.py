@@ -4,7 +4,7 @@ Implements the complete 沧浪亭 multi-factor selection + pre/post filter + mul
 rebalancing + long/short/pure-short execution loop on live/cached Binance kline data.
 
 Key features:
-- Multi-factor weighted composite scoring (``factor_list``) across all 76 registered factors
+- Multi-factor weighted composite scoring (``factor_list``) across all 79 registered factors
 - Pre-filters (``filter_list``) applied before ranking and post-filters (``filter_list_post``)
   applied to market/coin eligibility (e.g. ``BTCBias(24, val:>0)``)
 - Multi-offset portfolio averaging (``offset_count``), replicating Quantclass ``offset_list``
@@ -67,7 +67,7 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         "source_package": "short_strategy_75107",
         "description": (
             "严格对齐 06_75107 原版 config.py：1H 永续合约每小时整点计算，Volume(100H, 升序) 精选低成交额弱势标的，"
-            "前置过滤外部上市表因子 OtherMarketNewCoin(val:>0 & val:<430) 与 HoursSinceSpotAndSwap(val:>0)，"
+            "前置过滤外部上市表因子 OtherMarketNewCoin(val:>0 & val:<430)，"
             "8H 持仓 / 7 偏移滚动 / 0.5x 杠杆 / 万6手续费 / select_coin_num=999（命中 430H 内新币信号即全选，无信号则空仓观望）。"
         ),
         "market_type": "swap",
@@ -85,7 +85,6 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         "filter_list": [
             {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:>0", "ascending": True},
             {"name": "OtherMarketNewCoin", "param": 1, "expr": "val:<430", "ascending": True},
-            {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
         ],
         "filter_list_post": [],
     },

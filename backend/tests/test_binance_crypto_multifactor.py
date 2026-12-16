@@ -69,9 +69,12 @@ def test_symbol_normalization():
 
 def test_discover_all_74_quantclass_factors():
     reg = discover_all_factors(force_refresh=True)
-    assert len(reg) == 76
+    assert len(reg) == 79
     assert 'OtherMarketNewCoin' in reg
     assert 'BtcRollingSmallCap' in reg
+    assert 'TakerBuyQuoteRatio' in reg
+    assert 'PctChangeMax' in reg
+    assert 'VolumeSum' in reg
     assert "ClassicBias" in reg
     assert "ClassicBTCAlpha" in reg
     assert reg["ClassicBTCAlpha"].needs_btc is True
@@ -82,7 +85,7 @@ def test_discover_all_74_quantclass_factors():
     assert "BTCBias" in reg
     assert "HoursSinceSpotAndSwap" in reg
     assert "Volume" in reg
-    assert len(list_all_factors_metadata()) == 76
+    assert len(list_all_factors_metadata()) == 79
 
 
 def test_filter_expressions():
@@ -397,7 +400,7 @@ def test_gap5_environment_diagnostics():
     from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
     diag = get_environment_diagnostics()
     assert diag["pyodide_used"] is False
-    assert diag["registered_factors"] == 76
+    assert diag["registered_factors"] == 79
     assert diag["frameworks_intact"] is True
     assert diag["launcher_scripts_present"] is True
     assert diag["cache_writable"] is True
@@ -946,3 +949,43 @@ def test_btc_rolling_small_cap_94598_faithful_logic():
         assert selected == ["C8-USDT", "C9-USDT"]
     # Expired (bar 135): back to all 0.0 (flat cash)
     assert (mat.iloc[135] == 0.0).all()
+
+
+def test_94134_taker_buy_factors_75107_2_filters_and_default_name_sync(monkeypatch, tmp_path):
+    """Verify 94134 TakerBuyQuoteRatio/PctChangeMax/VolumeSum, 75107 exact 2 filters, perp base filter, and default name sync."""
+    import app.binance_crypto.factor_runner as fr
+    import app.binance_crypto.multi_factor_backtest as mfb
+    import app.binance_crypto.crypto_paper as cp
+    import app.binance_crypto.quantclass_bridge as qb
+
+    # 1. 75107 has exact 2 filters matching original 06_75107/config.py
+    p75 = mfb.CRYPTO_PRESETS["crypto_75107_xiangdongliu"]
+    assert len(p75["filter_list"]) == 2
+    assert [f["name"] for f in p75["filter_list"]] == ["OtherMarketNewCoin", "OtherMarketNewCoin"]
+
+    # 2. TakerBuyQuoteRatio computes exact rolling taker_buy / quote_volume ratio
+    panel = _make_synthetic_panel(n_bars=30, freq="1h")
+    for sym, df in panel.items():
+        df["quote_volume"] = 1000.0
+        df["taker_buy_quote_asset_volume"] = 600.0 if sym == "BTC-USDT" else 300.0
+    mat, diag = fr.compute_factor_matrix(panel, list(panel.keys()), "TakerBuyQuoteRatio", 24)
+    assert diag["valid_ratio_pct"] == 100.0
+    assert abs(float(mat.iloc[-1]["BTC-USDT"]) - 0.6) < 1e-6
+    assert abs(float(mat.iloc[-1]["ETH-USDT"]) - 0.3) < 1e-6
+
+    # 3. Stock tokens like SOXLB are rejected by _is_valid_crypto_base
+    assert qb._is_valid_crypto_base("BTC") is True
+    assert qb._is_valid_crypto_base("SOXLB") is False
+    assert qb._is_valid_crypto_base("USDC") is False
+
+    # 4. Default account name syncs when preset_id changes
+    monkeypatch.setattr(cp, "DATA_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "idx.json")
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "paper.json")
+    cp.reset_crypto_paper_account(initial_usdt=10000.0, account_id="default")
+    cp.update_crypto_paper_account_meta("default", preset_id="crypto_94598_btc_surge", interval="1h", leverage=1.0)
+    accts = cp.list_crypto_paper_accounts()
+    assert accts["accounts"][0]["name"] == "默认策略账户 (BTC急涨小市值 · 1H)"
+    cp.update_crypto_paper_account_meta("default", preset_id="crypto_82694_qinyueyin", interval="1h", leverage=0.5)
+    accts2 = cp.list_crypto_paper_accounts()
+    assert accts2["accounts"][0]["name"] == "默认策略账户 (琴月阴 · 1H)"

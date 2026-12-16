@@ -95,6 +95,16 @@ FACTOR_SOURCES: List[Dict[str, Any]] = [
         "needs_eth": False,
         "default_param": [0.05, 72, 0.20],
     },
+    {
+        "dir": FRAMEWORKS_ROOT / "factor_94134_taker_buy" / "factors",
+        "category": "factor_94134",
+        "category_label": "11_94134 主动买入过滤因子",
+        "source_package": "factor_94134_taker_buy",
+        "is_cross": False,
+        "needs_btc": False,
+        "needs_eth": False,
+        "default_param": 24,
+    },
 ]
 
 _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
@@ -105,6 +115,9 @@ _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
     "Volume": 24,
     "ClassicTwoRiskResidual": 24,
     "BtcRollingSmallCap": [0.05, 72, 0.20],
+    "TakerBuyQuoteRatio": 24,
+    "PctChangeMax": 24,
+    "VolumeSum": 24,
 }
 
 _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
@@ -114,6 +127,9 @@ _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
     "HoursSinceSpotAndSwap": "同时上线现货与永续合约至今的小时数（用于剔除单市场或新上线极短币种）",
     "Volume": "滚动 N 周期累计成交额 quote_volume（向东流空头选币因子）",
     "BtcRollingSmallCap": "BTC 滚动 24h 涨幅严格 > 5% 触发，触发后有效 72 小时（重复触发顺延），做多流通市值最小的 20% 币种（未触发窗口期空仓）",
+    "TakerBuyQuoteRatio": "过去 N 小时主动买入成交额占比（taker_buy_quote_asset_volume ÷ quote_volume，论坛帖 94134 主动买盘过滤因子）",
+    "PctChangeMax": "过去 N 根 K 线单根涨跌幅绝对值最大值（用于剔除插针或极端暴涨暴跌币种）",
+    "VolumeSum": "过去 N 根 K 线累计成交额 quote_volume 总和（用于按流动性排名过滤冷门币）",
 }
 
 

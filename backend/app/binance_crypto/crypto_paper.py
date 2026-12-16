@@ -326,6 +326,15 @@ def create_crypto_paper_account(
         }
 
 
+_PRESET_SHORT_NAMES: Dict[str, str] = {
+    "crypto_82694_qinyueyin": "琴月阴",
+    "crypto_75107_xiangdongliu": "向东流",
+    "crypto_94598_btc_surge": "BTC急涨小市值",
+    "crypto_multifactor_long_short": "多因子多空",
+    "crypto_btc_alpha_long": "BTC Alpha纯多",
+}
+
+
 def update_crypto_paper_account_meta(
     account_id: str,
     preset_id: Optional[str] = None,
@@ -351,6 +360,14 @@ def update_crypto_paper_account_meta(
                 if name:
                     ent["name"] = name.strip()
                     changed = True
+                elif aid == "default" and str(ent.get("name") or "").startswith("默认策略账户"):
+                    eff_pid = str(ent.get("preset_id") or "")
+                    eff_iv = str(ent.get("interval") or "1h").upper()
+                    short_label = _PRESET_SHORT_NAMES.get(eff_pid, eff_pid or "策略")
+                    synced_name = f"默认策略账户 ({short_label} · {eff_iv})"
+                    if ent.get("name") != synced_name:
+                        ent["name"] = synced_name
+                        changed = True
                 break
         if changed:
             _save_accounts_index_unlocked(entries)

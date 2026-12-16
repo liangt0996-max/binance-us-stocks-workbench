@@ -101,6 +101,7 @@ def _materialize_native_overlay_packages(overlay_dir: Path, primary_framework_di
         (FRAMEWORKS_ROOT / "short_strategy_82694" / "factors", False),
         (FRAMEWORKS_ROOT / "short_strategy_75107" / "factors", False),
         (FRAMEWORKS_ROOT / "strategy_94598_btc_surge" / "factors", False),
+        (FRAMEWORKS_ROOT / "factor_94134_taker_buy" / "factors", False),
     ]
     available_factors: List[str] = []
     seen_factors: set[str] = set()

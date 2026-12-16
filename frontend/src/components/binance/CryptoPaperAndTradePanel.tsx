@@ -746,6 +746,15 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const isOnlineRunning = Boolean(sched?.enabled)
   const isNativeRunning = Boolean(nativeTrading?.running)
   const isCurrentEngineRunning = effectiveBackend === 'online' ? isOnlineRunning : isNativeRunning
+  const hasPendingOnlineChanges = Boolean(
+    isOnlineRunning &&
+      sched &&
+      (sched.preset_id !== presetId ||
+        String(sched.interval || '1h').toLowerCase() !== holdToInterval(holdPeriod) ||
+        Math.abs(Number(sched.leverage ?? 0.5) - Number(engineLev)) > 1e-6),
+  )
+  const isOnlineIdleRunning =
+    effectiveBackend === 'online' && channel === 'simulate' && isOnlineRunning && !hasPendingOnlineChanges
   const totalRunningCount = accountsData?.totals?.running_count ?? (isOnlineRunning ? 1 : 0)
 
   const formattedOnlineLogs = useMemo(() => {
@@ -1567,15 +1576,27 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               <button
                 type="button"
                 onClick={handleStartEngine}
-                disabled={engineBusy || (effectiveBackend === 'native' && isNativeRunning)}
-                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors disabled:opacity-50 ${meta.btnClass}`}
+                disabled={engineBusy || isOnlineIdleRunning || (effectiveBackend === 'native' && isNativeRunning)}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium transition-colors ${
+                  isOnlineIdleRunning
+                    ? 'border border-emerald-700/60 bg-emerald-950/30 text-emerald-300 cursor-default'
+                    : `disabled:opacity-50 ${meta.btnClass}`
+                }`}
               >
-                <Play className="w-3.5 h-3.5" />
+                {isOnlineIdleRunning ? (
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                ) : (
+                  <Play className="w-3.5 h-3.5" />
+                )}
                 {engineBusy
                   ? '执行中...'
-                  : effectiveBackend === 'online'
-                    ? meta.onlineStartLabel
-                    : meta.startLabel}
+                  : isOnlineIdleRunning
+                    ? '运行中（整点自动调仓）'
+                    : effectiveBackend === 'online' && channel === 'simulate' && hasPendingOnlineChanges
+                      ? '应用新配置并生效'
+                      : effectiveBackend === 'online'
+                        ? meta.onlineStartLabel
+                        : meta.startLabel}
               </button>
 
               {effectiveBackend === 'online' && channel === 'simulate' && isOnlineRunning && (

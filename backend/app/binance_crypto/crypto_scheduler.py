@@ -237,7 +237,7 @@ def run_scheduler_cycle_now(
             start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
             end_str = now_utc.strftime("%Y-%m-%d")
             # Use dynamic active USDT universe (top 60) so strategies aren't artificially capped to 24 coins
-            uni_res = fetch_active_usdt_universe(top_n=60)
+            uni_res = fetch_active_usdt_universe(top_n=60, market_type=str(preset.get("market_type") or "swap"))
             dyn_symbols = list(uni_res.get("symbols") or [])
             if dyn_symbols and "BTC-USDT" not in dyn_symbols:
                 dyn_symbols.insert(0, "BTC-USDT")
