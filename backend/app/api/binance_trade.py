@@ -1130,3 +1130,68 @@ def api_tokenized_paper_reset(req: TokenizedPaperResetRequest) -> dict[str, Any]
 @router.get("/auto-trade/reconcile")
 def api_auto_trade_reconcile() -> dict[str, Any]:
     return reconcile_auto_trade_fills()
+
+
+from app.binance_equity.us_paper_scheduler import (
+    get_us_paper_scheduler_status,
+    run_us_paper_strategy_once,
+    start_us_paper_scheduler,
+    stop_us_paper_scheduler,
+)
+
+
+class UsPaperStrategyStartRequest(BaseModel):
+    preset_id: str = Field(default="babiq_qqq_brkb_rotation")
+    rebalance_interval_hours: int = Field(default=24, ge=1, le=168)
+    custom_symbols: list[str] | str | None = None
+    days: int = Field(default=365, ge=60, le=1825)
+    run_immediately: bool = True
+
+
+class UsPaperStrategyRunNowRequest(BaseModel):
+    preset_id: str = Field(default="babiq_qqq_brkb_rotation")
+    custom_symbols: list[str] | str | None = None
+    days: int = Field(default=365, ge=60, le=1825)
+    rebalance: bool = True
+
+
+@router.get("/paper/scheduler/status")
+def api_us_paper_scheduler_status() -> dict[str, Any]:
+    return get_us_paper_scheduler_status()
+
+
+@router.post("/paper/scheduler/start")
+def api_us_paper_scheduler_start(req: UsPaperStrategyStartRequest) -> dict[str, Any]:
+    try:
+        return start_us_paper_scheduler(
+            preset_id=req.preset_id,
+            rebalance_interval_hours=req.rebalance_interval_hours,
+            custom_symbols=req.custom_symbols,
+            days=req.days,
+            run_immediately=req.run_immediately,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"启动美股策略模拟失败: {exc}") from exc
+
+
+@router.post("/paper/scheduler/stop")
+def api_us_paper_scheduler_stop() -> dict[str, Any]:
+    return stop_us_paper_scheduler()
+
+
+@router.post("/paper/scheduler/run-now")
+def api_us_paper_scheduler_run_now(req: UsPaperStrategyRunNowRequest) -> dict[str, Any]:
+    try:
+        return run_us_paper_strategy_once(
+            preset_id=req.preset_id,
+            custom_symbols=req.custom_symbols,
+            days=req.days,
+            rebalance=req.rebalance,
+            trigger="manual_run_now",
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"美股策略立即调仓失败: {exc}") from exc

@@ -1,18 +1,24 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   ArrowUpRight,
+  Bot,
   CheckCircle2,
   Coins,
+  Play,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
+  Square,
+  Zap,
 } from 'lucide-react'
 import {
   binanceApi,
   type AutoTradeReconcileResponse,
+  type PositionMgmtPreset,
   type TokenizedPaperAccount,
+  type UsPaperSchedulerStatus,
 } from '@/lib/binanceApi'
 
 function pnlCls(v: number | null | undefined) {
@@ -22,38 +28,159 @@ function pnlCls(v: number | null | undefined) {
   return 'text-secondary'
 }
 
+function fmtUtc(iso: string | null | undefined) {
+  if (!iso) return '—'
+  return iso.slice(0, 19).replace('T', ' ') + ' UTC'
+}
+
 export function TokenizedPaperPanel() {
   const [account, setAccount] = useState<TokenizedPaperAccount | null>(null)
   const [reconcile, setReconcile] = useState<AutoTradeReconcileResponse | null>(null)
+  const [presets, setPresets] = useState<PositionMgmtPreset[]>([])
+  const [scheduler, setScheduler] = useState<UsPaperSchedulerStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [submitting, setSubmitting] = useState(false)
+  const [runningStrategy, setRunningStrategy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  // Strategy selector & auto-run controls
+  const [selectedPresetId, setSelectedPresetId] = useState('babiq_qqq_brkb_rotation')
+  const [rebalanceHours, setRebalanceHours] = useState(24)
+  const [customSymbolsInput, setCustomSymbolsInput] = useState('')
+  const [lookbackDays, setLookbackDays] = useState(365)
+
+  // Manual quick order
   const [symbol, setSymbol] = useState('NVDA')
   const [side, setSide] = useState<'BUY' | 'SELL'>('BUY')
   const [notionalUsdc, setNotionalUsdc] = useState('2000')
 
-  const refreshAll = async () => {
+  const refreshAll = async (syncFormFromServer = false) => {
     setLoading(true)
     setError(null)
     try {
-      const [acct, rec] = await Promise.all([
+      const [acct, rec, cat, sched] = await Promise.all([
         binanceApi.getTokenizedPaperAccount(),
         binanceApi.reconcileAutoTradeFills(),
+        binanceApi.getPositionMgmtPresets(),
+        binanceApi.getUsPaperSchedulerStatus(),
       ])
       setAccount(acct)
       setReconcile(rec)
+      setPresets(cat.presets ?? [])
+      setScheduler(sched)
+      if (syncFormFromServer && sched) {
+        if (sched.preset_id) setSelectedPresetId(sched.preset_id)
+        if (sched.rebalance_interval_hours) setRebalanceHours(sched.rebalance_interval_hours)
+        if (sched.days) setLookbackDays(sched.days)
+        setCustomSymbolsInput((sched.custom_symbols ?? []).join(', '))
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载 24×7 模拟盘失败')
+      setError(err instanceof Error ? err.message : '加载 24×7 美股模拟盘失败')
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    refreshAll()
+    refreshAll(true)
   }, [])
+
+  const selectedPreset = useMemo(
+    () => presets.find(p => p.id === selectedPresetId) ?? null,
+    [presets, selectedPresetId]
+  )
+
+  const parsedCustomSymbols = useMemo(
+    () =>
+      customSymbolsInput
+        .split(/[,，\s]+/)
+        .map(s => s.trim().toUpperCase())
+        .filter(Boolean),
+    [customSymbolsInput]
+  )
+
+  const configChangedWhileRunning = useMemo(() => {
+    if (!scheduler?.running) return false
+    const serverSyms = (scheduler.custom_symbols ?? []).join(',')
+    const localSyms = parsedCustomSymbols.join(',')
+    return (
+      scheduler.preset_id !== selectedPresetId ||
+      scheduler.rebalance_interval_hours !== rebalanceHours ||
+      scheduler.days !== lookbackDays ||
+      serverSyms !== localSyms
+    )
+  }, [scheduler, selectedPresetId, rebalanceHours, lookbackDays, parsedCustomSymbols])
+
+  const handleStartStrategy = async () => {
+    setError(null)
+    setNotice(null)
+    setRunningStrategy(true)
+    try {
+      const res = await binanceApi.startUsPaperScheduler({
+        preset_id: selectedPresetId,
+        rebalance_interval_hours: rebalanceHours,
+        custom_symbols: parsedCustomSymbols,
+        days: lookbackDays,
+        run_immediately: true,
+      })
+      setScheduler(res.status)
+      setAccount(res.account)
+      const hStr =
+        res.latest_holdings.length > 0
+          ? res.latest_holdings.map(h => `${h.symbol} ${h.weight_pct.toFixed(1)}%`).join('、')
+          : '空仓防御'
+      setNotice(`已启动策略「${res.status.preset_name}」并完成调仓（成交 ${res.fills_count} 笔，当前目标：${hStr}）`)
+      const rec = await binanceApi.reconcileAutoTradeFills()
+      setReconcile(rec)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '启动美股策略模拟失败')
+    } finally {
+      setRunningStrategy(false)
+    }
+  }
+
+  const handleStopStrategy = async () => {
+    setError(null)
+    setNotice(null)
+    setRunningStrategy(true)
+    try {
+      const st = await binanceApi.stopUsPaperScheduler()
+      setScheduler(st)
+      setNotice('已停止美股 24×7 模拟盘自动定时调仓（现有持仓保持不变）')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '停止自动调仓失败')
+    } finally {
+      setRunningStrategy(false)
+    }
+  }
+
+  const handleRunStrategyOnce = async () => {
+    setError(null)
+    setNotice(null)
+    setRunningStrategy(true)
+    try {
+      const res = await binanceApi.runUsPaperStrategyNow({
+        preset_id: selectedPresetId,
+        custom_symbols: parsedCustomSymbols,
+        days: lookbackDays,
+        rebalance: true,
+      })
+      setScheduler(res.status)
+      setAccount(res.account)
+      const hStr =
+        res.latest_holdings.length > 0
+          ? res.latest_holdings.map(h => `${h.symbol} ${h.weight_pct.toFixed(1)}%`).join('、')
+          : '空仓防御'
+      setNotice(`已完成「${res.status.preset_name}」即时信号计算与调仓（成交 ${res.fills_count} 笔，目标：${hStr}）`)
+      const rec = await binanceApi.reconcileAutoTradeFills()
+      setReconcile(rec)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '策略立即调仓失败')
+    } finally {
+      setRunningStrategy(false)
+    }
+  }
 
   const handleOrder = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -126,19 +253,19 @@ export function TokenizedPaperPanel() {
         <div>
           <div className="flex items-center gap-2">
             <Coins className="h-4 w-4 text-accent" />
-            <h2 className="text-sm font-semibold text-foreground">币安 24×7 美股代币化模拟盘 (USDC 碎股 · 买卖价差撮合)</h2>
+            <h2 className="text-sm font-semibold text-foreground">币安 24×7 美股代币化模拟盘 (USDC 碎股 · 自由选策略自动调仓)</h2>
             <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-400">
-              24×7 交易中
+              {scheduler?.running ? '自动策略运行中' : '24×7 交易中'}
             </span>
           </div>
           <p className="mt-1 text-xs text-secondary">
-            实时买一/卖一盘口 + 滑点撮合、零佣金 USDC 碎股结算，可直接接收「回测 → 仓位管理 v2.3」一键调仓并与自动交易日志对账。
+            支持在模拟盘直接自由切换巴比Q轮动（QQQ ↔ BRK.B）等全部内置美股仓位管理策略，一键计算最新信号调仓并开启后台定时运行。
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={refreshAll}
+            onClick={() => refreshAll(false)}
             disabled={loading}
             className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-border bg-base px-3 text-xs text-secondary hover:border-accent/50 hover:text-foreground"
           >
@@ -148,7 +275,7 @@ export function TokenizedPaperPanel() {
           <button
             type="button"
             onClick={handleReset}
-            disabled={submitting}
+            disabled={submitting || runningStrategy}
             className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-border bg-base px-3 text-xs text-secondary hover:border-rose-500/50 hover:text-rose-300"
           >
             <RotateCcw className="h-3.5 w-3.5" />
@@ -168,6 +295,174 @@ export function TokenizedPaperPanel() {
           <span>{notice}</span>
         </div>
       )}
+
+      {/* Strategy Selector & Auto-Run Console (parity with CryptoPaperAndTradePanel) */}
+      <div className="rounded-lg border border-accent/35 bg-accent/5 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot className="h-4 w-4 text-accent" />
+            <span className="text-xs font-semibold text-foreground">美股策略自由选择 & 自动模拟运行控制台</span>
+            {scheduler?.running && (
+              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                运行中 · 每 {scheduler.rebalance_interval_hours}H 自动调仓
+              </span>
+            )}
+          </div>
+          <Link to="/backtest" className="inline-flex items-center gap-1 text-[11px] text-accent hover:underline">
+            前往仓位管理 v2.3 深度调参 <ArrowUpRight className="h-3 w-3" />
+          </Link>
+        </div>
+
+        <div className="grid gap-3 md:grid-cols-12">
+          <label className="block text-xs md:col-span-5">
+            <span className="text-muted">选择美股策略（可自由切换）</span>
+            <select
+              value={selectedPresetId}
+              onChange={e => setSelectedPresetId(e.target.value)}
+              className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
+            >
+              {presets.length === 0 ? (
+                <option value="babiq_qqq_brkb_rotation">巴比Q轮动 (QQQ ↔ BRK.B · 9组Bias多因子轮动)</option>
+              ) : (
+                presets.map(p => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+
+          <label className="block text-xs md:col-span-3">
+            <span className="text-muted">自定义标的覆盖（可选，逗号分隔）</span>
+            <input
+              value={customSymbolsInput}
+              onChange={e => setCustomSymbolsInput(e.target.value)}
+              placeholder="留空用默认，如 QQQ, BRK.B"
+              className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs uppercase text-foreground"
+            />
+          </label>
+
+          <label className="block text-xs md:col-span-2">
+            <span className="text-muted">自动调仓周期</span>
+            <select
+              value={rebalanceHours}
+              onChange={e => setRebalanceHours(Number(e.target.value))}
+              className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
+            >
+              <option value={24}>每 24 小时（每日）</option>
+              <option value={12}>每 12 小时</option>
+              <option value={4}>每 4 小时</option>
+              <option value={1}>每 1 小时</option>
+            </select>
+          </label>
+
+          <label className="block text-xs md:col-span-2">
+            <span className="text-muted">信号回看窗口</span>
+            <select
+              value={lookbackDays}
+              onChange={e => setLookbackDays(Number(e.target.value))}
+              className="mt-1 h-8 w-full rounded border border-border bg-base px-2 text-xs text-foreground"
+            >
+              <option value={180}>180 天</option>
+              <option value={365}>365 天（默认）</option>
+              <option value={730}>730 天（2年）</option>
+            </select>
+          </label>
+        </div>
+
+        {selectedPreset && (
+          <p className="text-[11px] text-secondary">
+            策略说明：{selectedPreset.description}
+          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {!scheduler?.running ? (
+              <button
+                type="button"
+                onClick={handleStartStrategy}
+                disabled={runningStrategy}
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                <Play className="h-3.5 w-3.5" />
+                {runningStrategy ? '计算并启动中…' : '启动策略自动模拟并立即调仓'}
+              </button>
+            ) : configChangedWhileRunning ? (
+              <button
+                type="button"
+                onClick={handleStartStrategy}
+                disabled={runningStrategy}
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn bg-amber-600 px-3.5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                {runningStrategy ? '应用新策略中…' : '应用新策略配置并立即生效'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-medium text-emerald-300"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                运行中（自动定时调仓）
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRunStrategyOnce}
+              disabled={runningStrategy}
+              className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-accent/50 bg-accent/15 px-3 text-xs font-medium text-accent hover:bg-accent/25 disabled:opacity-50"
+            >
+              <Zap className="h-3.5 w-3.5" />
+              {runningStrategy ? '运行中…' : '立即重算并调仓一次'}
+            </button>
+
+            {scheduler?.running && (
+              <button
+                type="button"
+                onClick={handleStopStrategy}
+                disabled={runningStrategy}
+                className="inline-flex h-8 items-center gap-1.5 rounded-btn border border-rose-500/40 bg-rose-500/10 px-3 text-xs font-medium text-rose-300 hover:bg-rose-500/20 disabled:opacity-50"
+              >
+                <Square className="h-3.5 w-3.5" />
+                停止自动运行
+              </button>
+            )}
+          </div>
+
+          <div className="text-[11px] text-muted">
+            上次执行：{fmtUtc(scheduler?.last_run_at)} · 下次执行：{fmtUtc(scheduler?.next_run_at)} · 累计 {scheduler?.run_count ?? 0} 次
+          </div>
+        </div>
+
+        {/* Latest target holdings badges */}
+        {scheduler && (scheduler.last_holdings.length > 0 || scheduler.last_error) && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5 text-xs">
+            <span className="text-[11px] text-muted">最新策略信号目标：</span>
+            {scheduler.last_holdings.length > 0 ? (
+              scheduler.last_holdings.map(h => (
+                <span
+                  key={h.symbol}
+                  className="inline-flex items-center gap-1 rounded bg-surface px-2 py-0.5 text-[11px] font-medium text-foreground border border-border"
+                >
+                  <span className="text-accent">{h.symbol}</span>
+                  <span>{h.weight_pct.toFixed(1)}%</span>
+                  <span className="text-muted">${h.last_price.toFixed(2)}</span>
+                </span>
+              ))
+            ) : (
+              <span className="text-[11px] text-amber-300">空仓观望 (0%)</span>
+            )}
+            {scheduler.last_error && (
+              <span className="text-[11px] text-rose-300">最近报错：{scheduler.last_error}</span>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* 4 KPI Cards */}
       {account && (
@@ -291,7 +586,7 @@ export function TokenizedPaperPanel() {
             <p className="text-xs text-muted">正在加载对账状态…</p>
           )}
           <p className="mt-2.5 text-[11px] text-muted">
-            可在「回测 → 仓位管理 v2.3」运行回测后点击「一键同步到 24×7 模拟盘」，自动完成先卖后买调仓闭环。
+            可直接在上方切换美股策略一键调仓，或前往「回测 → 仓位管理 v2.3」自定义子策略池后同步。
           </p>
         </div>
       </div>
@@ -300,7 +595,7 @@ export function TokenizedPaperPanel() {
       <div className="rounded-lg border border-border bg-surface p-4">
         <h3 className="mb-2.5 text-xs font-semibold text-foreground">当前 24×7 美股代币持仓</h3>
         {!account || account.positions.length === 0 ? (
-          <p className="text-xs text-muted">暂无持仓。可在上方快捷下单，或在「回测 → 仓位管理 v2.3」点击一键同步模拟盘。</p>
+          <p className="text-xs text-muted">暂无持仓。可在上方直接选择策略并点击「启动策略自动模拟并立即调仓」，或手动碎股下单。</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[720px] text-left text-xs">
@@ -354,6 +649,41 @@ export function TokenizedPaperPanel() {
           </div>
         )}
       </div>
+
+      {/* Scheduler Recent Logs */}
+      {scheduler && scheduler.recent_logs.length > 0 && (
+        <div className="rounded-lg border border-border bg-surface p-4">
+          <h3 className="mb-2.5 text-xs font-semibold text-foreground">美股策略自动运行日志（最近 {scheduler.recent_logs.length} 次）</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[640px] text-left text-xs">
+              <thead className="border-b border-border text-[11px] text-muted">
+                <tr>
+                  <th className="pb-2">时间 (UTC)</th>
+                  <th className="pb-2">触发方式</th>
+                  <th className="pb-2">策略</th>
+                  <th className="pb-2">状态</th>
+                  <th className="pb-2">成交笔数</th>
+                  <th className="pb-2">目标持仓 / 摘要</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/50">
+                {scheduler.recent_logs.slice(0, 10).map((log, i) => (
+                  <tr key={`${log.timestamp}-${i}`}>
+                    <td className="py-1.5 text-secondary">{fmtUtc(log.timestamp)}</td>
+                    <td className="py-1.5 text-secondary">{log.trigger}</td>
+                    <td className="py-1.5 font-medium text-foreground">{log.preset_name}</td>
+                    <td className={`py-1.5 font-medium ${log.status === 'ok' ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {log.status === 'ok' ? '成功' : '失败'}
+                    </td>
+                    <td className="py-1.5 text-foreground">{log.fills_count}</td>
+                    <td className="py-1.5 text-secondary">{log.summary}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {/* Trade Ledger */}
       <div className="rounded-lg border border-border bg-surface p-4">

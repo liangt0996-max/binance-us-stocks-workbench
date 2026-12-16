@@ -908,3 +908,47 @@ def test_position_mgmt_custom_date_range_and_no_lookahead_bfill():
     late_info = next(x for x in audit["symbols_detail"] if x["symbol"] == "LATE")
     assert late_info["missing_days"] > 0
     assert any("LATE" in w for w in audit["warnings"])
+
+
+def test_us_paper_scheduler_strategy_switching(monkeypatch, tmp_path):
+    """Verify 24x7 US tokenized paper supports free strategy switching, immediate rebalance, and scheduler start/stop."""
+    from app.binance_equity import us_paper_scheduler as ups
+
+    monkeypatch.setattr(ups, "_STATE_PATH", tmp_path / "us_paper_scheduler.json")
+
+    def fake_bt(**kwargs):
+        pos = kwargs.get("position_strategy")
+        if pos == "MultiRotationStrategy":
+            holdings = [{"symbol": "BRK.B", "token_symbol": "BRKBB", "weight_pct": 100.0, "target_usdc": 10000.0, "last_price": 560.0}]
+        else:
+            holdings = [{"symbol": "NVDA", "token_symbol": "NVDAX", "weight_pct": 50.0, "target_usdc": 5000.0, "last_price": 140.0}]
+        return {
+            "latest_holdings": holdings,
+            "metrics": {"total_return_pct": 12.5, "annual_return_pct": 12.5, "max_drawdown_pct": -8.0, "sharpe_ratio": 1.1},
+        }
+
+    def fake_rebalance(targets, reason="test"):
+        return {
+            "status": "ok",
+            "fills_count": len(targets),
+            "fills": [],
+            "account": {"cash_usdc": 0.0, "positions": [{"symbol": t["symbol"], "weight_pct": t["weight_pct"]} for t in targets]},
+        }
+
+    monkeypatch.setattr(ups, "run_position_mgmt_backtest", fake_bt)
+    monkeypatch.setattr(ups, "rebalance_tokenized_paper", fake_rebalance)
+
+    r1 = ups.start_us_paper_scheduler(preset_id="babiq_qqq_brkb_rotation", rebalance_interval_hours=24, run_immediately=True)
+    assert r1["status"]["running"] is True
+    assert r1["status"]["preset_id"] == "babiq_qqq_brkb_rotation"
+    assert r1["fills_count"] == 1
+    assert r1["latest_holdings"][0]["symbol"] == "BRK.B"
+
+    r2 = ups.run_us_paper_strategy_once(preset_id="us_rotation_momentum", custom_symbols=["NVDA", "QQQ"], rebalance=True)
+    assert r2["status"]["preset_id"] == "us_rotation_momentum"
+    assert r2["status"]["custom_symbols"] == ["NVDA", "QQQ"]
+    assert r2["latest_holdings"][0]["symbol"] == "NVDA"
+
+    stopped = ups.stop_us_paper_scheduler()
+    assert stopped["running"] is False
+    assert stopped["run_count"] == 2

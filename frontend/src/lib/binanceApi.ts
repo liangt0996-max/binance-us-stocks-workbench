@@ -472,6 +472,33 @@ export const binanceApi = {
     }),
   reconcileAutoTradeFills: () =>
     binanceFetch<AutoTradeReconcileResponse>('/api/binance/auto-trade/reconcile'),
+  getUsPaperSchedulerStatus: () =>
+    binanceFetch<UsPaperSchedulerStatus>('/api/binance/paper/scheduler/status'),
+  startUsPaperScheduler: (body: {
+    preset_id: string
+    rebalance_interval_hours?: number
+    custom_symbols?: string[] | string
+    days?: number
+    run_immediately?: boolean
+  }) =>
+    binanceFetch<UsPaperRunResult>('/api/binance/paper/scheduler/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  stopUsPaperScheduler: () =>
+    binanceFetch<UsPaperSchedulerStatus>('/api/binance/paper/scheduler/stop', {
+      method: 'POST',
+    }),
+  runUsPaperStrategyNow: (body: {
+    preset_id: string
+    custom_symbols?: string[] | string
+    days?: number
+    rebalance?: boolean
+  }) =>
+    binanceFetch<UsPaperRunResult>('/api/binance/paper/scheduler/run-now', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 }
 
 export interface AutoTradeConfig {
@@ -976,4 +1003,53 @@ export interface AutoTradeReconcileResponse {
     client_order_id: string
     reconcile_status: string
   }>
+}
+
+export interface UsPaperHoldingSignal {
+  symbol: string
+  token_symbol: string
+  weight_pct: number
+  target_usdc: number
+  last_price: number
+  trading_hours?: string
+  quote_asset?: string
+}
+
+export interface UsPaperSchedulerLog {
+  timestamp: string
+  trigger: string
+  preset_id: string
+  preset_name: string
+  status: 'ok' | 'error'
+  fills_count: number
+  summary: string
+}
+
+export interface UsPaperSchedulerStatus {
+  running: boolean
+  preset_id: string
+  preset_name: string
+  rebalance_interval_hours: number
+  custom_symbols: string[]
+  days: number
+  last_run_at: string | null
+  next_run_at: string | null
+  last_error: string | null
+  last_fills_count: number
+  last_holdings: UsPaperHoldingSignal[]
+  last_metrics: {
+    total_return_pct?: number | null
+    annual_return_pct?: number | null
+    max_drawdown_pct?: number | null
+    sharpe_ratio?: number | null
+  } | null
+  run_count: number
+  recent_logs: UsPaperSchedulerLog[]
+}
+
+export interface UsPaperRunResult {
+  status: UsPaperSchedulerStatus
+  account: TokenizedPaperAccount
+  latest_holdings: UsPaperHoldingSignal[]
+  fills_count: number
 }
