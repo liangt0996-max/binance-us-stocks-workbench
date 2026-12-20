@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { AutoStockSelectorPanel } from '@/components/binance/AutoStockSelectorPanel'
 import {
   ArrowUpRight,
   Bot,
@@ -295,6 +296,9 @@ export function TokenizedPaperPanel() {
           <span>{notice}</span>
         </div>
       )}
+
+      {/* Aura 479 池全自动选股 + SEC 排雷 + 一键同步模拟盘 */}
+      <AutoStockSelectorPanel onSynced={() => void refreshAll(false)} />
 
       {/* Strategy Selector & Auto-Run Console (parity with CryptoPaperAndTradePanel) */}
       <div className="rounded-lg border border-accent/35 bg-accent/5 p-4 space-y-3">

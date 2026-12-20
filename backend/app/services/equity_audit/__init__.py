@@ -6,6 +6,7 @@ Zero modifications to backend/frameworks/. Pure Python standard library + SQLite
 from __future__ import annotations
 
 from app.services.equity_audit.adjclose_guard import AdjCloseGuard, DriftReport
+from app.services.equity_audit.auto_selector import AutoStockSelector, SelectedStock
 from app.services.equity_audit.evidence_receipt import (
     EvidenceReceipt,
     EvidenceReceiptStore,
@@ -31,6 +32,8 @@ from app.services.equity_audit.veto_gate import (
 
 __all__ = [
     "AdjCloseGuard",
+    "AutoStockSelector",
+    "SelectedStock",
     "DriftReport",
     "EvidenceReceipt",
     "EvidenceReceiptStore",

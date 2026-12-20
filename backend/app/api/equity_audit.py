@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.config import settings
 from app.services.equity_audit import (
     AdjCloseGuard,
+    AutoStockSelector,
     EvidenceReceipt,
     EvidenceReceiptStore,
     OndoLiquidityChecker,
@@ -190,3 +191,69 @@ def equity_audit_list_receipts(ticker: str | None = None, limit: int = 100) -> d
     _, receipts, _ = get_audit_components()
     rows = receipts.list_receipts(ticker=ticker, limit=min(max(limit, 1), 500))
     return {"count": len(rows), "items": [r.to_dict() for r in rows]}
+
+
+class AutoSelectRequest(BaseModel):
+    top_n: int = Field(default=8, ge=1, le=30)
+    kind_filter: str = Field(default="ALL", pattern="^(ALL|股票|基金)$")
+    cash_reserve_pct: float = Field(default=15.0, ge=0.0, le=90.0)
+    max_single_weight_pct: float = Field(default=20.0, ge=2.0, le=50.0)
+    min_price: float = Field(default=5.0, ge=0.0)
+    run_sec_scan: bool = False
+    check_ondo_liquidity: bool = False
+    notional_usdt: float = Field(default=1000.0, gt=0)
+    as_of_day: str | None = None
+
+
+class AutoSelectSyncPaperRequest(AutoSelectRequest):
+    reason: str = "aura_auto_select"
+
+
+@router.post("/auto-select")
+def equity_audit_auto_select(req: AutoSelectRequest) -> dict[str, Any]:
+    _, _, gate = get_audit_components()
+    selector = AutoStockSelector(veto_gate=gate)
+    try:
+        return selector.select_portfolio(
+            top_n=req.top_n,
+            kind_filter=req.kind_filter,
+            cash_reserve_pct=req.cash_reserve_pct,
+            max_single_weight_pct=req.max_single_weight_pct,
+            min_price=req.min_price,
+            run_sec_scan=req.run_sec_scan,
+            check_ondo_liquidity=req.check_ondo_liquidity,
+            notional_usdt=req.notional_usdt,
+            as_of_day=req.as_of_day,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/auto-select/sync-paper")
+def equity_audit_auto_select_sync_paper(req: AutoSelectSyncPaperRequest) -> dict[str, Any]:
+    from app.binance_equity.tokenized_paper import rebalance_tokenized_paper
+
+    _, _, gate = get_audit_components()
+    selector = AutoStockSelector(veto_gate=gate)
+    try:
+        selection = selector.select_portfolio(
+            top_n=req.top_n,
+            kind_filter=req.kind_filter,
+            cash_reserve_pct=req.cash_reserve_pct,
+            max_single_weight_pct=req.max_single_weight_pct,
+            min_price=req.min_price,
+            run_sec_scan=req.run_sec_scan,
+            check_ondo_liquidity=req.check_ondo_liquidity,
+            notional_usdt=req.notional_usdt,
+            as_of_day=req.as_of_day,
+        )
+        rebalance_result = rebalance_tokenized_paper(
+            targets=selection["paper_targets"],
+            reason=req.reason,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "selection": selection,
+        "rebalance": rebalance_result,
+    }
