@@ -32,6 +32,18 @@ export interface PinePlotOutput {
   values: Array<number | null>
 }
 
+export interface PineCandleOutput {
+  title: string
+  mode: 'candle' | 'bar'
+  open: Array<number | null>
+  high: Array<number | null>
+  low: Array<number | null>
+  close: Array<number | null>
+  bodyColors: Array<string | null>
+  wickColors: Array<string | null>
+  borderColors: Array<string | null>
+}
+
 export interface PineFillOutput {
   title?: string
   valuesA: Array<number | null>
@@ -106,11 +118,13 @@ export interface PineEvalResult {
   title: string
   overlay: boolean
   plots: PinePlotOutput[]
+  candles?: PineCandleOutput[]
   fills?: PineFillOutput[]
   boxes?: PineBoxOutput[]
   lines?: PineLineOutput[]
   labels?: PineLabelOutput[]
   hud?: PineHudTable
+  headerSummary?: string
   hlines: PineHlineOutput[]
   shapes: PineShapeOutput[]
   warnings?: string[]
@@ -1127,6 +1141,557 @@ function evaluateAiAgentLens(
   }
 }
 
+
+/**
+ * Full-fidelity TradingView-parity runtime for Adaptive RSI Zones + Divergence
+ * (我的自适应RSI区域 + 背离 / RS背离).
+ * Reads all input.*() parameters directly from script.code and renders:
+ * - Adaptive RSI OHLC candlesticks / bars / line with OB/OS extreme coloring
+ * - 4 adaptive tanh zone bands (超买/阻力/支撑/超卖) + center 50 line
+ * - Optional Logit RSI MA & Bollinger Bands
+ * - Confirmed pivotlow / pivothigh regular bull & bear divergences with filter
+ * - Divergence trendlines (line.new) and 买/卖 speech-bubble labels (label.new)
+ */
+function evaluateAdaptiveRsiZones(
+  script: PineScriptItem,
+  bars: OhlcvBar[],
+): PineEvalResult {
+  const n = bars.length
+  const code = script.code
+
+  const readInt = (varName: string, def: number): number => {
+    const m = code.match(new RegExp(`\\b${varName}\\s*=\\s*input\\.int\\(\\s*(-?\\d+)`))
+    return m ? parseInt(m[1], 10) : def
+  }
+  const readFloat = (varName: string, def: number): number => {
+    const m = code.match(new RegExp(`\\b${varName}\\s*=\\s*input\\.float\\(\\s*(-?\\d+(?:\\.\\d+)?)`))
+    return m ? parseFloat(m[1]) : def
+  }
+  const readBool = (varName: string, def: boolean): boolean => {
+    const m = code.match(new RegExp(`\\b${varName}\\s*=\\s*input\\.bool\\(\\s*(true|false)`))
+    return m ? m[1] === 'true' : def
+  }
+  const readStr = (varName: string, def: string): string => {
+    const m = code.match(new RegExp(`\\b${varName}\\s*=\\s*input\\.string\\(\\s*["']([^"']*)["']`))
+    return m ? m[1] : def
+  }
+  const readCol = (varName: string, def: string): string => {
+    const m = code.match(new RegExp(`\\b${varName}\\s*=\\s*input\\.color\\(([^,)]+(?:\\([^)]*\\))?)`))
+    return m ? resolveColor(m[1].trim(), {}, def) : def
+  }
+
+  const shortTitleM = code.match(/shorttitle\s*=\s*["']([^"']+)["']/)
+  const titleM = code.match(/indicator\([^)]*title\s*=\s*["']([^"']+)["']/)
+  const title = shortTitleM?.[1] || titleM?.[1] || script.name || 'RS背离'
+
+  const Length = Math.max(2, readInt('Length', 14))
+  const RSIType = readStr('RSIType', '蜡烛')
+  const colorRSI = readCol('color_RSI', '#787B86')
+
+  const isLine = RSIType === '线'
+  const isBar = RSIType === '柱'
+
+  const SupRes = readBool('SupRes', true)
+  const colorSR = readCol('color_SR', 'rgba(120, 123, 134, 0.50)')
+  const OO = readBool('OO', true)
+  const colorR = readCol('color_R', '#D92323')
+  const colorG = readCol('color_G', '#33A645')
+  const OO_coloring = readBool('OO_coloring', true)
+  const colorGI = readCol('color_GI', '#33E643')
+  const colorRI = readCol('color_RI', '#F22738')
+
+  const rsiSourceInput = readStr('rsiSourceInput', '收盘价')
+  const maTypeInput = readStr('maTypeInput', '无')
+  const maLengthInput = Math.max(1, readInt('maLengthInput', 21))
+  const colorLMA = readCol('color_LMA', '#F2BD1D')
+  const bbMultInput = readFloat('bbMultInput', 2.0)
+  const colorLBB = readCol('color_LBB', '#F27405')
+  const isBB = maTypeInput === 'SMA + 布林带'
+  const enableMA = maTypeInput !== '无'
+
+  const showDivLines = readBool('showDivLines', true)
+  const showSignals = readBool('showSignals', true)
+  const pivotLeft = Math.max(1, readInt('pivotLeft', 5))
+  const pivotRight = Math.max(1, readInt('pivotRight', 5))
+  const divRsiSource = readStr('divRsiSource', 'RSI影线')
+  const signalFilter = readStr('signalFilter', '支撑 / 阻力过滤')
+  const maxPivotGap = Math.max(5, readInt('maxPivotGap', 80))
+  const bullDivColor = readCol('bullDivColor', '#00E676')
+  const bearDivColor = readCol('bearDivColor', '#FF5252')
+  const buyText = readStr('buyText', '买')
+  const sellText = readStr('sellText', '卖')
+
+  const hexToRgbaLocal = (col: string, tvTransp: number): string => {
+    const alpha = Math.max(0, Math.min(1, (100 - tvTransp) / 100))
+    const rgbaM = col.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i)
+    if (rgbaM) return `rgba(${rgbaM[1]}, ${rgbaM[2]}, ${rgbaM[3]}, ${alpha.toFixed(3)})`
+    const hex = col.replace('#', '')
+    if (hex.length === 6) {
+      const r = parseInt(hex.slice(0, 2), 16)
+      const g = parseInt(hex.slice(2, 4), 16)
+      const b = parseInt(hex.slice(4, 6), 16)
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`
+    }
+    return col
+  }
+
+  // Exact TradingView ta.rma (Wilder's moving average)
+  const rma = (src: Array<number | null>, len: number): Array<number | null> => {
+    const out: Array<number | null> = new Array(n).fill(null)
+    let sum = 0
+    let count = 0
+    let prev: number | null = null
+    for (let i = 0; i < n; i++) {
+      const v = src[i]
+      if (v == null || !Number.isFinite(v)) continue
+      if (prev == null) {
+        sum += v
+        count++
+        if (count === len) {
+          prev = sum / len
+          out[i] = prev
+        }
+      } else {
+        prev = (prev * (len - 1) + v) / len
+        out[i] = prev
+      }
+    }
+    return out
+  }
+
+  const closes = bars.map(b => b.close)
+  const opens = bars.map(b => b.open)
+  const highs = bars.map(b => b.high)
+  const lows = bars.map(b => b.low)
+  const vols = bars.map(b => b.volume)
+
+  const SF = 1.0 / Length
+  const invSqrtLenm1 = 1.0 / Math.pow(Length - 1.0, 0.5)
+  const halfRange = 50.0
+  const eps = 1e-10
+
+  const absDiff = closes.map((c, i) => Math.abs(c - (i > 0 ? closes[i - 1] : c)))
+  const middle = rma(closes, Length)
+  const ccVol = rma(absDiff, Length)
+
+  const myRSI: Array<number | null> = new Array(n).fill(null)
+  const rsiO: Array<number | null> = new Array(n).fill(null)
+  const rsiH: Array<number | null> = new Array(n).fill(null)
+  const rsiL: Array<number | null> = new Array(n).fill(null)
+
+  for (let i = 0; i < n; i++) {
+    const prevClose = i > 0 ? closes[i - 1] : closes[i]
+    const midC = middle[i]
+    const volC = ccVol[i]
+    if (midC == null || volC == null) continue
+    const midPrev = (i > 0 && middle[i - 1] != null) ? middle[i - 1]! : closes[i]
+    const volPrev = (i > 0 && ccVol[i - 1] != null) ? ccVol[i - 1]! : Math.abs(closes[i] - prevClose)
+
+    const midO = (1 - SF) * midPrev + SF * opens[i]
+    const midH = (1 - SF) * midPrev + SF * highs[i]
+    const midL = (1 - SF) * midPrev + SF * lows[i]
+
+    const volO = (1 - SF) * volPrev + SF * Math.abs(opens[i] - prevClose)
+    const volH = (1 - SF) * volPrev + SF * Math.abs(highs[i] - prevClose)
+    const volL = (1 - SF) * volPrev + SF * Math.abs(lows[i] - prevClose)
+
+    const denC = Math.max(volC, eps) * (Length - 1.0)
+    const denO = Math.max(volO, eps) * (Length - 1.0)
+    const denH = Math.max(volH, eps) * (Length - 1.0)
+    const denL = Math.max(volL, eps) * (Length - 1.0)
+
+    myRSI[i] = halfRange + halfRange * ((closes[i] - midC) / denC)
+    rsiO[i] = halfRange + halfRange * ((opens[i] - midO) / denO)
+    rsiH[i] = halfRange + halfRange * ((highs[i] - midH) / denH)
+    rsiL[i] = halfRange + halfRange * ((lows[i] - midL) / denL)
+  }
+
+  // Adaptive zone thresholds
+  const bodyThreshold = Math.sqrt((5.0 - Math.sqrt(17.0)) / 2.0)
+  const tailThreshold = Math.sqrt((5.0 + Math.sqrt(17.0)) / 2.0)
+  const breakoutThreshold = 1.0
+  const reversalThreshold = Math.sqrt(3.0)
+  const tanhFn = (x: number) => {
+    const ex = Math.exp(2.0 * x)
+    return (ex - 1.0) / (ex + 1.0)
+  }
+  const distFrom50 = (z: number) => halfRange * tanhFn(z * invSqrtLenm1)
+
+  const Z_ins = distFrom50(bodyThreshold)
+  const Z_out = distFrom50(breakoutThreshold)
+  const OO_ins = distFrom50(reversalThreshold)
+  const OO_out = distFrom50(tailThreshold)
+
+  const resTop = 50.0 + Z_out
+  const resBottom = 50.0 + Z_ins
+  const supTop = 50.0 - Z_ins
+  const supBottom = 50.0 - Z_out
+  const obTop = 50.0 + OO_out
+  const obBottom = 50.0 + OO_ins
+  const osTop = 50.0 - OO_ins
+  const osBottom = 50.0 - OO_out
+
+  // Logit transform & optional MA / BB smoothing
+  const logitTransform = (x: number | null): number | null => {
+    if (x == null || !Number.isFinite(x)) return null
+    const xc = Math.min(Math.max(x, eps), 100.0 - eps)
+    return Math.log(xc / (100.0 - xc))
+  }
+  const invLogit = (x: number | null): number | null => {
+    if (x == null || !Number.isFinite(x)) return null
+    if (x > 50) return 100.0
+    if (x < -50) return 0.0
+    const ex = Math.exp(x)
+    return (100.0 * ex) / (1.0 + ex)
+  }
+
+  const smoothingLMA: Array<number | null> = new Array(n).fill(null)
+  const lmaUpperBB: Array<number | null> = new Array(n).fill(null)
+  const lmaLowerBB: Array<number | null> = new Array(n).fill(null)
+
+  if (enableMA) {
+    const srcLogit: Array<number | null> = new Array(n).fill(null)
+    for (let i = 0; i < n; i++) {
+      const lc = logitTransform(myRSI[i])
+      const lh = logitTransform(rsiH[i])
+      const ll = logitTransform(rsiL[i])
+      if (rsiSourceInput === '收盘价') srcLogit[i] = lc
+      else if (rsiSourceInput === '(高 + 低) / 2') srcLogit[i] = lh != null && ll != null ? (lh + ll) / 2 : null
+      else if (rsiSourceInput === '(高 + 低 + 收) / 3') srcLogit[i] = lh != null && ll != null && lc != null ? (lh + ll + lc) / 3 : null
+      else srcLogit[i] = lh != null && ll != null && lc != null ? (lh + ll + lc + lc) / 4 : null
+    }
+
+    const smaNull = (arr: Array<number | null>, len: number) => {
+      const out: Array<number | null> = new Array(n).fill(null)
+      for (let i = len - 1; i < n; i++) {
+        let s = 0
+        let ok = true
+        for (let j = i - len + 1; j <= i; j++) {
+          if (arr[j] == null) { ok = false; break }
+          s += arr[j]!
+        }
+        if (ok) out[i] = s / len
+      }
+      return out
+    }
+    const emaNull = (arr: Array<number | null>, len: number) => {
+      const out: Array<number | null> = new Array(n).fill(null)
+      const k = 2 / (len + 1)
+      let prev: number | null = null
+      for (let i = 0; i < n; i++) {
+        const v = arr[i]
+        if (v == null) continue
+        prev = prev == null ? v : v * k + prev * (1 - k)
+        out[i] = prev
+      }
+      return out
+    }
+    const wmaNull = (arr: Array<number | null>, len: number) => {
+      const out: Array<number | null> = new Array(n).fill(null)
+      const denom = (len * (len + 1)) / 2
+      for (let i = len - 1; i < n; i++) {
+        let s = 0
+        let ok = true
+        for (let j = 0; j < len; j++) {
+          const v = arr[i - len + 1 + j]
+          if (v == null) { ok = false; break }
+          s += v * (j + 1)
+        }
+        if (ok) out[i] = s / denom
+      }
+      return out
+    }
+    const vwmaNull = (arr: Array<number | null>, len: number) => {
+      const out: Array<number | null> = new Array(n).fill(null)
+      for (let i = len - 1; i < n; i++) {
+        let s = 0
+        let vs = 0
+        let ok = true
+        for (let j = i - len + 1; j <= i; j++) {
+          if (arr[j] == null) { ok = false; break }
+          s += arr[j]! * vols[j]
+          vs += vols[j]
+        }
+        if (ok && vs > 0) out[i] = s / vs
+      }
+      return out
+    }
+
+    let lma: Array<number | null> = new Array(n).fill(null)
+    if (maTypeInput === 'SMA' || maTypeInput === 'SMA + 布林带') lma = smaNull(srcLogit, maLengthInput)
+    else if (maTypeInput === 'EMA') lma = emaNull(srcLogit, maLengthInput)
+    else if (maTypeInput === 'SMMA (RMA)') lma = rma(srcLogit, maLengthInput)
+    else if (maTypeInput === 'WMA') lma = wmaNull(srcLogit, maLengthInput)
+    else if (maTypeInput === 'VWMA') lma = vwmaNull(srcLogit, maLengthInput)
+
+    for (let i = 0; i < n; i++) {
+      smoothingLMA[i] = invLogit(lma[i])
+      if (isBB && lma[i] != null && i >= maLengthInput - 1) {
+        let sq = 0
+        let ok = true
+        for (let j = i - maLengthInput + 1; j <= i; j++) {
+          if (srcLogit[j] == null) { ok = false; break }
+          const d = srcLogit[j]! - lma[i]!
+          sq += d * d
+        }
+        if (ok) {
+          const sd = Math.sqrt(sq / maLengthInput)
+          lmaUpperBB[i] = invLogit(lma[i]! + bbMultInput * sd)
+          lmaLowerBB[i] = invLogit(lma[i]! - bbMultInput * sd)
+        }
+      }
+    }
+  }
+
+  // Fills for 4 adaptive zones
+  const fills: PineFillOutput[] = []
+  const constArr = (v: number) => new Array<number | null>(n).fill(v)
+  if (OO) {
+    fills.push({
+      title: '超买区域',
+      valuesA: constArr(obTop),
+      valuesB: constArr(obBottom),
+      colors: new Array(n).fill(hexToRgbaLocal(colorG, 85)),
+    })
+    fills.push({
+      title: '超卖区域',
+      valuesA: constArr(osTop),
+      valuesB: constArr(osBottom),
+      colors: new Array(n).fill(hexToRgbaLocal(colorR, 85)),
+    })
+  }
+  if (SupRes) {
+    fills.push({
+      title: '阻力区域',
+      valuesA: constArr(resTop),
+      valuesB: constArr(resBottom),
+      colors: new Array(n).fill(colorSR),
+    })
+    fills.push({
+      title: '支撑区域',
+      valuesA: constArr(supTop),
+      valuesB: constArr(supBottom),
+      colors: new Array(n).fill(colorSR),
+    })
+  }
+
+  // Plots & Candles
+  const plots: PinePlotOutput[] = []
+  const candles: PineCandleOutput[] = []
+
+  // Center 50 line
+  plots.push({
+    title: '中轴50',
+    color: hexToRgbaLocal(colorRSI, 50),
+    lineWidth: 1,
+    style: 'line',
+    values: constArr(50),
+  })
+
+  if (isLine) {
+    plots.push({
+      title: 'RSI线',
+      color: hexToRgbaLocal(colorRSI, 25),
+      lineWidth: 2,
+      style: 'line',
+      values: myRSI,
+    })
+    if (OO_coloring) {
+      const obDots = myRSI.map(v => (v != null && v > obBottom ? v : null))
+      const osDots = myRSI.map(v => (v != null && v < osTop ? v : null))
+      plots.push({ title: '超买圆点', color: colorRI, lineWidth: 2.5, style: 'circles', values: obDots })
+      plots.push({ title: '超卖圆点', color: colorGI, lineWidth: 2.5, style: 'circles', values: osDots })
+    }
+  } else {
+    const bodyColors: Array<string | null> = new Array(n).fill(null)
+    const borderColors: Array<string | null> = new Array(n).fill(null)
+    for (let i = 0; i < n; i++) {
+      const c = myRSI[i]
+      const o = rsiO[i]
+      const h = rsiH[i]
+      const l = rsiL[i]
+      if (c == null || o == null || h == null || l == null) continue
+      const isUp = c > o
+      const opacityCandle = isUp ? 90 : 10
+      const isOB = i >= Length && h > obBottom
+      const isOS = i >= Length && l < osTop
+      const baseCol = !OO_coloring ? colorRSI : isOB ? colorRI : isOS ? colorGI : colorRSI
+      bodyColors[i] = hexToRgbaLocal(baseCol, opacityCandle)
+      borderColors[i] = hexToRgbaLocal(baseCol, 0)
+    }
+    candles.push({
+      title: isBar ? 'RSI柱' : 'RSI蜡烛',
+      mode: isBar ? 'bar' : 'candle',
+      open: rsiO,
+      high: rsiH,
+      low: rsiL,
+      close: myRSI,
+      bodyColors,
+      wickColors: borderColors,
+      borderColors,
+    })
+  }
+
+  if (enableMA) {
+    plots.push({ title: 'Logit RSI均线', color: colorLMA, lineWidth: 2, style: 'line', values: smoothingLMA })
+    if (isBB) {
+      plots.push({ title: 'Logit RSI布林带上轨', color: colorLBB, lineWidth: 1.2, style: 'line', values: lmaUpperBB })
+      plots.push({ title: 'Logit RSI布林带下轨', color: colorLBB, lineWidth: 1.2, style: 'line', values: lmaLowerBB })
+    }
+  }
+
+  // Exact ta.pivotlow / ta.pivothigh + divergence detection
+  const rsiLowDiv = divRsiSource === 'RSI影线' ? rsiL : myRSI
+  const rsiHighDiv = divRsiSource === 'RSI影线' ? rsiH : myRSI
+
+  const lines: PineLineOutput[] = []
+  const labels: PineLabelOutput[] = []
+
+  let prevLowPrice: number | null = null
+  let prevLowRSI: number | null = null
+  let prevLowBar: number | null = null
+
+  let prevHighPrice: number | null = null
+  let prevHighRSI: number | null = null
+  let prevHighBar: number | null = null
+
+  for (let i = pivotLeft + pivotRight; i < n; i++) {
+    const pIdx = i - pivotRight
+
+    // Check pivotlow(low, pivotLeft, pivotRight)
+    let isPivotLow = true
+    const pLow = lows[pIdx]
+    for (let j = pIdx - pivotLeft; j <= pIdx + pivotRight; j++) {
+      if (j === pIdx) continue
+      if (j < pIdx && lows[j] < pLow) { isPivotLow = false; break }
+      if (j > pIdx && lows[j] <= pLow) { isPivotLow = false; break }
+    }
+
+    // Check pivothigh(high, pivotLeft, pivotRight)
+    let isPivotHigh = true
+    const pHigh = highs[pIdx]
+    for (let j = pIdx - pivotLeft; j <= pIdx + pivotRight; j++) {
+      if (j === pIdx) continue
+      if (j < pIdx && highs[j] > pHigh) { isPivotHigh = false; break }
+      if (j > pIdx && highs[j] >= pHigh) { isPivotHigh = false; break }
+    }
+
+    const currLowRSI = rsiLowDiv[pIdx]
+    const currHighRSI = rsiHighDiv[pIdx]
+
+    if (isPivotLow && currLowRSI != null) {
+      const bullZoneOK =
+        signalFilter === '不过滤'
+          ? true
+          : signalFilter === '支撑 / 阻力过滤'
+            ? currLowRSI <= supTop
+            : currLowRSI <= osTop
+      const lowGapOK =
+        prevLowBar != null && pIdx > prevLowBar && pIdx - prevLowBar <= maxPivotGap
+      const bullDiv =
+        lowGapOK &&
+        prevLowPrice != null &&
+        prevLowRSI != null &&
+        pLow < prevLowPrice &&
+        currLowRSI > prevLowRSI &&
+        bullZoneOK
+
+      if (bullDiv) {
+        if (showDivLines) {
+          lines.push({
+            x1: prevLowBar!,
+            y1: prevLowRSI!,
+            x2: pIdx,
+            y2: currLowRSI,
+            color: bullDivColor,
+            width: 2,
+          })
+        }
+        if (showSignals) {
+          labels.push({
+            index: pIdx,
+            price: currLowRSI,
+            text: buyText,
+            bgColor: bullDivColor,
+            textColor: '#000000',
+            style: 'up',
+          })
+        }
+      }
+
+      prevLowPrice = pLow
+      prevLowRSI = currLowRSI
+      prevLowBar = pIdx
+    }
+
+    if (isPivotHigh && currHighRSI != null) {
+      const bearZoneOK =
+        signalFilter === '不过滤'
+          ? true
+          : signalFilter === '支撑 / 阻力过滤'
+            ? currHighRSI >= resBottom
+            : currHighRSI >= obBottom
+      const highGapOK =
+        prevHighBar != null && pIdx > prevHighBar && pIdx - prevHighBar <= maxPivotGap
+      const bearDiv =
+        highGapOK &&
+        prevHighPrice != null &&
+        prevHighRSI != null &&
+        pHigh > prevHighPrice &&
+        currHighRSI < prevHighRSI &&
+        bearZoneOK
+
+      if (bearDiv) {
+        if (showDivLines) {
+          lines.push({
+            x1: prevHighBar!,
+            y1: prevHighRSI!,
+            x2: pIdx,
+            y2: currHighRSI,
+            color: bearDivColor,
+            width: 2,
+          })
+        }
+        if (showSignals) {
+          labels.push({
+            index: pIdx,
+            price: currHighRSI,
+            text: sellText,
+            bgColor: bearDivColor,
+            textColor: '#FFFFFF',
+            style: 'down',
+          })
+        }
+      }
+
+      prevHighPrice = pHigh
+      prevHighRSI = currHighRSI
+      prevHighBar = pIdx
+    }
+  }
+
+  const lastO = rsiO[n - 1]
+  const lastH = rsiH[n - 1]
+  const lastL = rsiL[n - 1]
+  const lastC = myRSI[n - 1]
+  const fmt2 = (v: number | null) => (v != null ? v.toFixed(2) : '--')
+  const headerSummary = `${title} ${Length} ${RSIType} ${rsiSourceInput} ${maTypeInput} ${pivotLeft} ${pivotRight} ${divRsiSource} ${signalFilter}  ${fmt2(lastO)}  ${fmt2(lastH)}  ${fmt2(lastL)}  ${fmt2(lastC)}  50.00`
+
+  return {
+    scriptId: script.id,
+    title,
+    overlay: false,
+    plots,
+    candles: candles.length > 0 ? candles : undefined,
+    fills: fills.length > 0 ? fills : undefined,
+    lines: lines.length > 0 ? lines : undefined,
+    labels: labels.length > 0 ? labels : undefined,
+    headerSummary,
+    hlines: [],
+    shapes: [],
+  }
+}
+
 export function evaluatePineScript(
   script: PineScriptItem,
   bars: OhlcvBar[],
@@ -1134,6 +1699,9 @@ export function evaluatePineScript(
 ): PineEvalResult {
   if (bars.length > 0 && /AI Agent Lens|ai-agent-lens/i.test(script.code)) {
     return evaluateAiAgentLens(script, bars, meta)
+  }
+  if (bars.length > 0 && /Adaptive RSI Zones|自适应\s*RSI|logit_transform|RSI_distance_from50/i.test(script.code)) {
+    return evaluateAdaptiveRsiZones(script, bars)
   }
   const n = bars.length
   let title = script.name
@@ -1603,8 +2171,9 @@ export function evaluatePineScript(
       if (indMatch) {
         const { pos, named } = parseNamedArgs(indMatch[1])
         if (pos[0]) title = pos[0].replace(/^['"]|['"]$/g, '')
-        if (named.title) title = named.title.replace(/^['"]|['"]$/g, '')
-        if (named.overlay != null) overlay = named.overlay.trim() !== 'false'
+        if (named.shorttitle) title = named.shorttitle.replace(/^['"]|['"]$/g, '')
+        else if (named.title) title = named.title.replace(/^['"]|['"]$/g, '')
+        overlay = named.overlay != null ? named.overlay.trim() === 'true' : false
         continue
       }
 

@@ -190,11 +190,15 @@ export function TrendKlineCanvas({
     if (indicators.macd) subDefs.push({ key: 'macd', label: 'MACD(12,26,9)', weight: 0.2 })
     if (indicators.rsi) subDefs.push({ key: 'rsi', label: 'RSI(14)', weight: 0.18 })
     if (indicators.kdj) subDefs.push({ key: 'kdj', label: 'KDJ(9,3,3)', weight: 0.18 })
+    const hasRichPineSub = pineSubPanes.some(
+      p => (p.candles?.length ?? 0) > 0 || (p.fills?.length ?? 0) > 0 || (p.labels?.length ?? 0) > 0,
+    )
     pineSubPanes.forEach(p => {
-      subDefs.push({ key: `pine-${p.scriptId}`, label: p.title, weight: 0.18, pine: p })
+      const isRich = (p.candles?.length ?? 0) > 0 || (p.fills?.length ?? 0) > 0 || (p.labels?.length ?? 0) > 0
+      subDefs.push({ key: `pine-${p.scriptId}`, label: p.title, weight: isRich ? 0.34 : 0.18, pine: p })
     })
 
-    const totalSubWeight = Math.min(0.48, subDefs.reduce((a, s) => a + s.weight, 0))
+    const totalSubWeight = Math.min(hasRichPineSub ? 0.56 : 0.48, subDefs.reduce((a, s) => a + s.weight, 0))
     const gap = 8
     const totalGaps = subDefs.length * gap
     const mainH = Math.max(180, (usableH - totalGaps) * (1 - totalSubWeight))
@@ -923,10 +927,12 @@ export function TrendKlineCanvas({
     for (const sr of subRects) {
       ctx.strokeStyle = borderCol
       ctx.strokeRect(sr.x, sr.y, sr.w, sr.h)
-      ctx.fillStyle = textMuted
-      ctx.font = '10.5px "JetBrains Mono", monospace'
-      ctx.textAlign = 'left'
-      ctx.fillText(sr.label, sr.x + 6, sr.y + 13)
+      if (!sr.pine) {
+        ctx.fillStyle = textMuted
+        ctx.font = '10.5px "JetBrains Mono", monospace'
+        ctx.textAlign = 'left'
+        ctx.fillText(sr.label, sr.x + 6, sr.y + 13)
+      }
 
       const innerTop = sr.y + 18
       const innerH = Math.max(20, sr.h - 22)
@@ -1029,28 +1035,111 @@ export function TrendKlineCanvas({
         drawKdjLine(computed.kdj.d, '#F5A623')
         drawKdjLine(computed.kdj.j, '#A78BFA')
       } else if (sr.pine) {
+        const pine = sr.pine
         let lo = Infinity
         let hi = -Infinity
-        for (const pl of sr.pine.plots) {
+        for (const pl of pine.plots) {
           for (let i = start; i <= end; i++) {
             const v = pl.values[i]
-            if (v != null) {
+            if (v != null && Number.isFinite(v)) {
               if (v < lo) lo = v
               if (v > hi) hi = v
             }
           }
         }
-        for (const hl of sr.pine.hlines) {
+        if (pine.candles) {
+          for (const cs of pine.candles) {
+            for (let i = start; i <= end; i++) {
+              const hv = cs.high[i]
+              const lv = cs.low[i]
+              if (lv != null && Number.isFinite(lv) && lv < lo) lo = lv
+              if (hv != null && Number.isFinite(hv) && hv > hi) hi = hv
+            }
+          }
+        }
+        if (pine.fills) {
+          for (const fl of pine.fills) {
+            for (let i = start; i <= end; i++) {
+              const a = fl.valuesA[i]
+              const b = fl.valuesB[i]
+              if (a != null && Number.isFinite(a)) { if (a < lo) lo = a; if (a > hi) hi = a }
+              if (b != null && Number.isFinite(b)) { if (b < lo) lo = b; if (b > hi) hi = b }
+            }
+          }
+        }
+        for (const hl of pine.hlines) {
           if (hl.price < lo) lo = hl.price
           if (hl.price > hi) hi = hl.price
         }
+        if (pine.lines) {
+          for (const ln of pine.lines) {
+            if (ln.x2 >= start && ln.x1 <= end) {
+              lo = Math.min(lo, ln.y1, ln.y2)
+              hi = Math.max(hi, ln.y1, ln.y2)
+            }
+          }
+        }
+        if (pine.labels) {
+          for (const lb of pine.labels) {
+            if (lb.index >= start && lb.index <= end) {
+              lo = Math.min(lo, lb.price)
+              hi = Math.max(hi, lb.price)
+            }
+          }
+        }
         if (!Number.isFinite(lo) || !Number.isFinite(hi) || lo === hi) { lo = 0; hi = 100 }
-        const pPad = (hi - lo) * 0.1
+        const pPad = Math.max((hi - lo) * 0.14, 4)
         lo -= pPad
         hi += pPad
         const yMap = (v: number) => innerTop + ((hi - v) / Math.max(hi - lo, 1e-9)) * innerH
 
-        for (const hl of sr.pine.hlines) {
+        // Right Y-axis ticks & subtle horizontal grid lines
+        const tickCount = sr.h >= 120 ? 4 : 3
+        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.textAlign = 'left'
+        for (let t = 0; t < tickCount; t++) {
+          const frac = (t + 0.5) / tickCount
+          const val = hi - frac * (hi - lo)
+          const y = yMap(val)
+          ctx.strokeStyle = gridCol
+          ctx.lineWidth = 1
+          ctx.beginPath()
+          ctx.moveTo(sr.x, y)
+          ctx.lineTo(sr.x + sr.w, y)
+          ctx.stroke()
+          ctx.fillStyle = textMuted
+          ctx.fillText(val.toFixed(2), sr.x + sr.w + 6, y + 3)
+        }
+
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(sr.x, sr.y, sr.w, sr.h)
+        ctx.clip()
+
+        // 1. Sub-pane Fills (e.g., adaptive OB/OS/Sup/Res zones)
+        if (pine.fills && pine.fills.length > 0) {
+          for (const fl of pine.fills) {
+            for (let i = Math.max(start + 1, 1); i <= end; i++) {
+              const a0 = fl.valuesA[i - 1]
+              const a1 = fl.valuesA[i]
+              const b0 = fl.valuesB[i - 1]
+              const b1 = fl.valuesB[i]
+              const col = fl.colors[i]
+              if (a0 == null || a1 == null || b0 == null || b1 == null || !col) continue
+              ctx.fillStyle = col
+              ctx.beginPath()
+              ctx.moveTo(indexToX(i - 1), yMap(a0))
+              ctx.lineTo(indexToX(i), yMap(a1))
+              ctx.lineTo(indexToX(i), yMap(b1))
+              ctx.lineTo(indexToX(i - 1), yMap(b0))
+              ctx.closePath()
+              ctx.fill()
+            }
+          }
+        }
+
+        // 2. Sub-pane Hlines
+        for (const hl of pine.hlines) {
           const y = yMap(hl.price)
           ctx.save()
           ctx.setLineDash([3, 3])
@@ -1061,20 +1150,158 @@ export function TrendKlineCanvas({
           ctx.stroke()
           ctx.restore()
         }
-        for (const pl of sr.pine.plots) {
-          ctx.strokeStyle = pl.color
-          ctx.lineWidth = pl.lineWidth
-          ctx.beginPath()
-          let st = false
-          for (let i = start; i <= end; i++) {
-            const v = pl.values[i]
-            if (v == null) { st = false; continue }
-            const x = indexToX(i)
-            const y = yMap(v)
-            if (!st) { ctx.moveTo(x, y); st = true } else ctx.lineTo(x, y)
+
+        // 3. Sub-pane Plots (line & circles)
+        for (const pl of pine.plots) {
+          if (pl.style === 'circles') {
+            ctx.fillStyle = pl.color
+            const r = Math.max(1.8, pl.lineWidth)
+            for (let i = start; i <= end; i++) {
+              const v = pl.values[i]
+              if (v == null) continue
+              ctx.beginPath()
+              ctx.arc(indexToX(i), yMap(v), r, 0, Math.PI * 2)
+              ctx.fill()
+            }
+          } else {
+            ctx.strokeStyle = pl.color
+            ctx.lineWidth = pl.lineWidth
+            ctx.beginPath()
+            let st = false
+            for (let i = start; i <= end; i++) {
+              const v = pl.values[i]
+              if (v == null) { st = false; continue }
+              const x = indexToX(i)
+              const y = yMap(v)
+              if (!st) { ctx.moveTo(x, y); st = true } else ctx.lineTo(x, y)
+            }
+            ctx.stroke()
           }
-          ctx.stroke()
         }
+
+        // 4. Sub-pane Candles / Bars (plotcandle / plotbar)
+        if (pine.candles && pine.candles.length > 0) {
+          const subCandleW = Math.max(2, Math.min(10, stepX * 0.62))
+          for (const cs of pine.candles) {
+            for (let i = start; i <= end; i++) {
+              const o = cs.open[i]
+              const h = cs.high[i]
+              const l = cs.low[i]
+              const c = cs.close[i]
+              if (o == null || h == null || l == null || c == null) continue
+              const x = indexToX(i)
+              const yO = yMap(o)
+              const yH = yMap(h)
+              const yL = yMap(l)
+              const yC = yMap(c)
+              const borderColC = cs.borderColors[i] || '#787B86'
+              const wickColC = cs.wickColors[i] || borderColC
+              const bodyColC = cs.bodyColors[i] || borderColC
+
+              ctx.strokeStyle = wickColC
+              ctx.lineWidth = 1
+              ctx.beginPath()
+              ctx.moveTo(x, yH)
+              ctx.lineTo(x, yL)
+              ctx.stroke()
+
+              if (cs.mode === 'bar') {
+                const tickW = Math.max(2, subCandleW * 0.5)
+                ctx.beginPath()
+                ctx.moveTo(x - tickW, yO)
+                ctx.lineTo(x, yO)
+                ctx.moveTo(x, yC)
+                ctx.lineTo(x + tickW, yC)
+                ctx.stroke()
+              } else {
+                const top = Math.min(yO, yC)
+                const bodyH = Math.max(1.2, Math.abs(yC - yO))
+                ctx.fillStyle = bodyColC
+                ctx.fillRect(x - subCandleW / 2, top, subCandleW, bodyH)
+                ctx.strokeStyle = borderColC
+                ctx.lineWidth = 0.9
+                ctx.strokeRect(x - subCandleW / 2, top, subCandleW, bodyH)
+              }
+            }
+          }
+        }
+
+        // 5. Sub-pane Divergence Lines (line.new)
+        if (pine.lines && pine.lines.length > 0) {
+          for (const ln of pine.lines) {
+            if (ln.x2 < start && ln.x1 < start) continue
+            if (ln.x1 > end && ln.x2 > end) continue
+            ctx.save()
+            ctx.strokeStyle = ln.color
+            ctx.lineWidth = ln.width ?? 2
+            if (ln.dashed) ctx.setLineDash([4, 3])
+            ctx.beginPath()
+            ctx.moveTo(indexToX(ln.x1), yMap(ln.y1))
+            ctx.lineTo(indexToX(ln.x2), yMap(ln.y2))
+            ctx.stroke()
+            ctx.restore()
+          }
+        }
+
+        // 6. Sub-pane Speech-Bubble Labels (label.new: 买 / 卖)
+        if (pine.labels && pine.labels.length > 0) {
+          ctx.font = 'bold 10.5px Inter, sans-serif'
+          for (const lb of pine.labels) {
+            if (lb.index < start || lb.index > end) continue
+            const x = indexToX(lb.index)
+            const y = yMap(lb.price)
+            const tw = ctx.measureText(lb.text).width
+            const bw = Math.max(20, tw + 10)
+            const bh = 18
+            const ptr = 4
+            const bx = x - bw / 2
+            const by = lb.style === 'up' ? y + ptr : y - ptr - bh
+            const r = 4
+
+            ctx.fillStyle = lb.bgColor
+            ctx.beginPath()
+            ctx.roundRect(bx, by, bw, bh, r)
+            ctx.fill()
+
+            // Pointer triangle
+            ctx.beginPath()
+            if (lb.style === 'up') {
+              ctx.moveTo(x - 3.5, by + 0.5)
+              ctx.lineTo(x + 3.5, by + 0.5)
+              ctx.lineTo(x, y)
+            } else {
+              ctx.moveTo(x - 3.5, by + bh - 0.5)
+              ctx.lineTo(x + 3.5, by + bh - 0.5)
+              ctx.lineTo(x, y)
+            }
+            ctx.closePath()
+            ctx.fill()
+
+            ctx.fillStyle = lb.textColor
+            ctx.textAlign = 'center'
+            ctx.fillText(lb.text, x, by + 13)
+          }
+        }
+
+        // 7. Sub-pane Header Summary (with dynamic hover OHLC if candles present)
+        let hdrText = pine.headerSummary || sr.label
+        if (pine.candles && pine.candles.length > 0) {
+          const hIdx = hover ? Math.max(0, Math.min(bars.length - 1, hover.index)) : bars.length - 1
+          const cs0 = pine.candles[0]
+          const ho = cs0.open[hIdx]
+          const hh = cs0.high[hIdx]
+          const hl = cs0.low[hIdx]
+          const hc = cs0.close[hIdx]
+          if (ho != null && hh != null && hl != null && hc != null) {
+            hdrText = `${sr.label}  O ${ho.toFixed(2)}  H ${hh.toFixed(2)}  L ${hl.toFixed(2)}  C ${hc.toFixed(2)}  ·  中轴 50.00`
+          }
+        }
+        ctx.fillStyle = isDark ? 'rgba(226, 232, 240, 0.82)' : '#334155'
+        ctx.font = '10.5px "JetBrains Mono", monospace'
+        ctx.textAlign = 'left'
+        ctx.fillText(hdrText, sr.x + 6, sr.y + 13)
+
+        ctx.restore()
       }
     }
 
