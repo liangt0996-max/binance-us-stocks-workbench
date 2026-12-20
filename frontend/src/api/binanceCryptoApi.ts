@@ -214,6 +214,8 @@ export interface CryptoPaperAccountOverview {
   scheduler_preset_id?: string
   preset_mismatch?: boolean
   expected_preset_id?: string | null
+  ledger_strategy_mismatch?: boolean
+  ledger_mismatch_presets?: string[]
   interval: '1h' | '4h' | '1d'
   leverage: number
   initial_usdt: number

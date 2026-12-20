@@ -1189,3 +1189,44 @@ def test_93514_unlock_enrichment_for_perponly_and_short(monkeypatch):
     )
     assert "BIGUNLOCK-USDT" in en_short
     assert meta_short["added_count"] == 1
+
+
+def test_paper_accounts_detects_ledger_strategy_mismatch_even_after_scheduler_fixed(monkeypatch, tmp_path):
+    import app.binance_crypto.crypto_paper as cp
+    import app.binance_crypto.crypto_scheduler as sched
+    from app.api.binance_crypto import get_paper_accounts
+
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "binance_crypto_paper.json")
+    monkeypatch.setattr(cp, "ACCOUNTS_DIR", tmp_path / "crypto_paper_accounts")
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "crypto_paper_accounts_index.json")
+    monkeypatch.setattr(sched, "STATE_PATH", tmp_path / "crypto_scheduler_state.json")
+
+    # Create a 94598 sub-account, then simulate an old trade from 82694 left in its ledger
+    cp.create_crypto_paper_account(
+        preset_id="crypto_94598_btc_surge",
+        name="12_94598 BTC急涨做多小市值",
+        account_id="crypto_94598_btc_surge",
+    )
+    cp.rebalance_crypto_paper_to_weights(
+        target_weights={"BTC-USDT": -0.5},
+        market_type="swap",
+        leverage=3.0,
+        source_strategy="scheduler:crypto_82694_qinyueyin",
+        account_id="crypto_94598_btc_surge",
+        price_overrides={"BTC-USDT": 90000.0},
+    )
+    # Even if scheduler is already corrected to 94598, get_paper_accounts MUST flag ledger_strategy_mismatch
+    sched.update_scheduler_config(
+        account_id="crypto_94598_btc_surge",
+        enabled=False,
+        mode="paper",
+        preset_id="crypto_94598_btc_surge",
+        interval="1h",
+        interval_hours=1,
+        leverage=1.0,
+    )
+    res = get_paper_accounts()
+    acct = next(a for a in res["accounts"] if a["account_id"] == "crypto_94598_btc_surge")
+    assert acct["preset_mismatch"] is False
+    assert acct["ledger_strategy_mismatch"] is True
+    assert "crypto_82694_qinyueyin" in acct["ledger_mismatch_presets"]

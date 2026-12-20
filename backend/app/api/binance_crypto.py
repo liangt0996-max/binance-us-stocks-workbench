@@ -27,6 +27,7 @@ from app.binance_crypto.crypto_paper import (
 from app.binance_crypto.factor_runner import list_all_factors_metadata
 from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_INTERVALS
 from app.binance_crypto.multi_factor_backtest import (
+    CRYPTO_PRESETS,
     list_crypto_presets,
     run_crypto_multi_factor_backtest,
 )
@@ -287,8 +288,28 @@ def get_paper_accounts() -> Dict[str, Any]:
         )
         acct["preset_id"] = actual_pid or acct.get("preset_id")
         acct["scheduler_preset_id"] = actual_pid
+        if t.get("interval"):
+            acct["interval"] = str(t["interval"])
+        if t.get("leverage") is not None:
+            acct["leverage"] = float(t["leverage"])
         acct["preset_mismatch"] = bool(expected_pid)
         acct["expected_preset_id"] = expected_pid
+
+        # Detect leftover trades from a different preset inside this account's ledger
+        target_pid = expected_pid or actual_pid or str(acct.get("preset_id") or "")
+        foreign_presets: List[str] = []
+        if target_pid:
+            seen_foreign: set[str] = set()
+            for tr in acct.get("trades") or []:
+                note = str(tr.get("note") or "")
+                if "scheduler:" in note:
+                    after = note.split("scheduler:", 1)[1]
+                    tok = after.split()[0].strip("()[].,;:")
+                    if tok in valid_presets and tok != target_pid and tok not in seen_foreign:
+                        seen_foreign.add(tok)
+                        foreign_presets.append(tok)
+        acct["ledger_strategy_mismatch"] = bool(foreign_presets)
+        acct["ledger_mismatch_presets"] = foreign_presets
         acct["running"] = is_running
         acct["mode"] = t.get("mode", "paper")
         acct["last_run_at"] = t.get("last_run_at")

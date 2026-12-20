@@ -338,7 +338,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   }
 
   const handleRepairPresetMismatch = async (acct: CryptoPaperAccountOverview, resetLedgerFirst: boolean) => {
-    const expectedPid = acct.expected_preset_id
+    const expectedPid = acct.expected_preset_id || acct.preset_id
     if (!expectedPid) return
     setEngineBusy(true)
     setFeedback(null)
@@ -367,18 +367,20 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
         interval: iv,
         leverage: defaultLev,
       })
-      setPresetId(expectedPid)
-      setEngineLev(defaultLev)
-      setSched(runRes.status)
       const [pRes, acctsRes] = await Promise.all([
-        binanceCryptoApi.getPaperSummary(acct.account_id),
+        binanceCryptoApi.getPaperSummary(activeAccountId),
         binanceCryptoApi.listPaperAccounts(),
       ])
+      if (acct.account_id === activeAccountId) {
+        setPresetId(expectedPid)
+        setEngineLev(defaultLev)
+        setSched(runRes.status)
+      }
       setSummary(pRes)
       setAccountsData(acctsRes)
       setFeedback({
         kind: 'ok',
-        text: `已将子账户「${acct.name}」的绑定预设修正为「${shortPresetLabel(presets, expectedPid)}」${resetLedgerFirst ? '并重置账本' : ''}，首轮执行结果：${runRes.log.detail}`,
+        text: `已将子账户「${acct.name}」修正为「${shortPresetLabel(presets, expectedPid)}」${resetLedgerFirst ? '并清空旧持仓/成交账本' : ''}，首轮执行结果：${runRes.log.detail}`,
       })
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
@@ -1038,12 +1040,16 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     {acct.total_return_pct >= 0 ? '+' : ''}
                     {acct.total_return_pct.toFixed(2)}%
                   </span>
-                  {acct.preset_mismatch && (
+                  {(acct.preset_mismatch || acct.ledger_strategy_mismatch) && (
                     <span
                       className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"
-                      title={`账户名称/ID 指向 ${acct.expected_preset_id}，但当前运行 ${acct.preset_id}`}
+                      title={
+                        acct.preset_mismatch
+                          ? `账户名称/ID 指向 ${acct.expected_preset_id}，但当前运行 ${acct.preset_id}`
+                          : `账本中残留其他策略成交记录：${(acct.ledger_mismatch_presets || []).join(', ')}`
+                      }
                     >
-                      预设错配
+                      {acct.preset_mismatch ? '预设错配' : '旧策略残留'}
                     </span>
                   )}
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
@@ -1266,7 +1272,14 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                       <div className="text-[10px] text-slate-500 font-mono">{acct.account_id}</div>
                     </td>
                     <td className="py-2.5 px-3 text-slate-300">
-                      <div>{shortPresetLabel(presets, acct.preset_id)}</div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span>{shortPresetLabel(presets, acct.preset_id)}</span>
+                        {(acct.preset_mismatch || acct.ledger_strategy_mismatch) && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                            {acct.preset_mismatch ? `错配→应为 ${shortPresetLabel(presets, acct.expected_preset_id || '')}` : '含旧策略成交'}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {acct.interval.toUpperCase()} · {acct.leverage}x
                       </div>
@@ -1312,6 +1325,17 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     </td>
                     <td className="py-2.5 pl-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
+                        {(acct.preset_mismatch || acct.ledger_strategy_mismatch) && (
+                          <button
+                            type="button"
+                            disabled={engineBusy}
+                            onClick={() => handleRepairPresetMismatch(acct, true)}
+                            className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold disabled:opacity-50"
+                            title="修正绑定预设、重置账本并立即按正确策略重跑"
+                          >
+                            修正重跑
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleSelectAccount(acct.account_id)}
@@ -2038,9 +2062,20 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                       <span className={`w-1.5 h-1.5 rounded-full ${acct.running ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
                       {acct.running ? '轮询运行中' : '待机'}
                     </span>
-                    <span className="text-[11px] px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-slate-300">
+                    <span
+                      className={`text-[11px] px-2 py-0.5 rounded-full border ${
+                        acct.preset_mismatch || acct.ledger_strategy_mismatch
+                          ? 'border-amber-500/60 bg-amber-950/50 text-amber-200'
+                          : 'border-slate-700 bg-slate-950 text-slate-300'
+                      }`}
+                    >
                       {shortPresetLabel(presets, acct.preset_id)} · {acct.interval.toUpperCase()} · {acct.leverage}x
                     </span>
+                    {(acct.preset_mismatch || acct.ledger_strategy_mismatch) && (
+                      <span className="text-[11px] px-2 py-0.5 rounded-full border border-amber-500/60 bg-amber-500/20 text-amber-300 font-medium">
+                        {acct.preset_mismatch ? '预设错配' : '账本残留旧策略'}
+                      </span>
+                    )}
                     {isSelected ? (
                       <span className="text-[11px] px-2 py-0.5 rounded-full border border-emerald-600/60 bg-emerald-950/60 text-emerald-200">
                         当前上方控制中
@@ -2107,6 +2142,56 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     )}
                   </div>
                 </div>
+
+                {/* Per-card preset/ledger mismatch banner right inside 持仓与成交明细 */}
+                {(acct.preset_mismatch || acct.ledger_strategy_mismatch) && (
+                  <div
+                    data-testid={`strategy-mismatch-banner-${acct.account_id}`}
+                    className="rounded-lg border border-amber-500/50 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5">
+                      {acct.preset_mismatch && acct.expected_preset_id ? (
+                        <>
+                          <div className="font-semibold text-amber-300">
+                            持仓与成交明细错配：「{acct.name}」当前实际跑的是 {shortPresetLabel(presets, acct.preset_id)}（{acct.preset_id}），而不是 {shortPresetLabel(presets, acct.expected_preset_id)}（{acct.expected_preset_id}）
+                          </div>
+                          <div className="text-[11px] text-amber-200/80">
+                            下方显示的持仓与成交均来自错误预设。点击「修正并重置账本重跑」将清空当前错配持仓/成交，并立刻按 {shortPresetLabel(presets, acct.expected_preset_id)} 重新运行。
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="font-semibold text-amber-300">
+                            检测到旧策略成交残留：当前账本中仍包含来自 {(acct.ledger_mismatch_presets || []).map(p => shortPresetLabel(presets, p)).join('、')} 的历史成交记录
+                          </div>
+                          <div className="text-[11px] text-amber-200/80">
+                            点击右侧按钮可清空旧策略持仓与成交明细，并按 {shortPresetLabel(presets, acct.preset_id)} 干净重跑。
+                          </div>
+                        </>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={engineBusy}
+                        onClick={() => handleRepairPresetMismatch(acct, true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold disabled:opacity-50"
+                      >
+                        {acct.preset_mismatch ? '修正并重置账本重跑' : '清空旧账本并重跑'}
+                      </button>
+                      {acct.preset_mismatch && (
+                        <button
+                          type="button"
+                          disabled={engineBusy}
+                          onClick={() => handleRepairPresetMismatch(acct, false)}
+                          className="px-2.5 py-1.5 rounded-lg border border-amber-400/50 bg-amber-950/60 hover:bg-amber-900/60 text-amber-100 disabled:opacity-50"
+                        >
+                          仅修正预设重算
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
 
                 {/* Compact per-strategy original 1H factor & UTC candle-close schedule audit strip */}
                 <div
