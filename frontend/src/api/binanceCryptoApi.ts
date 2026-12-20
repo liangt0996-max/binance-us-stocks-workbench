@@ -503,6 +503,78 @@ async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   return resp.json() as Promise<T>
 }
 
+export interface CryptoFeedHealthItem {
+  id: string
+  name: string
+  role: string
+  status: 'ok' | 'degraded' | 'offline' | 'idle'
+  cache_age_minutes: number | null
+  records: number
+  latency_ms: number | null
+  detail: string
+}
+
+export interface CryptoFeedHealthResponse {
+  checked_at: string
+  active_probe: boolean
+  healthy_count: number
+  total_count: number
+  feeds: CryptoFeedHealthItem[]
+}
+
+export interface CryptoScorecardHorizonStat {
+  settled_count: number
+  win_rate_pct: number | null
+  avg_return_pct: number | null
+  avg_alpha_pct: number | null
+}
+
+export interface CryptoScorecardObservation {
+  id: string
+  account_id: string
+  preset_id: string
+  interval: string
+  recorded_at: string
+  weights: Record<string, number>
+  settlements: Record<
+    string,
+    {
+      settled_at: string
+      portfolio_return_pct: number
+      levered_return_pct: number
+      btc_return_pct: number
+      alpha_pct: number
+      hit: boolean
+      priced_symbols: number
+    }
+  >
+}
+
+export interface CryptoSignalScorecardResponse {
+  account_id: string
+  total_observations: number
+  horizons: Record<string, CryptoScorecardHorizonStat>
+  observations: CryptoScorecardObservation[]
+  evaluated_at: string
+}
+
+export interface CryptoEquityPerpCatalogResponse {
+  total_tradfi_perps: number
+  total_excluded_from_crypto: number
+  categories: Record<string, { count: number; bases: string[]; symbols: string[] }>
+}
+
+export interface CryptoPositionReviewResponse {
+  account_id: string
+  symbol: string
+  interval: string
+  market_type: string
+  source: string
+  bars: Array<{ time: string; open: number; high: number; low: number; close: number; volume: number }>
+  position: CryptoPaperPosition | null
+  trades: CryptoPaperTrade[]
+}
+
 export const binanceCryptoApi = {
   getFactors: () =>
     fetchJson<{ total: number; by_category: Record<string, number>; factors: CryptoFactorMeta[] }>(
@@ -771,4 +843,18 @@ export const binanceCryptoApi = {
     }),
   stopNativeBmac: () =>
     fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/stop', { method: 'POST' }),
+  getEquityPerpCatalog: () =>
+    fetchJson<CryptoEquityPerpCatalogResponse>('/api/binance/crypto/equity-perps/catalog'),
+  getFeedsHealth: (probe: boolean = false) =>
+    fetchJson<CryptoFeedHealthResponse>(`/api/binance/crypto/feeds/health?probe=${probe ? 'true' : 'false'}`),
+  getSignalScorecard: (accountId?: string) =>
+    fetchJson<CryptoSignalScorecardResponse>(
+      accountId
+        ? `/api/binance/crypto/paper/scorecard?account_id=${encodeURIComponent(accountId)}`
+        : '/api/binance/crypto/paper/scorecard',
+    ),
+  getPositionReview: (accountId: string, symbol: string, interval: string = '1h', bars: number = 72) =>
+    fetchJson<CryptoPositionReviewResponse>(
+      `/api/binance/crypto/paper/position-review?account_id=${encodeURIComponent(accountId)}&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&bars=${bars}`,
+    ),
 }

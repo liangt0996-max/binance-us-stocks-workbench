@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .crypto_client import fetch_live_binance_account, get_crypto_live_status
+from .equity_perp_catalog import ALL_EQUITY_PERP_BASES
 from .factor_runner import discover_all_factors
 from .market_data import DEFAULT_CRYPTO_UNIVERSE, USER_AGENT, normalize_crypto_symbol
 
@@ -27,17 +28,7 @@ STABLE_BASES = {
     "USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "EUR", "AEUR",
     "USTC", "USDE", "EURI", "BFUSD", "XUSD", "RLUSD", "USD1", "USDS", "PAXG", "XAUT",
 }
-_NON_PERP_STOCK_TOKENS = {
-    # Tokenized stock suffixes
-    "SOXLB", "TSLAB", "NVDAX", "AAPLX", "COINX", "MSTRX", "QQQX", "SPYX", "AMZNX", "GOOGLX", "METAX", "MSFTX",
-    # TradFi equity / ETF / index / commodity perpetuals on CEX (not crypto tokens)
-    "NVDA", "NVD", "TSLA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "DAMD", "INTC", "AVGO",
-    "MU", "PLTR", "COIN", "MSTR", "HOOD", "CRCL", "BABA", "NIO", "BYD", "RBLX", "BRKB", "TSMC", "BILI",
-    "INTU", "SNPS", "MDB", "ILMN", "EQT", "LENOVO", "BIREN", "ILUVATAR", "UBTECH", "KBLAMINATES",
-    "QQQ", "SPY", "SOXL", "TQQQ", "IWM", "DIA", "VOO", "KRE", "MAGS", "FXI", "YINN", "BITO", "IBIT",
-    "SKHYNIX", "SNDK", "OPENAI", "SPCX", "ANTHROPIC",
-    "XAU", "XAG", "WTI", "BRENT", "GOLD", "SILVER", "NAS100", "SPX500", "US30",
-}
+_NON_PERP_STOCK_TOKENS = ALL_EQUITY_PERP_BASES
 
 _ALL_SWAPS_CACHE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto" / "all_active_swap_symbols.json"
 _ALL_SWAPS_MEM: Tuple[float, List[str]] = (0.0, [])

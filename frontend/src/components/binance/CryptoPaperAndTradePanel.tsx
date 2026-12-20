@@ -36,8 +36,12 @@ import {
   type NativeBmacStatus,
   type NativePathCheckResult,
   type NativeTradingStatus,
+  type CryptoFeedHealthResponse,
+  type CryptoSignalScorecardResponse,
+  type CryptoEquityPerpCatalogResponse,
 } from '@/api/binanceCryptoApi'
 import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
+import { PositionKlineReviewModal } from '@/components/binance/PositionKlineReviewModal'
 
 interface Props {
   defaultMode?: 'paper' | 'live'
@@ -173,7 +177,13 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [engineBusy, setEngineBusy] = useState(false)
 
   // Context-matched Section 3 state
-  const [paperTabByAccount, setPaperTabByAccount] = useState<Record<string, 'positions' | 'trades' | 'manual'>>({})
+  const [paperTabByAccount, setPaperTabByAccount] = useState<Record<string, 'positions' | 'trades' | 'scorecard' | 'manual'>>({})
+  const [feedHealth, setFeedHealth] = useState<CryptoFeedHealthResponse | null>(null)
+  const [feedProbing, setFeedProbing] = useState(false)
+  const [equityCatalog, setEquityCatalog] = useState<CryptoEquityPerpCatalogResponse | null>(null)
+  const [scorecardByAccount, setScorecardByAccount] = useState<Record<string, CryptoSignalScorecardResponse>>({})
+  const [scorecardLoading, setScorecardLoading] = useState<Record<string, boolean>>({})
+  const [reviewModal, setReviewModal] = useState<{ accountId: string; accountName: string; symbol: string } | null>(null)
   const [showAllStrategyBoxes, setShowAllStrategyBoxes] = useState(true)
   const [showEngineLogs, setShowEngineLogs] = useState(false)
   const [showLiveManual, setShowLiveManual] = useState(false)
@@ -203,6 +213,39 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     () => accounts.find(a => a.account_id === activeAccountId) || accounts[0] || null,
     [accounts, activeAccountId],
   )
+
+  const loadFeedHealth = useCallback(async (probe: boolean = false) => {
+    setFeedProbing(true)
+    try {
+      const [fh, cat] = await Promise.all([
+        binanceCryptoApi.getFeedsHealth(probe),
+        equityCatalog ? Promise.resolve(equityCatalog) : binanceCryptoApi.getEquityPerpCatalog().catch(() => null),
+      ])
+      setFeedHealth(fh)
+      if (cat) setEquityCatalog(cat)
+    } catch {
+      // ignore transient network probe failures
+    } finally {
+      setFeedProbing(false)
+    }
+  }, [equityCatalog])
+
+  const loadScorecard = useCallback(async (aid: string) => {
+    setScorecardLoading(prev => ({ ...prev, [aid]: true }))
+    try {
+      const sc = await binanceCryptoApi.getSignalScorecard(aid)
+      setScorecardByAccount(prev => ({ ...prev, [aid]: sc }))
+    } catch {
+      // ignore
+    } finally {
+      setScorecardLoading(prev => ({ ...prev, [aid]: false }))
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadFeedHealth(false)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   const loadAccountDetail = useCallback(async (aid: string) => {
     const [scRes, pRes] = await Promise.all([
@@ -953,6 +996,65 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           </div>
         )}
       </div>
+
+      {/* 5-Source Data Feed Health Light & 150+ Equity Perp Catalog Strip */}
+          {feedHealth && (
+            <div
+              data-testid="crypto-feed-health-strip"
+              className="rounded-xl border border-slate-800/90 bg-slate-900/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-slate-400 font-medium">五路数据源健康灯</span>
+                {feedHealth.feeds.map(f => {
+                  const dotCls =
+                    f.status === 'ok'
+                      ? 'bg-emerald-400'
+                      : f.status === 'degraded'
+                        ? 'bg-amber-400'
+                        : f.status === 'offline'
+                          ? 'bg-rose-400'
+                          : 'bg-slate-500'
+                  const ageText =
+                    f.cache_age_minutes !== null
+                      ? f.cache_age_minutes < 60
+                        ? `${Math.round(f.cache_age_minutes)}m前`
+                        : `${(f.cache_age_minutes / 60).toFixed(1)}h前`
+                      : '待首次拉取'
+                  return (
+                    <span
+                      key={f.id}
+                      title={`${f.role} · ${f.detail}${f.latency_ms ? ` · ${f.latency_ms}ms` : ''}`}
+                      className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-slate-800 bg-slate-950/80 text-[11px] text-slate-300"
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${dotCls}`} />
+                      <span>{f.name.split(' ')[0]}</span>
+                      <span className="text-slate-500 font-mono">
+                        {f.latency_ms ? `${f.latency_ms}ms` : ageText}
+                      </span>
+                    </span>
+                  )
+                })}
+                {equityCatalog && (
+                  <span
+                    title={`美股 ${equityCatalog.categories.US_EQUITY?.count || 0} / ETF指数 ${equityCatalog.categories.US_ETF_INDEX?.count || 0} / 港股 ${equityCatalog.categories.HK_EQUITY?.count || 0} / 韩股 ${equityCatalog.categories.KR_EQUITY?.count || 0} / 商品 ${equityCatalog.categories.COMMODITY?.count || 0}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-700/50 bg-sky-950/40 text-[11px] text-sky-200"
+                  >
+                    股票/商品永续净化库 {equityCatalog.total_excluded_from_crypto} 标的
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={feedProbing}
+                onClick={() => loadFeedHealth(true)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-50 text-[11px]"
+              >
+                <RefreshCw className={`w-3 h-3 ${feedProbing ? 'animate-spin' : ''}`} />
+                {feedProbing ? '探测中...' : '实时探测'}
+              </button>
+            </div>
+          )}
+
 
       {/* ===================================================================== */}
       {/* MULTI-STRATEGY ISOLATED SUB-ACCOUNT SWITCHER BAR (Paper / Debug)      */}
@@ -2022,8 +2124,12 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
             : accounts.filter(a => a.account_id === activeAccountId)
           ).map((acct, idx) => {
             const tab = paperTabByAccount[acct.account_id] || 'positions'
-            const setCardTab = (nextTab: 'positions' | 'trades' | 'manual') =>
+            const setCardTab = (nextTab: 'positions' | 'trades' | 'scorecard' | 'manual') => {
               setPaperTabByAccount(prev => ({ ...prev, [acct.account_id]: nextTab }))
+              if (nextTab === 'scorecard') {
+                void loadScorecard(acct.account_id)
+              }
+            }
             const isSelected = acct.account_id === activeAccountId
             const cardPositions = acct.positions || (isSelected ? summary?.positions || [] : [])
             const cardTrades = acct.trades || (isSelected ? summary?.trades || [] : [])
@@ -2096,6 +2202,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                       {([
                         ['positions', `持仓 (${cardPositions.length})`],
                         ['trades', `成交 (${cardTrades.length})`],
+                        ['scorecard', '信号成绩单'],
                         ['manual', '手动练习下单'],
                       ] as const).map(([t, label]) => (
                         <button
@@ -2364,23 +2471,38 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                                 {pos.unrealized_pnl_usdt.toFixed(2)} ({pos.unrealized_pnl_pct.toFixed(2)}%)
                               </td>
                               <td className="py-2.5 pl-3 text-right">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleClosePosition(
-                                      pos.symbol,
-                                      pos.side,
-                                      pos.qty,
-                                      pos.market_type,
-                                      acct.account_id,
-                                      acct.name,
-                                    )
-                                  }
-                                  disabled={orderBusy}
-                                  className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
-                                >
-                                  平仓
-                                </button>
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setReviewModal({
+                                        accountId: acct.account_id,
+                                        accountName: acct.name,
+                                        symbol: pos.symbol,
+                                      })
+                                    }
+                                    className="px-2 py-1 rounded border border-sky-700/60 bg-sky-950/40 text-sky-200 hover:bg-sky-900/50"
+                                  >
+                                    K线复盘
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleClosePosition(
+                                        pos.symbol,
+                                        pos.side,
+                                        pos.qty,
+                                        pos.market_type,
+                                        acct.account_id,
+                                        acct.name,
+                                      )
+                                    }
+                                    disabled={orderBusy}
+                                    className="px-2 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800"
+                                  >
+                                    平仓
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -2410,7 +2532,22 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                           {cardTrades.slice(0, 30).map(tr => (
                             <tr key={`${acct.account_id}-${tr.id}`}>
                               <td className="py-2 pr-3 text-slate-400 font-mono">{tr.time.slice(0, 19).replace('T', ' ')}</td>
-                              <td className="py-2 px-3 text-slate-100 font-medium">{tr.symbol}</td>
+                              <td className="py-2 px-3">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReviewModal({
+                                      accountId: acct.account_id,
+                                      accountName: acct.name,
+                                      symbol: tr.symbol,
+                                    })
+                                  }
+                                  className="text-sky-300 hover:text-sky-200 font-medium underline decoration-sky-700/60 underline-offset-2"
+                                  title="查看该币种 K 线与开平仓点位复盘"
+                                >
+                                  {tr.symbol}
+                                </button>
+                              </td>
                               <td className={`py-2 px-3 font-medium ${tr.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'}`}>
                                 {tr.side}
                               </td>
@@ -2424,6 +2561,107 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     )}
                   </div>
                 )}
+
+                {tab === 'scorecard' && (() => {
+                  const sc = scorecardByAccount[acct.account_id]
+                  const scBusy = Boolean(scorecardLoading[acct.account_id])
+                  return (
+                    <div className="space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-400">
+                          逐轮选币信号事后 1h / 4h / 24h 前向核验（等权 1x 口径 vs BTC 同期涨跌，区分因子 Alpha 与执行磨损）
+                        </span>
+                        <button
+                          type="button"
+                          disabled={scBusy}
+                          onClick={() => loadScorecard(acct.account_id)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-700 text-slate-300 hover:bg-slate-800 disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${scBusy ? 'animate-spin' : ''}`} />
+                          刷新结算
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                        {(['1h', '4h', '24h'] as const).map(h => {
+                          const hs = sc?.horizons?.[h]
+                          return (
+                            <div key={h} className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 text-xs">
+                              <div className="flex items-center justify-between text-slate-400">
+                                <span>发信号后 {h} 结算</span>
+                                <span className="font-mono">{hs?.settled_count || 0} 轮已到期</span>
+                              </div>
+                              {hs && hs.settled_count > 0 ? (
+                                <div className="mt-1.5 flex items-baseline justify-between font-mono">
+                                  <span className="text-sm font-semibold text-white">
+                                    胜率 {hs.win_rate_pct?.toFixed(1)}%
+                                  </span>
+                                  <span className={(hs.avg_return_pct || 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    均收益 {(hs.avg_return_pct || 0) >= 0 ? '+' : ''}{hs.avg_return_pct?.toFixed(2)}%
+                                  </span>
+                                  <span className={(hs.avg_alpha_pct || 0) >= 0 ? 'text-sky-300' : 'text-amber-300'}>
+                                    Alpha {(hs.avg_alpha_pct || 0) >= 0 ? '+' : ''}{hs.avg_alpha_pct?.toFixed(2)}%
+                                  </span>
+                                </div>
+                              ) : (
+                                <div className="mt-1.5 text-[11px] text-slate-500">等待信号满 {h} 自动结算</div>
+                              )}
+                            </div>
+                          )
+                        })}
+                      </div>
+                      {sc && sc.observations.length > 0 ? (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left">
+                            <thead className="text-slate-400 border-b border-slate-800">
+                              <tr>
+                                <th className="py-2 pr-3">信号时间</th>
+                                <th className="py-2 px-3">选中币种</th>
+                                <th className="py-2 px-3 text-right">1h 收益 / Alpha</th>
+                                <th className="py-2 px-3 text-right">4h 收益 / Alpha</th>
+                                <th className="py-2 pl-3 text-right">24h 收益 / Alpha</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/70">
+                              {sc.observations.slice(0, 15).map(obs => (
+                                <tr key={obs.id}>
+                                  <td className="py-1.5 pr-3 font-mono text-slate-400">{obs.recorded_at}</td>
+                                  <td className="py-1.5 px-3 font-mono text-slate-200">
+                                    {Object.entries(obs.weights)
+                                      .slice(0, 5)
+                                      .map(([s, w]) => `${s.replace('-USDT', '')}(${w > 0 ? '+' : ''}${(w * 100).toFixed(0)}%)`)
+                                      .join(' ')}
+                                  </td>
+                                  {(['1h', '4h', '24h'] as const).map(h => {
+                                    const st = obs.settlements?.[h]
+                                    return (
+                                      <td key={h} className="py-1.5 px-3 text-right font-mono">
+                                        {st ? (
+                                          <span className={st.portfolio_return_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                            {st.portfolio_return_pct >= 0 ? '+' : ''}{st.portfolio_return_pct.toFixed(2)}%
+                                            <span className="text-slate-500"> / </span>
+                                            <span className={st.alpha_pct >= 0 ? 'text-sky-300' : 'text-amber-300'}>
+                                              {st.alpha_pct >= 0 ? '+' : ''}{st.alpha_pct.toFixed(2)}%
+                                            </span>
+                                          </span>
+                                        ) : (
+                                          <span className="text-slate-600">待结算</span>
+                                        )}
+                                      </td>
+                                    )
+                                  })}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : (
+                        <div className="text-center py-4 text-xs text-slate-500">
+                          【{acct.name}】暂无已记录的前向信号样本，下次整点或手动调仓后会自动入库追踪。
+                        </div>
+                      )}
+                    </div>
+                  )
+                })()}
 
                 {tab === 'manual' && (
                   <div className="grid grid-cols-1 md:grid-cols-5 gap-3 text-xs pt-1">
@@ -2515,6 +2753,15 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
           })}
         </div>
       ) : null}
+      {reviewModal && (
+        <PositionKlineReviewModal
+          open={true}
+          accountId={reviewModal.accountId}
+          accountName={reviewModal.accountName}
+          symbol={reviewModal.symbol}
+          onClose={() => setReviewModal(null)}
+        />
+      )}
     </div>
   )
 }

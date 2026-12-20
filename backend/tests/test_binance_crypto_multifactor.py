@@ -1230,3 +1230,99 @@ def test_paper_accounts_detects_ledger_strategy_mismatch_even_after_scheduler_fi
     assert acct["preset_mismatch"] is False
     assert acct["ledger_strategy_mismatch"] is True
     assert "crypto_82694_qinyueyin" in acct["ledger_mismatch_presets"]
+
+
+def test_equity_perp_catalog_150_plus_and_crypto_filter():
+    from app.binance_crypto.equity_perp_catalog import get_equity_perp_catalog_summary
+    from app.binance_crypto.quantclass_bridge import _is_valid_crypto_base
+
+    cat = get_equity_perp_catalog_summary()
+    assert cat["total_tradfi_perps"] >= 180
+    assert cat["total_excluded_from_crypto"] >= 200
+    assert "US_EQUITY" in cat["categories"]
+    assert "HK_EQUITY" in cat["categories"]
+    assert "KR_EQUITY" in cat["categories"]
+    for sym in ("NVDA", "TSLA", "TENCENT", "SAMSUNG", "SMCI", "PLTR", "SQQQ", "XAU", "UNITREE", "HK0700"):
+        assert _is_valid_crypto_base(sym) is False
+    for crypto in ("BTC", "ETH", "SOL", "ARB", "SUI", "KAITO"):
+        assert _is_valid_crypto_base(crypto) is True
+
+
+def test_signal_scorecard_records_and_settles_horizons(monkeypatch, tmp_path):
+    import app.binance_crypto.signal_scorecard as sc
+
+    monkeypatch.setattr(sc, "SCORECARD_PATH", tmp_path / "scorecard.json")
+    t0 = 1_700_000_000.0
+    # Short ALT (-1.0) at $10 -> drops to $9 (+10% return!); BTC $50k -> $51k (+2%) -> Alpha +8%
+    obs = sc.record_signal_observation(
+        account_id="acct_short",
+        preset_id="crypto_82694_qinyueyin",
+        interval="1h",
+        target_weights={"ALT-USDT": -1.0},
+        entry_prices={"ALT-USDT": 10.0, "BTC-USDT": 50000.0},
+        now_ts=t0,
+    )
+    assert obs is not None
+
+    # After 2 hours: 1h horizon settles, 4h & 24h remain pending
+    res_2h = sc.evaluate_signal_scorecard(
+        account_id="acct_short",
+        price_overrides={"ALT-USDT": 9.0, "BTC-USDT": 51000.0},
+        now_ts=t0 + 2 * 3600.0,
+    )
+    assert res_2h["total_observations"] == 1
+    h1 = res_2h["horizons"]["1h"]
+    assert h1["settled_count"] == 1
+    assert h1["win_rate_pct"] == 100.0
+    assert abs(h1["avg_return_pct"] - 10.0) < 0.01
+    assert abs(h1["avg_alpha_pct"] - 8.0) < 0.01
+    assert res_2h["horizons"]["4h"]["settled_count"] == 0
+
+    sc.clear_signal_scorecard("acct_short")
+    after_clear = sc.evaluate_signal_scorecard(account_id="acct_short", now_ts=t0 + 3 * 3600.0)
+    assert after_clear["total_observations"] == 0
+
+
+def test_feed_health_and_position_review_route(monkeypatch, tmp_path):
+    import pandas as pd
+    import app.binance_crypto.crypto_paper as cp
+    from app.api.binance_crypto import get_feeds_health_route, get_paper_position_review_route
+    import app.api.binance_crypto as api_mod
+
+    fh = get_feeds_health_route(probe=False)
+    assert fh["total_count"] == 5
+    ids = {f["id"] for f in fh["feeds"]}
+    assert ids == {"binance", "gate", "okx", "defillama", "coingecko"}
+
+    monkeypatch.setattr(cp, "LEDGER_PATH", tmp_path / "paper.json")
+    monkeypatch.setattr(cp, "ACCOUNTS_DIR", tmp_path / "accounts")
+    monkeypatch.setattr(cp, "ACCOUNTS_INDEX_PATH", tmp_path / "index.json")
+    cp.create_crypto_paper_account("crypto_82694_qinyueyin", name="Test82694", account_id="t82694")
+    cp.rebalance_crypto_paper_to_weights(
+        target_weights={"ETH-USDT": -0.5},
+        market_type="swap",
+        leverage=2.0,
+        source_strategy="scheduler:crypto_82694_qinyueyin",
+        account_id="t82694",
+        price_overrides={"ETH-USDT": 3000.0},
+    )
+
+    fake_df = pd.DataFrame({
+        "candle_begin_time": pd.date_range("2026-12-18 00:00:00", periods=30, freq="1h"),
+        "open": [3000.0] * 30,
+        "high": [3050.0] * 30,
+        "low": [2950.0] * 30,
+        "close": [2980.0] * 30,
+        "volume": [1000.0] * 30,
+    })
+    monkeypatch.setattr(
+        api_mod,
+        "fetch_crypto_ohlcv_bundle",
+        lambda **kw: ({"ETH-USDT": fake_df}, {"sources": ["mock_ohlcv"]}),
+    )
+    rev = get_paper_position_review_route(symbol="ETH-USDT", account_id="t82694", interval="1h", bars=24)
+    assert rev["symbol"] == "ETH-USDT"
+    assert len(rev["bars"]) == 24
+    assert rev["position"] is not None
+    assert rev["position"]["side"] == "SHORT"
+    assert len(rev["trades"]) == 1

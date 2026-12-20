@@ -25,7 +25,10 @@ from app.binance_crypto.crypto_paper import (
     reset_crypto_paper_account,
 )
 from app.binance_crypto.factor_runner import list_all_factors_metadata
-from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_INTERVALS
+from app.binance_crypto.equity_perp_catalog import get_equity_perp_catalog_summary
+from app.binance_crypto.feed_health import get_data_feed_health
+from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_INTERVALS, fetch_crypto_ohlcv_bundle, normalize_crypto_symbol
+from app.binance_crypto.signal_scorecard import clear_signal_scorecard, evaluate_signal_scorecard
 from app.binance_crypto.multi_factor_backtest import (
     CRYPTO_PRESETS,
     list_crypto_presets,
@@ -414,7 +417,9 @@ def post_paper_rebalance(req: CryptoPaperRebalanceRequest) -> Dict[str, Any]:
 def post_paper_reset(req: CryptoPaperResetRequest) -> Dict[str, Any]:
     """Reset a specific isolated Crypto Paper account balance."""
     try:
-        return reset_crypto_paper_account(initial_usdt=req.initial_usdt, account_id=req.account_id)
+        res = reset_crypto_paper_account(initial_usdt=req.initial_usdt, account_id=req.account_id)
+        clear_signal_scorecard(req.account_id)
+        return res
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
@@ -802,3 +807,95 @@ def post_native_bmac_start(req: NativeBmacStartRequest) -> Dict[str, Any]:
 def post_native_bmac_stop() -> Dict[str, Any]:
     """Stop the running bmac_realtime_data/realtime_data.py subprocess."""
     return stop_native_bmac()
+
+
+@router.get("/equity-perps/catalog")
+def get_equity_perps_catalog_route() -> Dict[str, Any]:
+    """Return categorized 150+ TradFi equity/ETF/commodity perpetuals catalog."""
+    return get_equity_perp_catalog_summary()
+
+
+@router.get("/feeds/health")
+def get_feeds_health_route(probe: bool = Query(default=False)) -> Dict[str, Any]:
+    """Return cache freshness and optional live connectivity latency across all 5 crypto data feeds."""
+    return get_data_feed_health(active_probe=probe)
+
+
+@router.get("/paper/scorecard")
+def get_paper_signal_scorecard_route(account_id: Optional[str] = Query(default=None)) -> Dict[str, Any]:
+    """Return settled 1h/4h/24h forward signal scorecard for one or all strategy accounts."""
+    return evaluate_signal_scorecard(account_id=account_id)
+
+
+@router.get("/paper/position-review")
+def get_paper_position_review_route(
+    symbol: str = Query(...),
+    account_id: str = Query(default="default"),
+    interval: str = Query(default="1h"),
+    bars: int = Query(default=72, ge=24, le=240),
+) -> Dict[str, Any]:
+    """Return recent OHLCV candles plus this account's open position and historical fills for K-line review."""
+    from datetime import datetime, timedelta, timezone
+
+    norm_sym = normalize_crypto_symbol(symbol)
+    if not norm_sym:
+        raise HTTPException(status_code=400, detail="无效的交易对符号")
+    eff_iv = interval.lower() if interval.lower() in ("1h", "4h", "1d") else "1h"
+    lookback_days = 7 if eff_iv == "1h" else (20 if eff_iv == "4h" else 120)
+    now_utc = datetime.now(timezone.utc)
+    start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
+    end_str = now_utc.strftime("%Y-%m-%d")
+
+    sm = get_crypto_paper_summary(account_id=account_id)
+    pos = next((p for p in sm.get("positions", []) if normalize_crypto_symbol(p.get("symbol", "")) == norm_sym), None)
+    sym_trades = [
+        t for t in sm.get("trades", [])
+        if normalize_crypto_symbol(t.get("symbol", "")) == norm_sym
+    ]
+
+    market_type = str((pos or {}).get("market_type") or (sym_trades[0].get("market_type") if sym_trades else "swap"))
+    candles_out: List[Dict[str, Any]] = []
+    source_used = "cache"
+    try:
+        panel, audit = fetch_crypto_ohlcv_bundle(
+            symbols=[norm_sym],
+            interval=eff_iv,
+            start_date=start_str,
+            end_date=end_str,
+            market_type=market_type,
+            ensure_btc=False,
+            ensure_eth=False,
+            use_cache=True,
+        )
+        sources = audit.get("sources") or []
+        if sources:
+            source_used = " / ".join(str(x) for x in sources)
+        df = panel.get(norm_sym)
+        if df is not None and not df.empty:
+            tail = df.tail(int(bars))
+            for _, row in tail.iterrows():
+                ts_val = row["candle_begin_time"]
+                ts_str = ts_val.strftime("%Y-%m-%d %H:%M") if hasattr(ts_val, "strftime") else str(ts_val)[:16]
+                candles_out.append(
+                    {
+                        "time": ts_str,
+                        "open": round(float(row["open"]), 6),
+                        "high": round(float(row["high"]), 6),
+                        "low": round(float(row["low"]), 6),
+                        "close": round(float(row["close"]), 6),
+                        "volume": round(float(row.get("volume", 0.0) or 0.0), 2),
+                    }
+                )
+    except Exception as exc:
+        source_used = f"error:{str(exc)[:60]}"
+
+    return {
+        "account_id": account_id,
+        "symbol": norm_sym,
+        "interval": eff_iv,
+        "market_type": market_type,
+        "source": source_used,
+        "bars": candles_out,
+        "position": pos,
+        "trades": sym_trades[:60],
+    }

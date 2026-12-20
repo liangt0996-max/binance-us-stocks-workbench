@@ -29,6 +29,7 @@ from .crypto_paper import (
 )
 from .multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
 from .quantclass_bridge import build_live_reconcile_diff, enrich_symbols_for_preset, fetch_active_usdt_universe
+from .signal_scorecard import record_signal_observation
 
 STATE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto_scheduler_state.json"
 
@@ -289,6 +290,22 @@ def run_scheduler_cycle_now(
             target_weights = {
                 p["symbol"]: float(p["weight"]) for p in bt.get("latest_positions", [])
             }
+            if target_weights:
+                try:
+                    entry_px = {
+                        p["symbol"]: float(p.get("close") or p.get("price") or 0.0)
+                        for p in bt.get("latest_positions", [])
+                        if float(p.get("close") or p.get("price") or 0.0) > 0
+                    }
+                    record_signal_observation(
+                        account_id=aid,
+                        preset_id=eff_preset,
+                        interval=eff_interval,
+                        target_weights=target_weights,
+                        entry_prices=entry_px or None,
+                    )
+                except Exception:
+                    pass
             signal_audit = dict(bt.get("signal_audit") or {
                 "latest_bar_time": "",
                 "interval": eff_interval,
