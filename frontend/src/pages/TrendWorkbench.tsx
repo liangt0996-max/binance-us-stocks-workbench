@@ -777,9 +777,14 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                     {editingPinePreview?.error ? (
                       <span className="text-danger">语法错误: {editingPinePreview.error}</span>
                     ) : (
-                      <span className="text-accent">
-                        编译通过 · {editingPinePreview?.overlay ? '主图叠加 (overlay=true)' : '独立副图 (overlay=false)'} · 曲线 {editingPinePreview?.plots.length ?? 0} 条 / 信号 {editingPinePreview?.shapes.length ?? 0} 组
-                      </span>
+                      <div className="flex flex-col gap-0.5 min-w-0 pr-2">
+                        <span className="text-accent">
+                          编译通过 · {editingPinePreview?.overlay ? '主图叠加 (overlay=true)' : '独立副图 (overlay=false)'} · 曲线 {editingPinePreview?.plots.length ?? 0} 条 / 信号 {editingPinePreview?.shapes.length ?? 0} 组
+                        </span>
+                        {editingPinePreview?.warnings?.[0] && (
+                          <span className="text-[10px] text-amber-400/90 truncate">{editingPinePreview.warnings[0]}</span>
+                        )}
+                      </div>
                     )}
                     <button
                       type="button"
