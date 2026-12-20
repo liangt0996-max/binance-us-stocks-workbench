@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { motion, AnimatePresence } from 'framer-motion'
-import { Trash2, RefreshCw, Star, X, Search, LayoutGrid, List, Rows3, BarChart3, Settings2, Plus, Check, Filter, Eye, EyeOff, Minus, ChevronsUp, Clock, RotateCcw, FileUp, FolderOpen, FolderMinus, FolderPlus } from 'lucide-react'
+import { Activity, Trash2, RefreshCw, Star, X, Search, LayoutGrid, List, Rows3, BarChart3, Settings2, Plus, Check, Filter, Eye, EyeOff, Minus, ChevronsUp, Clock, RotateCcw, FileUp, FolderOpen, FolderMinus, FolderPlus } from 'lucide-react'
 import { api, type KlineRow, type MinuteKlineRow, type WatchlistGroup, type WatchlistGroupColor } from '@/lib/api'
 import { ExtSparkChart } from '@/components/screener/ExtSparkChart'
 import { MINUTE_SEED_MAX } from '@/lib/minuteBatchIncremental'
@@ -39,6 +39,7 @@ import {
 import { WatchlistGroupCards } from '@/components/WatchlistGroupCards'
 import { WatchlistGroupStatsBar } from '@/components/WatchlistGroupStatsBar'
 import { ExtensionSlot } from '@/extensions/ExtensionSlot'
+import { TrendWorkbench, type WatchlistQuickItem } from '@/pages/TrendWorkbench'
 
 // 分时列开放排序 (StockDataTable 实例级白名单; 表头眼睛/刷新按钮已 stopPropagation)
 const INTRADAY_SORTABLE_KEYS = new Set(['intraday'])
@@ -709,6 +710,22 @@ export function Watchlist() {
   const [viewMode, setViewMode] = useState<'table' | 'card'>(() => {
     return (storage.watchlistView.get('table') as 'table' | 'card')
   })
+  // TradingView 趋势看盘模式 (默认开启，一键切回传统自选表)
+  const [tvMode, setTvMode] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('watchlist_tv_mode')
+      return saved === null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+  const toggleTvMode = useCallback(() => {
+    setTvMode(prev => {
+      const next = !prev
+      try { window.localStorage.setItem('watchlist_tv_mode', next ? '1' : '0') } catch {}
+      return next
+    })
+  }, [])
   // 分组卡片总览: 临时整页模式, 不持久化; 关闭(含刷新)后回到原视图设置
   const [groupCardsOpen, setGroupCardsOpen] = useState(false)
   // 分组统计条: 顶部图形化分组涨跌概览, 会话内开关, 不影响个股视图设置
@@ -1446,6 +1463,17 @@ export function Watchlist() {
     />
   )
 
+  const tvWatchlistItems = useMemo<WatchlistQuickItem[]>(() => {
+    return (sortedRows || [])
+      .map((r: any) => ({
+        symbol: String(r.symbol || ''),
+        name: r.name ? String(r.name) : undefined,
+        price: typeof r.close === 'number' ? r.close : (typeof r.price === 'number' ? r.price : null),
+        changePct: typeof r.change_pct === 'number' ? r.change_pct : (typeof r.pct_chg === 'number' ? r.pct_chg : null),
+      }))
+      .filter((it: WatchlistQuickItem) => Boolean(it.symbol))
+  }, [sortedRows])
+
   return (
     <div className="flex flex-col h-full">
       <PageHeader
@@ -1487,6 +1515,21 @@ export function Watchlist() {
         }
         right={
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleTvMode}
+              className={cn(
+                'inline-flex items-center gap-1.5 h-8 px-2.5 rounded-btn text-xs font-medium border transition-colors duration-150 ease-smooth whitespace-nowrap',
+                tvMode
+                  ? 'bg-[#00b578]/15 border-[#00b578]/40 text-[#00b578] hover:bg-[#00b578]/25'
+                  : 'bg-elevated border-border text-secondary hover:text-foreground hover:bg-elevated/80',
+              )}
+              title={tvMode ? '切回传统自选表格/卡片' : '切换为 TradingView 趋势K线看盘'}
+            >
+              <Activity className="h-3.5 w-3.5" />
+              <span>{tvMode ? 'TradingView 看盘' : 'TV 趋势看盘'}</span>
+            </button>
+            <div className="w-px h-5 bg-border" />
             {/* 筛选 / 重置 / 搜索 */}
             <button
               onClick={() => setFilterOpen(v => !v)}
@@ -1607,6 +1650,12 @@ export function Watchlist() {
         }
       />
 
+      {tvMode ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <TrendWorkbench embedded watchlistItems={tvWatchlistItems} />
+        </div>
+      ) : (
+        <>
       {groupStatsOpen && (
         <WatchlistGroupStatsBar
           groups={groups}
@@ -2064,6 +2113,8 @@ export function Watchlist() {
           )}
         </div>
       </div>
+        </>
+      )}
 
       {/* 清空确认弹窗 */}
       <AnimatePresence>

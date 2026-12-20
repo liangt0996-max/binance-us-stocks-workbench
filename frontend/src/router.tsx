@@ -20,6 +20,7 @@ const Factors = lazy(() => import('./pages/Factors').then(m => ({ default: m.Fac
 const Data = lazy(() => import('./pages/Data').then(m => ({ default: m.Data })))
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })))
 const BinanceTrade = lazy(() => import('./pages/BinanceTrade').then(m => ({ default: m.BinanceTrade })))
+const TrendWorkbench = lazy(() => import('./pages/TrendWorkbench').then(m => ({ default: m.TrendWorkbench })))
 const AnalysisDetail = lazy(() => import('./pages/AnalysisDetail').then(m => ({ default: m.AnalysisDetail })))
 const Indices = lazy(() => import('./pages/Indices').then(m => ({ default: m.Indices })))
 const Branding = lazy(() => import('./pages/Branding').then(m => ({ default: m.Branding })))
@@ -32,6 +33,7 @@ const Auth = lazy(() => import('./pages/Auth').then(m => ({ default: m.Auth })))
 const CORE_ROUTE_PATHS = new Set([
   '/',
   '/trade',
+  '/trend',
   '/onboarding',
   '/login',
   '/overview',
@@ -131,6 +133,7 @@ export const router = createBrowserRouter([
       { index: true, element: <Dashboard /> },
       { path: 'trade', element: <BinanceTrade /> },
       { path: 'binance-trade', element: <BinanceTrade /> },
+      { path: 'trend', element: <TrendWorkbench /> },
       { path: 'overview', element: <Navigate to="/" replace /> },
       { path: 'analysis', element: <Navigate to="/settings?tab=pages&section=ext-pages" replace /> },
       { path: 'analysis/:menuId', element: <AnalysisDetail /> },
