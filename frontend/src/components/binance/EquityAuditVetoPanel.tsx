@@ -28,17 +28,17 @@ const DECISION_STYLE: Record<
   { badge: string; label: string; mult: string }
 > = {
   PASS: {
-    badge: 'border-bull/40 bg-bull/10 text-bull',
+    badge: 'border-bull/35 bg-bull/10 text-bull',
     label: 'PASS · 放行',
     mult: '1.0x',
   },
   DOWNGRADE: {
-    badge: 'border-amber-500/40 bg-amber-500/10 text-amber-400',
+    badge: 'border-amber-500/35 bg-amber-500/10 text-amber-400',
     label: 'DOWNGRADE · 降权',
     mult: '0.5x',
   },
   PAUSE: {
-    badge: 'border-danger/50 bg-danger/15 text-danger',
+    badge: 'border-danger/45 bg-danger/15 text-danger',
     label: 'PAUSE · 暂停',
     mult: '0.0x',
   },
@@ -59,7 +59,6 @@ export function EquityAuditVetoPanel({
     retry: false,
   })
 
-  // Fast offline/cached check on selected symbol
   const cachedVetoQuery = useQuery({
     queryKey: ['equity-audit', 'veto-offline', symbol],
     queryFn: () =>
@@ -104,7 +103,7 @@ export function EquityAuditVetoPanel({
   )
 
   return (
-    <div className="rounded-xl border border-border bg-surface">
+    <div className="rounded-xl border border-border bg-surface shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
         <button
           type="button"
@@ -123,15 +122,15 @@ export function EquityAuditVetoPanel({
           </span>
           <span
             className={cn(
-              'rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+              'rounded-md border px-2 py-0.5 font-mono text-[10px] font-semibold',
               style.badge,
             )}
           >
             {style.label} ({style.mult})
           </span>
           {healthQuery.data && (
-            <span className="hidden text-[11px] text-muted sm:inline">
-              · {healthQuery.data.sec.registry_tickers} 标的映射 / {healthQuery.data.sec.filings} 条缓存披露
+            <span className="hidden font-mono text-[11px] text-muted sm:inline">
+              · {healthQuery.data.sec.registry_tickers} 标的 / {healthQuery.data.sec.filings} 条披露缓存
             </span>
           )}
           {expanded ? (
@@ -142,20 +141,24 @@ export function EquityAuditVetoPanel({
         </button>
 
         <div className="flex items-center gap-2">
-          <label className="flex cursor-pointer items-center gap-1 text-[11px] text-muted">
-            <input
-              type="checkbox"
-              checked={checkOndo}
-              onChange={e => setCheckOndo(e.target.checked)}
-              className="h-3 w-3 rounded border-border accent-accent"
-            />
-            <span>Ondo滑点</span>
-          </label>
+          <button
+            type="button"
+            onClick={() => setCheckOndo(v => !v)}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] transition',
+              checkOndo
+                ? 'border-accent/40 bg-accent/15 text-accent font-medium'
+                : 'border-border bg-base text-muted hover:text-foreground',
+            )}
+          >
+            <span className={cn('h-1.5 w-1.5 rounded-full', checkOndo ? 'bg-accent' : 'bg-muted')} />
+            <span>Ondo 滑点</span>
+          </button>
           <button
             type="button"
             disabled={liveScanMut.isPending || !symbol}
             onClick={() => liveScanMut.mutate([symbol])}
-            className="inline-flex items-center gap-1 rounded-md border border-border bg-elevated px-2.5 py-1 text-[11px] font-medium text-foreground transition hover:border-accent disabled:opacity-50"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-elevated px-2.5 text-[11px] font-medium text-foreground transition hover:border-accent/50 disabled:opacity-50"
           >
             <RefreshCw className={cn('h-3 w-3', liveScanMut.isPending && 'animate-spin')} />
             <span>扫 {symbol} SEC</span>
@@ -165,7 +168,7 @@ export function EquityAuditVetoPanel({
               type="button"
               disabled={liveScanMut.isPending}
               onClick={() => liveScanMut.mutate(batchTickers)}
-              className="rounded-md border border-accent/40 bg-accent/10 px-2.5 py-1 text-[11px] font-medium text-accent transition hover:bg-accent/20 disabled:opacity-50"
+              className="inline-flex h-7 items-center rounded-md border border-accent/40 bg-accent/10 px-2.5 text-[11px] font-semibold text-accent transition hover:bg-accent/20 disabled:opacity-50"
             >
               扫全部持仓 ({batchTickers.length})
             </button>
@@ -174,7 +177,7 @@ export function EquityAuditVetoPanel({
       </div>
 
       {expanded && (
-        <div className="space-y-3 border-t border-border/60 px-4 py-3 text-xs">
+        <div className="space-y-3 border-t border-border/70 px-4 py-3 text-xs">
           {liveScanMut.isError && (
             <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-danger">
               SEC/流动性扫描异常: {(liveScanMut.error as Error).message}
@@ -189,11 +192,11 @@ export function EquityAuditVetoPanel({
               return (
                 <div
                   key={item.ticker}
-                  className="rounded-lg border border-border/70 bg-base/50 p-3"
+                  className="rounded-lg border border-border/80 bg-elevated/35 p-3"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-semibold text-foreground">
+                      <span className="font-mono font-bold text-foreground">
                         {item.ticker}
                       </span>
                       <span
@@ -204,8 +207,8 @@ export function EquityAuditVetoPanel({
                       >
                         {st.label} · 权重乘数 {item.weight_multiplier}x
                       </span>
-                      <span className="text-[11px] text-muted">
-                        SEC: {item.sec_severity} · 已验证回执 {item.receipt_count} 条
+                      <span className="font-mono text-[11px] text-muted">
+                        SEC: {item.sec_severity} · 回执 {item.receipt_count} 条
                       </span>
                     </div>
                     {item.liquidity && (
@@ -218,14 +221,14 @@ export function EquityAuditVetoPanel({
                   <ul className="mt-2 space-y-1 text-[11px] text-secondary">
                     {item.reasons.map((r, idx) => (
                       <li key={idx} className="flex items-start gap-1.5">
-                        <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-muted" />
+                        <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0 text-accent/70" />
                         <span>{r}</span>
                       </li>
                     ))}
                   </ul>
 
                   {item.sec_alerts.length > 0 && (
-                    <div className="mt-2 space-y-1 border-t border-border/50 pt-2">
+                    <div className="mt-2.5 space-y-1.5 border-t border-border/60 pt-2">
                       <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">
                         近 14 日 SEC 法定披露 ({item.sec_alerts.length})
                       </div>
@@ -237,7 +240,7 @@ export function EquityAuditVetoPanel({
                           <div className="flex items-center gap-1.5">
                             <span
                               className={cn(
-                                'rounded px-1 py-0.5 font-mono text-[10px] font-semibold',
+                                'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
                                 a.severity === 'RED'
                                   ? 'bg-danger/15 text-danger'
                                   : a.severity === 'YELLOW'
