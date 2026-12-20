@@ -1,0 +1,6655 @@
+{
+  "assets": [
+    {
+      "ticker": "EEM",
+      "token": "EEMon",
+      "name": "iShares MSCI Emerging Markets ETF",
+      "kind": "基金",
+      "bnb_address": "0x00c81d35eddf44c75d4db9e07bdcdc236eb0ebcf",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000004266",
+        "C000011970"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "MRNA",
+      "token": "MRNAon",
+      "name": "Moderna",
+      "kind": "股票",
+      "bnb_address": "0x01486675da0764ee780ea7cb65c33062e9b2d28c",
+      "cik": 1682852,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "OXY",
+      "token": "OXYon",
+      "name": "Occidental Petroleum",
+      "kind": "股票",
+      "bnb_address": "0x01b5a4ac600be98448dbefbb78bcdf38262552cc",
+      "cik": 797468,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AAL",
+      "token": "AALon",
+      "name": "American Airlines Group",
+      "kind": "股票",
+      "bnb_address": "0x02d608506ca0048d0d991a11f1e7fb8cad1e44f8",
+      "cik": 6201,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NEAR",
+      "token": "NEARon",
+      "name": "iShares Short Duration Bond Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x031d85943ba7ca0304323195e7086a76c35366fb",
+      "cik": null,
+      "fund": [
+        1524513,
+        "S000037042",
+        "C000113876"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "ORCL",
+      "token": "ORCLon",
+      "name": "Oracle",
+      "kind": "股票",
+      "bnb_address": "0x03e4bd1ea53f1da84513da0319d1f03dd1bbcf93",
+      "cik": 1341439,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BIL",
+      "token": "BILon",
+      "name": "SPDR Bloomberg 1-3 Month T-Bill ETF",
+      "kind": "基金",
+      "bnb_address": "0x03f09e2ef6e64d804a5579e21e7b519db174cf54",
+      "cik": null,
+      "fund": [
+        1064642,
+        "S000017326",
+        "C000047963"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "ETHA",
+      "token": "ETHAon",
+      "name": "iShares Ethereum Trust ETF",
+      "kind": "基金",
+      "bnb_address": "0x04b16ff1f9673146f68aa5d5f57aa45adcf068e1",
+      "cik": 2000638,
+      "fund": null,
+      "detail": "Crypto ETF"
+    },
+    {
+      "ticker": "NKE",
+      "token": "NKEon",
+      "name": "Nike",
+      "kind": "股票",
+      "bnb_address": "0x04b5e199f2ec84f78b111035f57b16bee448db6f",
+      "cik": 320187,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "COHR",
+      "token": "COHRon",
+      "name": "Coherent",
+      "kind": "股票",
+      "bnb_address": "0x0585756aafb241b0f8a9df62db26c566091bde0b",
+      "cik": 820318,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DRAM",
+      "token": "DRAMon",
+      "name": "Roundhill Memory ETF",
+      "kind": "基金",
+      "bnb_address": "0x087b5761b161429013d41ea54cd2fb6022a21564",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CPER",
+      "token": "CPERon",
+      "name": "US Copper Index Fund",
+      "kind": "基金",
+      "bnb_address": "0x0888edfec4c0a66fce074796cf4f6509c00f6c49",
+      "cik": 1479247,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "NVO",
+      "token": "NVOon",
+      "name": "Novo Nordisk",
+      "kind": "股票",
+      "bnb_address": "0x08a513779f46ffb7a34f16094a94016d010128a8",
+      "cik": 353278,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "AGG",
+      "token": "AGGon",
+      "name": "iShares Core US Aggregate Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x08ce97f3d5cf11e577d091ab048bc5e2eae3fabb",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004362",
+        "C000012092"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "GOOGL",
+      "token": "GOOGLon",
+      "name": "Alphabet Class A",
+      "kind": "股票",
+      "bnb_address": "0x091fc7778e6932d4009b087b191d1ee3bac5729a",
+      "cik": 1652044,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DGXX",
+      "token": "DGXXon",
+      "name": "Digi Power X",
+      "kind": "股票",
+      "bnb_address": "0x09f5a6ee1b46787dd252827e40502c4980a0285d",
+      "cik": 1854368,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TT",
+      "token": "TTon",
+      "name": "Trane Technologies",
+      "kind": "股票",
+      "bnb_address": "0x0afa28a7ac4e44b1f771515c200f4d67b1f5e8d0",
+      "cik": 1466258,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AAON",
+      "token": "AAONon",
+      "name": "AAON",
+      "kind": "股票",
+      "bnb_address": "0x0b61036b5182a29a228d8ed9e647a16f62bad1bc",
+      "cik": 824142,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ALB",
+      "token": "ALBon",
+      "name": "Albemarle",
+      "kind": "股票",
+      "bnb_address": "0x0b790abd6594918de1022233b7cc79badb84d92a",
+      "cik": 915913,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AXTI",
+      "token": "AXTIon",
+      "name": "AXT",
+      "kind": "股票",
+      "bnb_address": "0x0c50323af81d5c33822c6add256fb9093d42bc74",
+      "cik": 1051627,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "QQQ",
+      "token": "QQQon",
+      "name": "Invesco QQQ",
+      "kind": "基金",
+      "bnb_address": "0x0cde6936d305d5b34667fc46425e852efd73559a",
+      "cik": null,
+      "fund": [
+        1067839,
+        "S000101292",
+        "C000271435"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "GS",
+      "token": "GSon",
+      "name": "Goldman Sachs",
+      "kind": "股票",
+      "bnb_address": "0x0d4f9b25f81163fb4840ba4f434672543823000c",
+      "cik": 886982,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "COP",
+      "token": "COPon",
+      "name": "ConocoPhillips",
+      "kind": "股票",
+      "bnb_address": "0x0d586b51a90dc999f9bb6a0506da7f034a1d3a2e",
+      "cik": 1163165,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HYG",
+      "token": "HYGon",
+      "name": "iBoxx $ High Yield Corporate Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x0dae81a905b645a3d1e67129b89cd0acda224e9a",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000016772",
+        "C000046846"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "ADI",
+      "token": "ADIon",
+      "name": "Analog Devices",
+      "kind": "股票",
+      "bnb_address": "0x0e246e05212dbbd78a354c072a92b4e5723b2fa0",
+      "cik": 6281,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PANW",
+      "token": "PANWon",
+      "name": "Palo Alto Networks",
+      "kind": "股票",
+      "bnb_address": "0x0eaa1a75bd682a5669ab2371a559fbd039c6b9eb",
+      "cik": 1327567,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AVGO",
+      "token": "AVGOon",
+      "name": "Broadcom",
+      "kind": "股票",
+      "bnb_address": "0x0ed2e3180edf393e6bf8db124bd15ddd54de150a",
+      "cik": 1730168,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BNTX",
+      "token": "BNTXon",
+      "name": "BioNTech SE",
+      "kind": "股票",
+      "bnb_address": "0x0f3931104d9ce770fe33b1032bedf32d67273fe0",
+      "cik": 1776985,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "LITE",
+      "token": "LITEon",
+      "name": "Lumentum Holdings",
+      "kind": "股票",
+      "bnb_address": "0x0facafb97ffdba3cae88512070af49bd30674cd9",
+      "cik": 1633978,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FLEX",
+      "token": "FLEXon",
+      "name": "Flex",
+      "kind": "股票",
+      "bnb_address": "0x102138be022f8d142bcb817f7264921d65209608",
+      "cik": 866374,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VNQ",
+      "token": "VNQon",
+      "name": "Vanguard Real Estate ETF",
+      "kind": "基金",
+      "bnb_address": "0x10b58a3d9dcec59bb1c3bf6b9c9414eafce711c9",
+      "cik": null,
+      "fund": [
+        734383,
+        "S000002924",
+        "C000032424"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "IVV",
+      "token": "IVVon",
+      "name": "iShares Core S&P 500 ETF",
+      "kind": "基金",
+      "bnb_address": "0x1104eb7e85e25eb45f88e638b0c27a06c1a91cb2",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004310",
+        "C000012040"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SAP",
+      "token": "SAPon",
+      "name": "SAP",
+      "kind": "股票",
+      "bnb_address": "0x111f6f2b9f1c5f3ec841690e1deec606086727da",
+      "cik": 1000184,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "ARQQ",
+      "token": "ARQQon",
+      "name": "Arqit Quantum",
+      "kind": "股票",
+      "bnb_address": "0x1161989389a991532dce453d04d6346c2581c907",
+      "cik": 1859690,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZAUG",
+      "token": "ZAUGon",
+      "name": "Innovator ZAUG ETF",
+      "kind": "基金",
+      "bnb_address": "0x11b664414291512f3b13c7127768ba16fbea35a5",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "EWY",
+      "token": "EWYon",
+      "name": "iShares MSCI South Korea ETF",
+      "kind": "基金",
+      "bnb_address": "0x12b7adc48416a103f63e7e6210f62c81dfb91fd0",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000004258",
+        "C000011962"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SNOW",
+      "token": "SNOWon",
+      "name": "Snowflake",
+      "kind": "股票",
+      "bnb_address": "0x138ed6833ff4e8811e1fea0d005e13726c8886f9",
+      "cik": 1640147,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BMRN",
+      "token": "BMRNon",
+      "name": "BioMarin Pharmaceutical Inc.",
+      "kind": "股票",
+      "bnb_address": "0x14315f0dd6765935ebd9642242aa4f52cb975fef",
+      "cik": 1048477,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AAOI",
+      "token": "AAOIon",
+      "name": "Applied Optoelectronics",
+      "kind": "股票",
+      "bnb_address": "0x149bda9e7251dc36f536d1fe7f92a5ea203f4f3d",
+      "cik": 1158114,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MRVL",
+      "token": "MRVLon",
+      "name": "Marvell Technology",
+      "kind": "股票",
+      "bnb_address": "0x1501ec83ffef405b4331cc4f73277a40fb0c627d",
+      "cik": 1835632,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GLTR",
+      "token": "GLTRon",
+      "name": "abrdn Physical Precious Metals Basket Shares ETF",
+      "kind": "基金",
+      "bnb_address": "0x15580092796f69825cff4738cac55d05d41eaa42",
+      "cik": 1483386,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "SOXQ",
+      "token": "SOXQon",
+      "name": "Invesco PHLX Semiconductor ETF",
+      "kind": "基金",
+      "bnb_address": "0x15688f10470dfddcb4e2d60cd2acfd3ec418317a",
+      "cik": null,
+      "fund": [
+        1378872,
+        "S000072470",
+        "C000228755"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "VTI",
+      "token": "VTIon",
+      "name": "Vanguard Total Stock Market ETF",
+      "kind": "基金",
+      "bnb_address": "0x158734153f354cb326ee690c3d55f810dcb0fc90",
+      "cik": null,
+      "fund": [
+        36405,
+        "S000002848",
+        "C000007808"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "IJH",
+      "token": "IJHon",
+      "name": "iShares Core S&P MidCap ETF",
+      "kind": "基金",
+      "bnb_address": "0x167e93a849a0cc479769132552b99aa1cfa0948c",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004307",
+        "C000012037"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ZJUL",
+      "token": "ZJULon",
+      "name": "Innovator ZJUL ETF",
+      "kind": "基金",
+      "bnb_address": "0x16b384878990f94fe3a6a18e5e46a5eff1a50a08",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SQQQ",
+      "token": "SQQQon",
+      "name": "ProShares UltraPro Short QQQ",
+      "kind": "基金",
+      "bnb_address": "0x17515b68378d86c38f394c666e79907da05dcba9",
+      "cik": null,
+      "fund": [
+        1174610,
+        "S000024909",
+        "C000074099"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "BE",
+      "token": "BEon",
+      "name": "Bloom Energy",
+      "kind": "股票",
+      "bnb_address": "0x17d03ae104a9d12e9e5794efb109b817dd7f3404",
+      "cik": 1664703,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "APLD",
+      "token": "APLDon",
+      "name": "Applied Digital",
+      "kind": "股票",
+      "bnb_address": "0x18de24acb876c0b8392d9c55583bb21c0355980b",
+      "cik": 1144879,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HOOD",
+      "token": "HOODon",
+      "name": "Robinhood Markets",
+      "kind": "股票",
+      "bnb_address": "0x19601179a60f55ff6636f5d1a8b6671053bd60a8",
+      "cik": 1783879,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CPNG",
+      "token": "CPNGon",
+      "name": "Coupang",
+      "kind": "股票",
+      "bnb_address": "0x19904bc04c09e5d29ed216ddd105bdf103a0ba2d",
+      "cik": 1834584,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HUBB",
+      "token": "HUBBon",
+      "name": "Hubbell",
+      "kind": "股票",
+      "bnb_address": "0x1c42c07257f936a7c4f84b8d756c95817e23631a",
+      "cik": 48898,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DGRW",
+      "token": "DGRWon",
+      "name": "WisdomTree US Quality Dividend Growth Fund",
+      "kind": "基金",
+      "bnb_address": "0x1cd89241b26fcdc421fd02907d6504c8abbfe1bc",
+      "cik": null,
+      "fund": [
+        1350487,
+        "S000040816",
+        "C000126584"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "V",
+      "token": "Von",
+      "name": "Visa",
+      "kind": "股票",
+      "bnb_address": "0x1cde419fae0ef7f7931ae3e29e5f411c8c5e5fa1",
+      "cik": 1403161,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VFS",
+      "token": "VFSon",
+      "name": "VinFast Auto",
+      "kind": "股票",
+      "bnb_address": "0x1d2eaaf0ae00382893aa4318bd88d1cd0e9b858a",
+      "cik": 1913510,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AMC",
+      "token": "AMCon",
+      "name": "AMC Entertainment",
+      "kind": "股票",
+      "bnb_address": "0x1d7b5e06fdbe4fd33f5c64c081e32b5d539751d0",
+      "cik": 1411579,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MTSI",
+      "token": "MTSIon",
+      "name": "MACOM Technology Solutions Holdings",
+      "kind": "股票",
+      "bnb_address": "0x1dcd320c5d7b84cd407437c58d56cbbdd0d9d8f3",
+      "cik": 1493594,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EXTR",
+      "token": "EXTRon",
+      "name": "Extreme Networks",
+      "kind": "股票",
+      "bnb_address": "0x1eada1306df72a5607827416c1a1307d7056dfff",
+      "cik": 1078271,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "XYLD",
+      "token": "XYLDon",
+      "name": "Global X S&P 500 Covered Call ETF",
+      "kind": "基金",
+      "bnb_address": "0x1fe12abdf560c753acbc63533519d74801e04958",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000063353",
+        "C000205376"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "GRND",
+      "token": "GRNDon",
+      "name": "Grindr",
+      "kind": "股票",
+      "bnb_address": "0x20cce48d767ed68cbba7727c4c504efe5bcb626c",
+      "cik": 1820144,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PENG",
+      "token": "PENGon",
+      "name": "Penguin Solutions",
+      "kind": "股票",
+      "bnb_address": "0x2144d620e3471441b12bf256e01a09eaa5ea7f12",
+      "cik": 1616533,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NUE",
+      "token": "NUEon",
+      "name": "Nucor",
+      "kind": "股票",
+      "bnb_address": "0x2155f5344ba7763f80420de617af41e56de0552b",
+      "cik": 73309,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "USAR",
+      "token": "USARon",
+      "name": "USA Rare Earth",
+      "kind": "股票",
+      "bnb_address": "0x2206e07410a8fe9ef595e7184b2e9d160fdb7211",
+      "cik": 1970622,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IEMG",
+      "token": "IEMGon",
+      "name": "iShares Core MSCI Emerging Markets ETF",
+      "kind": "基金",
+      "bnb_address": "0x22092c94a91d019ad15536725598b0a6be0a73c0",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000038923",
+        "C000119708"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "BKCH",
+      "token": "BKCHon",
+      "name": "Global X Blockchain ETF",
+      "kind": "基金",
+      "bnb_address": "0x2291e5361f4ef7bb0d6703377bf497bfe4325152",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000072329",
+        "C000228456"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "GNRC",
+      "token": "GNRCon",
+      "name": "Generac Holdings",
+      "kind": "股票",
+      "bnb_address": "0x237c9f794edaaa0071cdf64a41c25eb76771754b",
+      "cik": 1474735,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CORO",
+      "token": "COROon",
+      "name": "iShares International Country Rotation Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x23def658ea0b4081161d9ab8fdfeef5345bcafbd",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "RDW",
+      "token": "RDWon",
+      "name": "Redwire",
+      "kind": "股票",
+      "bnb_address": "0x23e39d94807a8bb7e3f8294b4911d04ee26dce39",
+      "cik": 1819810,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FLHY",
+      "token": "FLHYon",
+      "name": "Franklin High Yield Corporate ETF",
+      "kind": "基金",
+      "bnb_address": "0x240eb4859b4537d250cf784cc758c404da5fe4bd",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000061946",
+        "C000200689"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "PWR",
+      "token": "PWRon",
+      "name": "Quanta Services",
+      "kind": "股票",
+      "bnb_address": "0x2418c2e1ae3b8d767594b3974d32610743f88155",
+      "cik": 1050915,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FBEQ",
+      "token": "FBEQon",
+      "name": "Franklin US Equity Bitcoin Drip Index ETF",
+      "kind": "基金",
+      "bnb_address": "0x2429a99b26630f3b71799ecc8d007390cae95273",
+      "cik": null,
+      "fund": null,
+      "detail": "交易所ETF"
+    },
+    {
+      "ticker": "TSLA",
+      "token": "TSLAon",
+      "name": "Tesla",
+      "kind": "股票",
+      "bnb_address": "0x2494b603319d4d9f9715c9f4496d9e0364b59d93",
+      "cik": 1318605,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BLK",
+      "token": "BLKon",
+      "name": "Blackrock, Inc.",
+      "kind": "股票",
+      "bnb_address": "0x24f5471183ea549987f245d6ce236b6108869c92",
+      "cik": 2012383,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TMUS",
+      "token": "TMUSon",
+      "name": "T-Mobile US",
+      "kind": "股票",
+      "bnb_address": "0x2588f20bad92da8dcce7fac8311b5f8ab4690e43",
+      "cik": 1283699,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GLW",
+      "token": "GLWon",
+      "name": "Corning",
+      "kind": "股票",
+      "bnb_address": "0x25a4dbae9a0cd8c75656d6b50ffdf4900cc20d8f",
+      "cik": 24741,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CORZ",
+      "token": "CORZon",
+      "name": "Core Scientific",
+      "kind": "股票",
+      "bnb_address": "0x25ed86472cf3012607dc6576c58e6432968255c2",
+      "cik": 1839341,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MA",
+      "token": "MAon",
+      "name": "Mastercard",
+      "kind": "股票",
+      "bnb_address": "0x25ffda07f585c39848db6573e533d7585679c52d",
+      "cik": 1141391,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BAI",
+      "token": "BAIon",
+      "name": "iShares A.I. Innovation and Tech Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x2659dd96def34ced3679901e5500779be297fe5a",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CAT",
+      "token": "CATon",
+      "name": "Caterpillar",
+      "kind": "股票",
+      "bnb_address": "0x274b0cb6db9473245a31cdea9b789786f4108e4b",
+      "cik": 18230,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "RIVN",
+      "token": "RIVNon",
+      "name": "Rivian Automotive",
+      "kind": "股票",
+      "bnb_address": "0x277e1fa8704c5511fed7e30bc691f922aa30101b",
+      "cik": 1874178,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NTES",
+      "token": "NTESon",
+      "name": "NetEase",
+      "kind": "股票",
+      "bnb_address": "0x282973969118f9fe39bf2ff3d8dd1efee82ccb11",
+      "cik": 1110646,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DRS",
+      "token": "DRSon",
+      "name": "Leonardo DRS",
+      "kind": "股票",
+      "bnb_address": "0x2a0a317660f497d4c4836d1ef5faf5970e69437b",
+      "cik": 1833756,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SOXX",
+      "token": "SOXXon",
+      "name": "iShares Semiconductor ETF",
+      "kind": "基金",
+      "bnb_address": "0x2a3cbf64c8181db4a25d41d4d7a7db9984c59dac",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004354",
+        "C000012084"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "TIP",
+      "token": "TIPon",
+      "name": "iShares TIPS Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x2ac26ec236df5d1d2ad1a6dd4e448a90e45dc35d",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004363",
+        "C000012093"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "GEV",
+      "token": "GEVon",
+      "name": "GE Vernova",
+      "kind": "股票",
+      "bnb_address": "0x2aea1d415d45ccf3eabe565d45dcaf4ea2035b9c",
+      "cik": 1996810,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ARGT",
+      "token": "ARGTon",
+      "name": "Global X MSCI Argentina ETF",
+      "kind": "基金",
+      "bnb_address": "0x2b08f1c28cb1ede3b11d397929f00215fa97ecfa",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000024772",
+        "C000073663"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "PBR",
+      "token": "PBRon",
+      "name": "Petrobras",
+      "kind": "股票",
+      "bnb_address": "0x2b1d5cdecc356530a746c5754231efaeaca64022",
+      "cik": 1119639,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "TNK",
+      "token": "TNKon",
+      "name": "Teekay Tankers",
+      "kind": "股票",
+      "bnb_address": "0x2bbf5ab85f9ceb595dd785db15cc9f2931c6ea64",
+      "cik": 1419945,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ORBX",
+      "token": "ORBXon",
+      "name": "Global X Space Tech ETF",
+      "kind": "基金",
+      "bnb_address": "0x2bc97b1c5f83f080798ee9e38da5fbf621454fcf",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000102162",
+        "C000272624"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ZSEP",
+      "token": "ZSEPon",
+      "name": "Innovator ZSEP ETF",
+      "kind": "基金",
+      "bnb_address": "0x2c4846bb54b2d232d89f9ce763005f0861c72921",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "LOW",
+      "token": "LOWon",
+      "name": "Lowe's",
+      "kind": "股票",
+      "bnb_address": "0x2ec46eed30c94caa5979e6a0395abe824138335f",
+      "cik": 60667,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ONTO",
+      "token": "ONTOon",
+      "name": "Onto Innovation",
+      "kind": "股票",
+      "bnb_address": "0x2f79d36184dfe7968c9d23f87cae1ab72447c1e5",
+      "cik": 704532,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "OUST",
+      "token": "OUSTon",
+      "name": "Ouster",
+      "kind": "股票",
+      "bnb_address": "0x30033a17ea24e90631532582a1917c64afbf87af",
+      "cik": 1816581,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ENPH",
+      "token": "ENPHon",
+      "name": "Enphase Energy",
+      "kind": "股票",
+      "bnb_address": "0x30938154e2697694f41592c2e48459287debe4bf",
+      "cik": 1463101,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "REGN",
+      "token": "REGNon",
+      "name": "Regeneron Pharmaceuticals",
+      "kind": "股票",
+      "bnb_address": "0x30bd85fd4286c5c9857679f5b188f737b4a7b8c0",
+      "cik": 872589,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "JPM",
+      "token": "JPMon",
+      "name": "JPMorgan Chase",
+      "kind": "股票",
+      "bnb_address": "0x317bf42b43a394860718266dec445dcc9fd9da49",
+      "cik": 19617,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UMC",
+      "token": "UMCon",
+      "name": "United Microelectronics",
+      "kind": "股票",
+      "bnb_address": "0x318ddd4d03d84a40cf44772385a0cfb3d4394049",
+      "cik": 1033767,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "OIH",
+      "token": "OIHon",
+      "name": "VanEck Oil Services ETF",
+      "kind": "基金",
+      "bnb_address": "0x31d6011023d6c7695efc29bb016830f3f36de40a",
+      "cik": null,
+      "fund": [
+        1137360,
+        "S000034408",
+        "C000105866"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "HD",
+      "token": "HDon",
+      "name": "Home Depot",
+      "kind": "股票",
+      "bnb_address": "0x31dabf49e4bc1af1456c1819cb6a2562154e92f3",
+      "cik": 354950,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AIQ",
+      "token": "AIQon",
+      "name": "Global X Artificial Intelligence & Technology ETF",
+      "kind": "基金",
+      "bnb_address": "0x333932f15e6e14f4a630163d3224548a721ddfa4",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000061326",
+        "C000198548"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SOXS",
+      "token": "SOXSon",
+      "name": "Direxion Daily Semi Bear 3X ETF",
+      "kind": "基金",
+      "bnb_address": "0x335dd4112704f108b5ddd8f8a44bd9ed68522a80",
+      "cik": null,
+      "fund": [
+        1424958,
+        "S000027921",
+        "C000084846"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "UNH",
+      "token": "UNHon",
+      "name": "UnitedHealth",
+      "kind": "股票",
+      "bnb_address": "0x3385cb29cca0ac66f5d2354d13ef977b49a2510f",
+      "cik": 731766,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NAT",
+      "token": "NATon",
+      "name": "Nordic American Tankers",
+      "kind": "股票",
+      "bnb_address": "0x33f3df3cea2a8c4828e88f30be932850cf749739",
+      "cik": 1000177,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LLY",
+      "token": "LLYon",
+      "name": "Eli Lilly",
+      "kind": "股票",
+      "bnb_address": "0x341d31b2be1fee9c00e395a62ba41837f4322eed",
+      "cik": 59478,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CSCO",
+      "token": "CSCOon",
+      "name": "Cisco Systems",
+      "kind": "股票",
+      "bnb_address": "0x34304f2f7cc487eb4186e6d69f5905a613474aa2",
+      "cik": 858877,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TSEM",
+      "token": "TSEMon",
+      "name": "Tower Semiconductor",
+      "kind": "股票",
+      "bnb_address": "0x343324170c91c4d8cf4d439b3e5a619f50621ae7",
+      "cik": 928876,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "COST",
+      "token": "COSTon",
+      "name": "Costco",
+      "kind": "股票",
+      "bnb_address": "0x34375f826fd3dd4e15f883d4f4786bb45eb705ac",
+      "cik": 909832,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ANT",
+      "token": "ANTon",
+      "name": "Anthropic, PBC - Class A Common Stock",
+      "kind": "股票",
+      "bnb_address": "0x343ccbc9f8409f862008b7abebfff20ecf935c75",
+      "cik": 2130357,
+      "fund": null,
+      "detail": "普通股"
+    },
+    {
+      "ticker": "LRCX",
+      "token": "LRCXon",
+      "name": "Lam Research",
+      "kind": "股票",
+      "bnb_address": "0x35895a1fa1aff7fb3204fb01257409fd75acb24c",
+      "cik": 707549,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PYPL",
+      "token": "PYPLon",
+      "name": "PayPal",
+      "kind": "股票",
+      "bnb_address": "0x374d03a6c0d5bd4be0a5117ebe1b49d52ac8a53f",
+      "cik": 1633917,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VRSN",
+      "token": "VRSNon",
+      "name": "VeriSign",
+      "kind": "股票",
+      "bnb_address": "0x37ff203ac221313b620d047eddd7bd6f68d656a6",
+      "cik": 1014473,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PSQ",
+      "token": "PSQon",
+      "name": "ProShares Short QQQ",
+      "kind": "基金",
+      "bnb_address": "0x3802dc739ef9e226f36421a9c15efa519153bbbe",
+      "cik": null,
+      "fund": [
+        1174610,
+        "S000006831",
+        "C000018469"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "EFA",
+      "token": "EFAon",
+      "name": "iShares MSCI EAFE ETF",
+      "kind": "基金",
+      "bnb_address": "0x38b9a53bfdc5dba58a29bd6992341927c2fca637",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004351",
+        "C000012081"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "AAPL",
+      "token": "AAPLon",
+      "name": "Apple",
+      "kind": "股票",
+      "bnb_address": "0x390a684ef9cade28a7ad0dfa61ab1eb3842618c4",
+      "cik": 320193,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BLCR",
+      "token": "BLCRon",
+      "name": "iShares Large Cap Core Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x398ae5b33505f121c359f22b300fbcfa81db79ae",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "BTDR",
+      "token": "BTDRon",
+      "name": "Bitdeer Technologies",
+      "kind": "股票",
+      "bnb_address": "0x3a562836afb1026f5d7a6b6da1125d27fdfee372",
+      "cik": 1899123,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SATS",
+      "token": "SATSon",
+      "name": "Strive SATS Preferred",
+      "kind": "股票",
+      "bnb_address": "0x3a5cc5222ea69bcb47cbeb5da2427568244a1f69",
+      "cik": 1920406,
+      "fund": null,
+      "detail": "Preferred Stock"
+    },
+    {
+      "ticker": "HUT",
+      "token": "HUTon",
+      "name": "Hut 8",
+      "kind": "股票",
+      "bnb_address": "0x3a82f1c847cc55e52e597fd81c63a812c6722541",
+      "cik": 1964789,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NNE",
+      "token": "NNEon",
+      "name": "NANO Nuclear Energy",
+      "kind": "股票",
+      "bnb_address": "0x3c276dd9f9eab5510f9eafd3a6ea54879b27ca3d",
+      "cik": 1923891,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IRDM",
+      "token": "IRDMon",
+      "name": "Iridium Communications",
+      "kind": "股票",
+      "bnb_address": "0x3ce678692a60fb5f31963b05cb158f0ce0ff1736",
+      "cik": 1418819,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "KEYS",
+      "token": "KEYSon",
+      "name": "Keysight Technologies",
+      "kind": "股票",
+      "bnb_address": "0x3de956d959726c448649354c6fbca92b82dc5ed7",
+      "cik": 1601046,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PPLT",
+      "token": "PPLTon",
+      "name": "abrdn Physical Platinum Shares ETF",
+      "kind": "基金",
+      "bnb_address": "0x3ec23f52f6573fc0587a0631dd8c3b107f6bcb35",
+      "cik": 1460235,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "HIVE",
+      "token": "HIVEon",
+      "name": "HIVE Digital Technologies",
+      "kind": "股票",
+      "bnb_address": "0x3f19a16a401a6af05150479ccb76ef2fb57b0df3",
+      "cik": 1720424,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CAI",
+      "token": "CAIon",
+      "name": "Caris Life Sciences Inc",
+      "kind": "股票",
+      "bnb_address": "0x3f41bcf043a07ca9dc734f24b0a77c01cbfa0e8d",
+      "cik": 2019410,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PALL",
+      "token": "PALLon",
+      "name": "abrdn Physical Palladium Shares ETF",
+      "kind": "基金",
+      "bnb_address": "0x3fcd741646a9790635b938cdb69af5df356cbaab",
+      "cik": 1459862,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "PG",
+      "token": "PGon",
+      "name": "Procter & Gamble",
+      "kind": "股票",
+      "bnb_address": "0x400f1e257f86d25578a0928c94dc95115f09d5c9",
+      "cik": 80424,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EFV",
+      "token": "EFVon",
+      "name": "iShares MSCI EAFE Value ETF",
+      "kind": "基金",
+      "bnb_address": "0x40375e3dd70232eaf264706e5662b90a079e3d31",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004438",
+        "C000012201"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "KO",
+      "token": "KOon",
+      "name": "Coca-Cola",
+      "kind": "股票",
+      "bnb_address": "0x405f38b90bebf1259062cf29da299f3398662bcb",
+      "cik": 21344,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IWF",
+      "token": "IWFon",
+      "name": "iShares Russell 1000 Growth ETF",
+      "kind": "基金",
+      "bnb_address": "0x40755f06ab7f8de1ab3a9413b1ef562d63de19b1",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004346",
+        "C000012076"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "IONQ",
+      "token": "IONQon",
+      "name": "IonQ",
+      "kind": "股票",
+      "bnb_address": "0x40d8e1fbaf69173c47fa493feb50a84eec6b57ee",
+      "cik": 1824920,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "T",
+      "token": "Ton",
+      "name": "AT&T",
+      "kind": "股票",
+      "bnb_address": "0x4255279af47cf10efb9a5c8839f90170f4ef759f",
+      "cik": 732717,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SKHY",
+      "token": "SKHYon",
+      "name": "SK Hynix",
+      "kind": "股票",
+      "bnb_address": "0x4268f2bfb23a7496504aa5ed1ee325248586299f",
+      "cik": 2120882,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "YEAR",
+      "token": "YEARon",
+      "name": "AB Ultra Short Income ETF",
+      "kind": "基金",
+      "bnb_address": "0x4277d20430e901092e259ba9cf7164c37077aaf1",
+      "cik": null,
+      "fund": [
+        1496608,
+        "S000076880",
+        "C000237019"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "OII",
+      "token": "OIIon",
+      "name": "Oceaneering International",
+      "kind": "股票",
+      "bnb_address": "0x4321366277d4a6e170f1f28148c93e8c47636c14",
+      "cik": 73756,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LECO",
+      "token": "LECOon",
+      "name": "Lincoln Electric",
+      "kind": "股票",
+      "bnb_address": "0x43807bf4ce06f4fbb4fa8deac37bf274aea324da",
+      "cik": 59527,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SHOP",
+      "token": "SHOPon",
+      "name": "Shopify",
+      "kind": "股票",
+      "bnb_address": "0x43d0b380c33cd004a6a69abd61843881a2de4113",
+      "cik": 1594805,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CBRS",
+      "token": "CBRSon",
+      "name": "Cerebras Systems",
+      "kind": "股票",
+      "bnb_address": "0x441a4d4fc23f17f4cf23e3d60f12d2bd6f176728",
+      "cik": 2021728,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "RTX",
+      "token": "RTXon",
+      "name": "RTX",
+      "kind": "股票",
+      "bnb_address": "0x44fde2c6bc2c2b54962c69fcef57a2a50121dbd7",
+      "cik": 101829,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NTRA",
+      "token": "NTRAon",
+      "name": "Natera, Inc.",
+      "kind": "股票",
+      "bnb_address": "0x452248f839755c7b777bbc0f6aa49d7f05eb8020",
+      "cik": 1604821,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AMZN",
+      "token": "AMZNon",
+      "name": "Amazon",
+      "kind": "股票",
+      "bnb_address": "0x4553cfe1c09f37f38b12dc509f676964e392f8fc",
+      "cik": 1018724,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ASTS",
+      "token": "ASTSon",
+      "name": "AST SpaceMobile",
+      "kind": "股票",
+      "bnb_address": "0x45abf29515bc23f8c0ed2a06584444ce473a75fb",
+      "cik": 1780312,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BRTR",
+      "token": "BRTRon",
+      "name": "iShares Total Return Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x463196cc72cbad2d1ac1896cde0766bfbbd64443",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "QTUM",
+      "token": "QTUMon",
+      "name": "Defiance Quantum ETF",
+      "kind": "基金",
+      "bnb_address": "0x467c7cf9af95765c1bd6542ffd516bf9603a19b9",
+      "cik": null,
+      "fund": [
+        1540305,
+        "S000062478",
+        "C000202668"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "BIDU",
+      "token": "BIDUon",
+      "name": "Baidu",
+      "kind": "股票",
+      "bnb_address": "0x467e59ce5d5fe01686d4a80dd1e1dae13549aa6c",
+      "cik": 1329099,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "HIMS",
+      "token": "HIMSon",
+      "name": "Hims & Hers Health",
+      "kind": "股票",
+      "bnb_address": "0x4693f6f5ef257381a28afd0673e64d8b32d5c6ad",
+      "cik": 1773751,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ETN",
+      "token": "ETNon",
+      "name": "Eaton",
+      "kind": "股票",
+      "bnb_address": "0x4697b2a050f7b5a8e1ebc27c325f9d78d094f041",
+      "cik": 1551182,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BWET",
+      "token": "BWETon",
+      "name": "Breakwave Tanker Shipping ETF",
+      "kind": "基金",
+      "bnb_address": "0x472f46c5d7409c82234701eff7d4dda4c28b5a93",
+      "cik": 1610940,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "PLUG",
+      "token": "PLUGon",
+      "name": "Plug Power",
+      "kind": "股票",
+      "bnb_address": "0x4752ae8f910b25e64e4406eaad50c1b4e8de7e6d",
+      "cik": 1093691,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LASR",
+      "token": "LASRon",
+      "name": "nLIGHT",
+      "kind": "股票",
+      "bnb_address": "0x476a2cad3197df68186b61bc36296e8d3d2d1b85",
+      "cik": 1124796,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PCG",
+      "token": "PCGon",
+      "name": "PG&E",
+      "kind": "股票",
+      "bnb_address": "0x47b36ddb9dd12a8411f78226f55e8c3f0d65481f",
+      "cik": 1004980,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FCEL",
+      "token": "FCELon",
+      "name": "FuelCell Energy",
+      "kind": "股票",
+      "bnb_address": "0x47bfe4921bd74c66c6b0c35c517abdfb5e3bafb3",
+      "cik": 886128,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FLQL",
+      "token": "FLQLon",
+      "name": "Franklin US Large Cap Multifactor Index ETF",
+      "kind": "基金",
+      "bnb_address": "0x48187890d16aee64798e02c5bed510f4db5694a9",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000057200",
+        "C000181968"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "NVT",
+      "token": "NVTon",
+      "name": "nVent Electric",
+      "kind": "股票",
+      "bnb_address": "0x484ce83bb55b50d70236c7d1e29e0ba7524f905b",
+      "cik": 1720635,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HPE",
+      "token": "HPEon",
+      "name": "Hewlett Packard Enterprise",
+      "kind": "股票",
+      "bnb_address": "0x492e678c1ea048c70edc635047cdbb87ff5362a2",
+      "cik": 1645590,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "RMBS",
+      "token": "RMBSon",
+      "name": "Rambus",
+      "kind": "股票",
+      "bnb_address": "0x49ccb157c77afe5f264c35f0e9178a98d77815ab",
+      "cik": 917273,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "STNG",
+      "token": "STNGon",
+      "name": "Scorpio Tankers",
+      "kind": "股票",
+      "bnb_address": "0x4b1c9087a6fe265a36fbf2c591b0986fe1115f50",
+      "cik": 1483934,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MP",
+      "token": "MPon",
+      "name": "MP Materials",
+      "kind": "股票",
+      "bnb_address": "0x4baf4dc56cf6a525a0874e25cc6372a6a8915135",
+      "cik": 1801368,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "XOM",
+      "token": "XOMon",
+      "name": "Exxon Mobil",
+      "kind": "股票",
+      "bnb_address": "0x4d209d275e3492ac08497a7a42915899c4dd5e86",
+      "cik": 2115436,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NOC",
+      "token": "NOCon",
+      "name": "Northrop Grumman",
+      "kind": "股票",
+      "bnb_address": "0x4d3442d884202584f1729bca20db05472b886b52",
+      "cik": 1133421,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "RDDT",
+      "token": "RDDTon",
+      "name": "Reddit",
+      "kind": "股票",
+      "bnb_address": "0x4da12f47578ef89c76179b760c778e70b668f80b",
+      "cik": 1713445,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HII",
+      "token": "HIIon",
+      "name": "Huntington Ingalls Industries",
+      "kind": "股票",
+      "bnb_address": "0x4dc8dcee22a56feeca930dff45581aa9a14d5e05",
+      "cik": 1501585,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IEI",
+      "token": "IEIon",
+      "name": "iShares 3-7 Year Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x4e07b55e62f443859706e03aea0b3fe3a1bfea8b",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000013695",
+        "C000037537"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "CLOA",
+      "token": "CLOAon",
+      "name": "iShares AAA CLO Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x4ef383f521e803863a33fca8f3f861e53ef9ef9b",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "ZOCT",
+      "token": "ZOCTon",
+      "name": "Innovator ZOCT ETF",
+      "kind": "基金",
+      "bnb_address": "0x4f1a7e696e2550fffd3c241ffafa3cfbe603078a",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SNDK",
+      "token": "SNDKon",
+      "name": "SanDisk",
+      "kind": "股票",
+      "bnb_address": "0x4fd67cb8cfedc718bac984b5936abe3330d0a2a4",
+      "cik": 2023554,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IWM",
+      "token": "IWMon",
+      "name": "iShares Russell 2000 ETF",
+      "kind": "基金",
+      "bnb_address": "0x500eafc69b68acd6f27064f9b75f1c7d91cc4d9f",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004344",
+        "C000012074"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SPOT",
+      "token": "SPOTon",
+      "name": "Spotify",
+      "kind": "股票",
+      "bnb_address": "0x50356167a4dbc38bea6779c045e24e25facedfdc",
+      "cik": 1639920,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WS",
+      "token": "WSon",
+      "name": "Worthington Steel",
+      "kind": "股票",
+      "bnb_address": "0x50e66edb7d0b79ee988f098754a27afaa643b4f5",
+      "cik": 1968487,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GE",
+      "token": "GEon",
+      "name": "General Electric",
+      "kind": "股票",
+      "bnb_address": "0x5151a22421ed4277f1e4ca4785a07b035d548a36",
+      "cik": 40545,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INOD",
+      "token": "INODon",
+      "name": "Innodata",
+      "kind": "股票",
+      "bnb_address": "0x517a25e696421c88218b43cbb7ea0f873b6973a6",
+      "cik": 903651,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ARM",
+      "token": "ARMon",
+      "name": "Arm Holdings plc",
+      "kind": "股票",
+      "bnb_address": "0x527c6436e1eaa4f2065cde4090f798cb5d031dd6",
+      "cik": 1973239,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "BMNR",
+      "token": "BMNRon",
+      "name": "BitMine Immersion Technologies",
+      "kind": "股票",
+      "bnb_address": "0x52ad57a7ea642e99a892afc79e937b383f1b59e9",
+      "cik": 1829311,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ANET",
+      "token": "ANETon",
+      "name": "Arista Networks",
+      "kind": "股票",
+      "bnb_address": "0x538e2838f9ebc9b891399df4a8dcc42890d9dc20",
+      "cik": 1596532,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ENB",
+      "token": "ENBon",
+      "name": "Enbridge",
+      "kind": "股票",
+      "bnb_address": "0x5397cb3f1e419050d9d7160756de0f4ed4f5f898",
+      "cik": 895728,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "COF",
+      "token": "COFon",
+      "name": "Capital One",
+      "kind": "股票",
+      "bnb_address": "0x53a8c5fc5643b437779742f494691e6b7c660a8b",
+      "cik": 927628,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "POWI",
+      "token": "POWIon",
+      "name": "Power Integrations",
+      "kind": "股票",
+      "bnb_address": "0x5417b7cfdb8a187004067297ebf1491c8d6d5c09",
+      "cik": 833640,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FSOL",
+      "token": "FSOLon",
+      "name": "Fidelity Solana Fund",
+      "kind": "基金",
+      "bnb_address": "0x54b92fd77229269ff6484942c123cca72f2d6fec",
+      "cik": 2063380,
+      "fund": null,
+      "detail": "Crypto ETF"
+    },
+    {
+      "ticker": "ECH",
+      "token": "ECHon",
+      "name": "iShares MSCI Chile ETF",
+      "kind": "基金",
+      "bnb_address": "0x551f8db0da800c910e12cf991eac306714481685",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000018070",
+        "C000050066"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SPGI",
+      "token": "SPGIon",
+      "name": "S&P Global",
+      "kind": "股票",
+      "bnb_address": "0x55b370b704240a914f42b5bbb3195431c031f9f8",
+      "cik": 64040,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WOLF",
+      "token": "WOLFon",
+      "name": "Wolfspeed",
+      "kind": "股票",
+      "bnb_address": "0x55b56cc2cdcbc2c58668f72663be7599a46ed79f",
+      "cik": 895419,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AOSL",
+      "token": "AOSLon",
+      "name": "Alpha and Omega Semiconductor",
+      "kind": "股票",
+      "bnb_address": "0x55b8cc618c4209a97250dff926d3d708814d36aa",
+      "cik": 1387467,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "APO",
+      "token": "APOon",
+      "name": "Apollo Global Management",
+      "kind": "股票",
+      "bnb_address": "0x5630b5741a33371d9d935283849a16dc808f7f3a",
+      "cik": 1858681,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ERAS",
+      "token": "ERASon",
+      "name": "Erasca, Inc.",
+      "kind": "股票",
+      "bnb_address": "0x56bb3f07ab727d9a68c77eb132bcbbf294177222",
+      "cik": 1761918,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ALAB",
+      "token": "ALABon",
+      "name": "Astera Labs",
+      "kind": "股票",
+      "bnb_address": "0x573e11cc667a8e5be0c7af2410403371088d3d0d",
+      "cik": 1736297,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "COHU",
+      "token": "COHUon",
+      "name": "Cohu",
+      "kind": "股票",
+      "bnb_address": "0x58ce0de0ced164f2aeab5fcf81d67f3c61cb562c",
+      "cik": 21535,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ABT",
+      "token": "ABTon",
+      "name": "Abbott",
+      "kind": "股票",
+      "bnb_address": "0x5a20886b575058dd7299785f0ea9b1172942a3e0",
+      "cik": 1800,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ENLV",
+      "token": "ENLVon",
+      "name": "Enlivex Therapeutics",
+      "kind": "股票",
+      "bnb_address": "0x5a9d924fc336a5ec8cf3b1909aa660533b50b015",
+      "cik": 1596812,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FUTU",
+      "token": "FUTUon",
+      "name": "Futu Holdings",
+      "kind": "股票",
+      "bnb_address": "0x5acf40056ed51c8bbcd1b125ef803581ac89a627",
+      "cik": 1754581,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "TEL",
+      "token": "TELon",
+      "name": "TE Connectivity",
+      "kind": "股票",
+      "bnb_address": "0x5c50ffd365c852f5e72bfbc2c1ae621e2aca5ece",
+      "cik": 1385157,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MXL",
+      "token": "MXLon",
+      "name": "MaxLinear",
+      "kind": "股票",
+      "bnb_address": "0x5cb7671740877723c9ad55348a751d7b57052e07",
+      "cik": 1288469,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GD",
+      "token": "GDon",
+      "name": "General Dynamics",
+      "kind": "股票",
+      "bnb_address": "0x5d1a9d8aa362a6424b65fcb601e52fefce5b4efa",
+      "cik": 40533,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INCE",
+      "token": "INCEon",
+      "name": "Franklin Income Equity Focus ETF",
+      "kind": "基金",
+      "bnb_address": "0x5e24db6de4c21e2c8f9e81bacfcedfbac2dee4aa",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000053774",
+        "C000169124"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "KEEL",
+      "token": "KEELon",
+      "name": "Keel Infrastructure",
+      "kind": "股票",
+      "bnb_address": "0x5e3ca19c533c8c0381eac5319624596557c279ed",
+      "cik": 1812477,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NEM",
+      "token": "NEMon",
+      "name": "Newmont",
+      "kind": "股票",
+      "bnb_address": "0x5e63232993789601ce362e0240a299c1dfcbfbec",
+      "cik": 1164727,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AMAT",
+      "token": "AMATon",
+      "name": "Applied Materials",
+      "kind": "股票",
+      "bnb_address": "0x5ecc352c4640f1d26bd231dbbd171f40f7d0eec6",
+      "cik": 6951,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BNO",
+      "token": "BNOon",
+      "name": "US Brent Oil Fund",
+      "kind": "基金",
+      "bnb_address": "0x5f2d37192576a6804f44722eb828e280d5fb43dc",
+      "cik": 1472494,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "BTGO",
+      "token": "BTGOon",
+      "name": "BitGo Holdings",
+      "kind": "股票",
+      "bnb_address": "0x5fa699c0c1319b8d86489af77dfde4fa97b47df8",
+      "cik": 1740604,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IDEF",
+      "token": "IDEFon",
+      "name": "iShares Defense Industrials Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x5fb339393773414039295ea97a92614fed85d556",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "MELI",
+      "token": "MELIon",
+      "name": "MercadoLibre",
+      "kind": "股票",
+      "bnb_address": "0x60a8f8e05200ff73afde9e2cae819bf1605f0bdd",
+      "cik": 1099590,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EMR",
+      "token": "EMRon",
+      "name": "Emerson Electric",
+      "kind": "股票",
+      "bnb_address": "0x60b273bdf00a9a52238ca706257f61efc55bdee0",
+      "cik": 32604,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FIGR",
+      "token": "FIGRon",
+      "name": "Figure Technology Solutions",
+      "kind": "股票",
+      "bnb_address": "0x620477782cea4c4171165396f8014edef83a13da",
+      "cik": 2064124,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WFC",
+      "token": "WFCon",
+      "name": "Wells Fargo",
+      "kind": "股票",
+      "bnb_address": "0x629520dee1620def11596f84e85de9f1ff653012",
+      "cik": 72971,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TCOM",
+      "token": "TCOMon",
+      "name": "Trip.com Group",
+      "kind": "股票",
+      "bnb_address": "0x6459303f58244ff1e7a42b90aa3782dfb6ca6969",
+      "cik": 1269238,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "QYLD",
+      "token": "QYLDon",
+      "name": "Global X NASDAQ 100 Covered Call ETF",
+      "kind": "基金",
+      "bnb_address": "0x64e023411215c3b75b9f339b7b77f179cd04c527",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000063352",
+        "C000205375"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "LEMB",
+      "token": "LEMBon",
+      "name": "iShares J.P. Morgan EM Local Currency Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x653156b9a46e21906dddc82414871bbdb0261319",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000033806",
+        "C000104446"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "CEG",
+      "token": "CEGon",
+      "name": "Constellation Energy",
+      "kind": "股票",
+      "bnb_address": "0x65d84f0990b7394209d591380c2952c83d778aa3",
+      "cik": 1868275,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ECO",
+      "token": "ECOon",
+      "name": "Okeanis Eco Tankers",
+      "kind": "股票",
+      "bnb_address": "0x660ab35be0f102a1d4d4b60a96ac3abfd345e038",
+      "cik": 1964954,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AUR",
+      "token": "AURon",
+      "name": "Aurora Innovation",
+      "kind": "股票",
+      "bnb_address": "0x66a1409fe303d00209202933e3d31ee43aaab39d",
+      "cik": 1828108,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BRHY",
+      "token": "BRHYon",
+      "name": "iShares High Yield Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x6860a2f969a8133a23421ddce21397995139d7e8",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "TEN",
+      "token": "TENon",
+      "name": "Tsakos Energy Navigation",
+      "kind": "股票",
+      "bnb_address": "0x686f8264625fe4e51f520db856003a4dd52a49ff",
+      "cik": 1166663,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IBIT",
+      "token": "IBITon",
+      "name": "iShares Bitcoin Trust ETF",
+      "kind": "基金",
+      "bnb_address": "0x68b07cef227cea1b2b6683921c8c825cd5c69ec7",
+      "cik": 1980994,
+      "fund": null,
+      "detail": "Crypto ETF"
+    },
+    {
+      "ticker": "PTGX",
+      "token": "PTGXon",
+      "name": "Protagonist Therapeutics, Inc.",
+      "kind": "股票",
+      "bnb_address": "0x6a28d66cd0db1730c1227465f03848e295a34b21",
+      "cik": 1377121,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SIL",
+      "token": "SILon",
+      "name": "Global X Silver Miners ETF",
+      "kind": "基金",
+      "bnb_address": "0x6a4c1b7aa18638fac4c8e0d1961405e27c25baf1",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000028730",
+        "C000087861"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SPY",
+      "token": "SPYon",
+      "name": "SPDR S&P 500 ETF",
+      "kind": "基金",
+      "bnb_address": "0x6a708ead771238919d85930b5a0f10454e1c331a",
+      "cik": 884394,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "LPTH",
+      "token": "LPTHon",
+      "name": "LightPath Technologies",
+      "kind": "股票",
+      "bnb_address": "0x6ad19e0a57cfea0bc521a12c6c82372852842933",
+      "cik": 889971,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MSFT",
+      "token": "MSFTon",
+      "name": "Microsoft",
+      "kind": "股票",
+      "bnb_address": "0x6bfe75d1ad432050ea973c3a3dcd88f02e2444c3",
+      "cik": 789019,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HIMX",
+      "token": "HIMXon",
+      "name": "Himax Technologies",
+      "kind": "股票",
+      "bnb_address": "0x6cf3b84f0ba4d86d9f6987812a11db2c447d9483",
+      "cik": 1342338,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "ZFEB",
+      "token": "ZFEBon",
+      "name": "Innovator ZFEB ETF",
+      "kind": "基金",
+      "bnb_address": "0x6e2be4514b705c9fad357e6e556c67c710190bb9",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "INTU",
+      "token": "INTUon",
+      "name": "Intuit",
+      "kind": "股票",
+      "bnb_address": "0x6e3e077a6c0e3c27fd6d00b97387d9b7bd451bab",
+      "cik": 896878,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TER",
+      "token": "TERon",
+      "name": "Teradyne",
+      "kind": "股票",
+      "bnb_address": "0x6f040fc3061374304bddbfdae9d688d7c868c785",
+      "cik": 97210,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PAVE",
+      "token": "PAVEon",
+      "name": "Global X US Infrastructure Development ETF",
+      "kind": "基金",
+      "bnb_address": "0x6f28cb07790c1049ecd7482d09fd13b977b47201",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000056509",
+        "C000178804"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "NFLX",
+      "token": "NFLXon",
+      "name": "Netflix",
+      "kind": "股票",
+      "bnb_address": "0x7048f5227b032326cc8dbc53cf3fddd947a2c757",
+      "cik": 1065280,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "APH",
+      "token": "APHon",
+      "name": "Amphenol",
+      "kind": "股票",
+      "bnb_address": "0x70afc3a600f843d2018df16b0b316e4bc9c603e9",
+      "cik": 820313,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DNN",
+      "token": "DNNon",
+      "name": "Denison Mines",
+      "kind": "股票",
+      "bnb_address": "0x70bd780076e25d087ed9c35f4e4a540522abe8cf",
+      "cik": 1063259,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SOFI",
+      "token": "SOFIon",
+      "name": "SoFi Technologies",
+      "kind": "股票",
+      "bnb_address": "0x71507068e98049cba81e9bbc8d901e4a2f4222eb",
+      "cik": 1818874,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ROIV",
+      "token": "ROIVon",
+      "name": "Roivant Sciences Ltd.",
+      "kind": "股票",
+      "bnb_address": "0x71c63cb88cc3538437560cd1f87daca82db0fc79",
+      "cik": 1635088,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "STRC",
+      "token": "STRCon",
+      "name": "Strategy Inc Variable Rate Series A Perpetual Stretch Preferred Stock",
+      "kind": "股票",
+      "bnb_address": "0x71e9dc9debc18650bd2342b93623b88c2ad00c89",
+      "cik": 1050446,
+      "fund": null,
+      "detail": "Preferred Stock"
+    },
+    {
+      "ticker": "MSTR",
+      "token": "MSTRon",
+      "name": "MicroStrategy",
+      "kind": "股票",
+      "bnb_address": "0x7313ea16493b2f55054df0131a3a14b043ec8992",
+      "cik": 1050446,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SATA",
+      "token": "SATAon",
+      "name": "Strive Preferred",
+      "kind": "股票",
+      "bnb_address": "0x732823512ba98d1bcde471ca023ee2a0c9f117b7",
+      "cik": 1920406,
+      "fund": null,
+      "detail": "Preferred Stock"
+    },
+    {
+      "ticker": "KWEB",
+      "token": "KWEBon",
+      "name": "KraneShares CSI China Internet ETF",
+      "kind": "基金",
+      "bnb_address": "0x7437203800140ba7d9081dde8cef09ee40e3bf03",
+      "cik": null,
+      "fund": [
+        1547576,
+        "S000041596",
+        "C000129136"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "DASH",
+      "token": "DASHon",
+      "name": "DoorDash",
+      "kind": "股票",
+      "bnb_address": "0x7567c2a46bce46373b454682f3d95e6535bde144",
+      "cik": 1792789,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HYS",
+      "token": "HYSon",
+      "name": "PIMCO 0-5 Year High Yield Corporate Bond Index ETF",
+      "kind": "基金",
+      "bnb_address": "0x75e9d68e99e76714ed1a7663ab48ba3aabd7a6c5",
+      "cik": null,
+      "fund": [
+        1450011,
+        "S000028996",
+        "C000089019"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "CRWV",
+      "token": "CRWVon",
+      "name": "CoreWeave",
+      "kind": "股票",
+      "bnb_address": "0x76e39171cb665a35981e744e2ceb7012f76caeac",
+      "cik": 1769628,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ISRG",
+      "token": "ISRGon",
+      "name": "Intuitive Surgical",
+      "kind": "股票",
+      "bnb_address": "0x784584933c2192caa062e90d8140d94768ce62d8",
+      "cik": 1035267,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INRO",
+      "token": "INROon",
+      "name": "iShares US Industry Rotation Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x790cfb394b1f399a3543ba1f835dde114a387eeb",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "WEN",
+      "token": "WENon",
+      "name": "The Wendy's Company",
+      "kind": "股票",
+      "bnb_address": "0x79ed7f4d9668e8e7aaadd12a711d19064840b9a5",
+      "cik": 30697,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HAL",
+      "token": "HALon",
+      "name": "Halliburton",
+      "kind": "股票",
+      "bnb_address": "0x7a18bb5fd6ba6343180afdcf6dc406ef17f7fc04",
+      "cik": 45012,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AME",
+      "token": "AMEon",
+      "name": "AMETEK",
+      "kind": "股票",
+      "bnb_address": "0x7a5bd36047a9d15c90fa79b0654de8dd9d6ebbb1",
+      "cik": 1037868,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ACN",
+      "token": "ACNon",
+      "name": "Accenture",
+      "kind": "股票",
+      "bnb_address": "0x7af44d51d1fb88c5b74fc71d3cba649bb8099d14",
+      "cik": 1467373,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZJAN",
+      "token": "ZJANon",
+      "name": "Innovator ZJAN ETF",
+      "kind": "基金",
+      "bnb_address": "0x7b5d01d315485280e6c4fe620405fb9c2e226a33",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CLS",
+      "token": "CLSon",
+      "name": "Celestica",
+      "kind": "股票",
+      "bnb_address": "0x7b695132b165cb6703f0212bbb1e91a782526156",
+      "cik": 1030894,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WMB",
+      "token": "WMBon",
+      "name": "Williams",
+      "kind": "股票",
+      "bnb_address": "0x7b7abd762a400c9768cdeeef3c01dae39e0b8427",
+      "cik": 107263,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BBAI",
+      "token": "BBAIon",
+      "name": "BigBear.ai Holdings",
+      "kind": "股票",
+      "bnb_address": "0x7ba995f1662a01f3be0dc299ce94bb7e9c7075f5",
+      "cik": 1836981,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SWKS",
+      "token": "SWKSon",
+      "name": "Skyworks Solutions",
+      "kind": "股票",
+      "bnb_address": "0x7bd821eaad82cb92c1ea64dac1f3bb2e787e959a",
+      "cik": 4127,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZAPR",
+      "token": "ZAPRon",
+      "name": "Innovator ZAPR ETF",
+      "kind": "基金",
+      "bnb_address": "0x7c2494b59500aeb76eb942579a0f2c080da4bda0",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ASST",
+      "token": "ASSTon",
+      "name": "Strive",
+      "kind": "股票",
+      "bnb_address": "0x80d672ea969ea634345618312c8ccf4322f0675c",
+      "cik": 1920406,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LSCC",
+      "token": "LSCCon",
+      "name": "Lattice Semiconductor",
+      "kind": "股票",
+      "bnb_address": "0x80f03abcb2bd85237740dd69f87d2f5de3909012",
+      "cik": 855658,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CAPR",
+      "token": "CAPRon",
+      "name": "Capricor Therapeutics",
+      "kind": "股票",
+      "bnb_address": "0x812fc2943371c952c6c8daf99fe665eb0e40cd27",
+      "cik": 1133869,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GEMI",
+      "token": "GEMIon",
+      "name": "Gemini Space Station",
+      "kind": "股票",
+      "bnb_address": "0x817942d5de16092656568e9f67f54ccb462f8989",
+      "cik": 2055592,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GOOG",
+      "token": "GOOGon",
+      "name": "Alphabet Inc",
+      "kind": "股票",
+      "bnb_address": "0x817f1f6780f99bcaac394a59cb0261962df5da8b",
+      "cik": 1652044,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TWST",
+      "token": "TWSTon",
+      "name": "Twist Bioscience Corporation",
+      "kind": "股票",
+      "bnb_address": "0x820f09c2ebe7852e14a1310008bf7af4d29d4f09",
+      "cik": 1581280,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VSH",
+      "token": "VSHon",
+      "name": "Vishay Intertechnology",
+      "kind": "股票",
+      "bnb_address": "0x821aef7d0f4347bb9ea6f293a98b19d823eef0c5",
+      "cik": 103730,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WCC",
+      "token": "WCCon",
+      "name": "WESCO International",
+      "kind": "股票",
+      "bnb_address": "0x82436bae31ae373258ba567f32087eefc32189f2",
+      "cik": 929008,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EWJ",
+      "token": "EWJon",
+      "name": "iShares MSCI Japan ETF",
+      "kind": "基金",
+      "bnb_address": "0x82715299f3f132fb85f3de1f7e8fafd3d79f3eb5",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000004249",
+        "C000011953"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "QUBT",
+      "token": "QUBTon",
+      "name": "Quantum Computing",
+      "kind": "股票",
+      "bnb_address": "0x82e07c1017032cfd889b1ca81ebe722c4d4de825",
+      "cik": 1758009,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "JAAA",
+      "token": "JAAAon",
+      "name": "Janus Henderson AAA CLO ETF",
+      "kind": "基金",
+      "bnb_address": "0x84719a1082ed487c7eeac7d69885e3cc2009ea78",
+      "cik": null,
+      "fund": [
+        1500604,
+        "S000069705",
+        "C000222294"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "HSAI",
+      "token": "HSAIon",
+      "name": "Hesai Group",
+      "kind": "股票",
+      "bnb_address": "0x847ef23a3f99af79a185ce033e1664165b846eea",
+      "cik": 1861737,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "HYGW",
+      "token": "HYGWon",
+      "name": "iShares High Yield Corporate Bond BuyWrite Strategy ETF",
+      "kind": "基金",
+      "bnb_address": "0x85b53a9344884ae428e0e15f05a1819d280d4be7",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000076779",
+        "C000236814"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "ABBV",
+      "token": "ABBVon",
+      "name": "AbbVie",
+      "kind": "股票",
+      "bnb_address": "0x8677abad7b458bf16a0fb2676dfc7d3f55ac202a",
+      "cik": 1551152,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MRK",
+      "token": "MRKon",
+      "name": "Merck",
+      "kind": "股票",
+      "bnb_address": "0x869027261075c3c239d6a26842579b93802606f4",
+      "cik": 310158,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SEDG",
+      "token": "SEDGon",
+      "name": "SolarEdge Technologies",
+      "kind": "股票",
+      "bnb_address": "0x8755c5c39b1aa9053a83ac731242a2cf4d04b0fe",
+      "cik": 1419612,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IALT",
+      "token": "IALTon",
+      "name": "iShares Systematic Alternatives Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x879fc0d8dfdb13b4af3513d9838f82c4df8f57e8",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "OPRA",
+      "token": "OPRAon",
+      "name": "Opera",
+      "kind": "股票",
+      "bnb_address": "0x88672043905bdd272df55a5a7bb1b7e1e693cbc5",
+      "cik": 1737450,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ITA",
+      "token": "ITAon",
+      "name": "iShares US Aerospace and Defense ETF",
+      "kind": "基金",
+      "bnb_address": "0x88b90f45bd6a4f97f7d85d280ed64a40880e4935",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000009423",
+        "C000025777"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "USPX",
+      "token": "USPXon",
+      "name": "Franklin U.S. Equity Index ETF",
+      "kind": "基金",
+      "bnb_address": "0x894866bde9335bef347784e66ecb9bf0e942ffc0",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000053154",
+        "C000167261"
+      ],
+      "detail": "交易所ETF"
+    },
+    {
+      "ticker": "CIEN",
+      "token": "CIENon",
+      "name": "Ciena",
+      "kind": "股票",
+      "bnb_address": "0x89a9f7114be6b220fae645ba0cbb720889867415",
+      "cik": 936395,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MEI",
+      "token": "MEIon",
+      "name": "Methode Electronics",
+      "kind": "股票",
+      "bnb_address": "0x89c37104afcee9a72187e05d960a1e09763a126e",
+      "cik": 65270,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PURR",
+      "token": "PURRon",
+      "name": "Hyperliquid Strategies",
+      "kind": "股票",
+      "bnb_address": "0x89cc700f308a4c59889fbf3286216554c53b0601",
+      "cik": 2078856,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NVMI",
+      "token": "NVMIon",
+      "name": "Nova",
+      "kind": "股票",
+      "bnb_address": "0x8a5f83a4b3ad2b9604f53c4ddf8dce1329f9d433",
+      "cik": 1109345,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PFE",
+      "token": "PFEon",
+      "name": "Pfizer",
+      "kind": "股票",
+      "bnb_address": "0x8a83c31d6751833b4940b6e871c48d9a15a07b46",
+      "cik": 78003,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LWLG",
+      "token": "LWLGon",
+      "name": "Lightwave Logic",
+      "kind": "股票",
+      "bnb_address": "0x8ac67002282eea816afa0160d22a8d27f05ba07b",
+      "cik": 1325964,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "STM",
+      "token": "STMon",
+      "name": "STMicroelectronics",
+      "kind": "股票",
+      "bnb_address": "0x8b46599e0e80a34f37e97df58e741ca904cdfabd",
+      "cik": 932787,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "CEVA",
+      "token": "CEVAon",
+      "name": "CEVA",
+      "kind": "股票",
+      "bnb_address": "0x8b68b3d3173c406d2c5f4f2107d54e6562a23120",
+      "cik": 1173489,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MU",
+      "token": "MUon",
+      "name": "Micron Technology",
+      "kind": "股票",
+      "bnb_address": "0x8b6acf6041a81567f012ff6a4c6d96d5818d74bf",
+      "cik": 723125,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SLV",
+      "token": "SLVon",
+      "name": "iShares Silver Trust",
+      "kind": "基金",
+      "bnb_address": "0x8b872732b07be325a8803cdb480d9d20b6f8d11b",
+      "cik": 1330568,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "QBTS",
+      "token": "QBTSon",
+      "name": "D-Wave Quantum",
+      "kind": "股票",
+      "bnb_address": "0x8c7bf0ed6bc778bde1489de1592c1aad3e66371d",
+      "cik": 1907982,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VRTX",
+      "token": "VRTXon",
+      "name": "Vertex Pharmaceuticals",
+      "kind": "股票",
+      "bnb_address": "0x8c9979dc208f74a5602c38691aa920f121e2f863",
+      "cik": 875320,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "JBL",
+      "token": "JBLon",
+      "name": "Jabil",
+      "kind": "股票",
+      "bnb_address": "0x8d941ebb4921f8d43cfa65233b14a547f96559fc",
+      "cik": 898293,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GGOV",
+      "token": "GGOVon",
+      "name": "iShares Global Government Bond USD Hedged Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x8dd51e233e2344498f876c231a3bd962e9750a6c",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "C",
+      "token": "Con",
+      "name": "Citigroup",
+      "kind": "股票",
+      "bnb_address": "0x8ddb97556f6ae98b4d408c56b167139fe1cbe3e8",
+      "cik": 831001,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IREN",
+      "token": "IRENon",
+      "name": "Iren",
+      "kind": "股票",
+      "bnb_address": "0x8fd70ee385f470c8d6fda2d93a4e49c849bac6a6",
+      "cik": 1878848,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DE",
+      "token": "DEon",
+      "name": "Deere",
+      "kind": "股票",
+      "bnb_address": "0x90ccbb75d61cb65cd73a3abb5df04a75961612b7",
+      "cik": 315189,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "STLD",
+      "token": "STLDon",
+      "name": "Steel Dynamics",
+      "kind": "股票",
+      "bnb_address": "0x90eaa91af0b4559f1f270258bb5cddfafbb62da9",
+      "cik": 1022671,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IEFA",
+      "token": "IEFAon",
+      "name": "iShares Core MSCI EAFE ETF",
+      "kind": "基金",
+      "bnb_address": "0x918008c3d29496c37b478b611967beaca365af36",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000038930",
+        "C000119715"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ACHR",
+      "token": "ACHRon",
+      "name": "Archer Aviation",
+      "kind": "股票",
+      "bnb_address": "0x91c62325f901ee29da8e521cfe68980332a4ca06",
+      "cik": 1824502,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BILI",
+      "token": "BILIon",
+      "name": "Bilibili",
+      "kind": "股票",
+      "bnb_address": "0x91fc7371d6de682a1e8cfcb4eb7da693312a03a4",
+      "cik": 1723690,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "EXOD",
+      "token": "EXODon",
+      "name": "Exodus Movement",
+      "kind": "股票",
+      "bnb_address": "0x92d504158a8dc69de989db5ede3230d958fb8630",
+      "cik": 1821534,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PLTR",
+      "token": "PLTRon",
+      "name": "Palantir Technologies",
+      "kind": "股票",
+      "bnb_address": "0x9351abd19f42101dd36025e495b98e910b255d78",
+      "cik": 1321655,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MYRG",
+      "token": "MYRGon",
+      "name": "MYR Group",
+      "kind": "股票",
+      "bnb_address": "0x93b83111c54aa3993b2de5fccd4c70b26c522d5d",
+      "cik": 700923,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EUHY",
+      "token": "EUHYon",
+      "name": "iShares Euro High Yield Corporate Bond USD Hedged ETF",
+      "kind": "基金",
+      "bnb_address": "0x93eb8376ec73dd07f46ba7ae1ee9b0bbd937ad93",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000036907",
+        "C000112950"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "FIG",
+      "token": "FIGon",
+      "name": "Figma",
+      "kind": "股票",
+      "bnb_address": "0x93fac02b22b6743423381d163aec418178019b7a",
+      "cik": 1579878,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BINC",
+      "token": "BINCon",
+      "name": "iShares Flexible Income Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x940f442746d9ae699e63c378d52c4494ea02684f",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "USO",
+      "token": "USOon",
+      "name": "United States Oil Fund",
+      "kind": "基金",
+      "bnb_address": "0x94174e3d1335db402dd03a092f7aa7ac2cb32be4",
+      "cik": 1327068,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "ALOY",
+      "token": "ALOYon",
+      "name": "REalloys",
+      "kind": "股票",
+      "bnb_address": "0x941e3a7a6fc97b094c63a0348367cf90d93ff090",
+      "cik": 1567900,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SBUX",
+      "token": "SBUXon",
+      "name": "Starbucks",
+      "kind": "股票",
+      "bnb_address": "0x94d7754541b829a87321d56121bc544167ac490d",
+      "cik": 829224,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ROK",
+      "token": "ROKon",
+      "name": "Rockwell Automation",
+      "kind": "股票",
+      "bnb_address": "0x95f7423c51eab71cbd00ca855b0b2b2153f14184",
+      "cik": 1024478,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IJS",
+      "token": "IJSon",
+      "name": "iShares S&P Small-Cap 600 Value ETF",
+      "kind": "基金",
+      "bnb_address": "0x9609f804fd90440dd3f4afa1e0a4d57dfd580ce8",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004316",
+        "C000012046"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "STX",
+      "token": "STXon",
+      "name": "Seagate",
+      "kind": "股票",
+      "bnb_address": "0x966ebcba3c51e81f5cf159a1eabefd2327ab5e8d",
+      "cik": 1137789,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DYNF",
+      "token": "DYNFon",
+      "name": "iShares US Equity Factor Rotation Active ETF",
+      "kind": "基金",
+      "bnb_address": "0x96a1b43c8146e6d1f6e66b226a3c520cbe3d8a50",
+      "cik": null,
+      "fund": [
+        1761055,
+        "S000064945",
+        "C000210296"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "HYDB",
+      "token": "HYDBon",
+      "name": "iShares High Yield Systematic Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x97b2fd5fc2f3e0dfd72d45734e360961528b6c63",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000057341",
+        "C000182992"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "LI",
+      "token": "LIon",
+      "name": "Li Auto",
+      "kind": "股票",
+      "bnb_address": "0x9810beac9af3c30d14cfb61cdd557e160f60fd50",
+      "cik": 1791706,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EWZ",
+      "token": "EWZon",
+      "name": "iShares MSCI Brazil ETF",
+      "kind": "基金",
+      "bnb_address": "0x9876f4b879cde9aa49ffd260034a0698b7b33a49",
+      "cik": null,
+      "fund": [
+        930667,
+        "S000004264",
+        "C000011968"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CRCL",
+      "token": "CRCLon",
+      "name": "Circle Internet Group",
+      "kind": "股票",
+      "bnb_address": "0x992879cd8ce0c312d98648875b5a8d6d042cbf34",
+      "cik": 1876042,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MCD",
+      "token": "MCDon",
+      "name": "McDonald's",
+      "kind": "股票",
+      "bnb_address": "0x995add4ba29a628a57930a8a185c62ca044ec090",
+      "cik": 63908,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SBET",
+      "token": "SBETon",
+      "name": "SharpLink Gaming, Inc",
+      "kind": "股票",
+      "bnb_address": "0x99e01f02d66455bb106d91d469c9eaf6ab4904f6",
+      "cik": 1981535,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "EQT",
+      "token": "EQTon",
+      "name": "EQT",
+      "kind": "股票",
+      "bnb_address": "0x9a1c88ac479906a7f03e76605b15b72df10d8e51",
+      "cik": 33213,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FXI",
+      "token": "FXIon",
+      "name": "iShares China Large-Cap ETF",
+      "kind": "基金",
+      "bnb_address": "0x9b8e987e6fec8cf1380c4dca7071e2c7853aeea1",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004364",
+        "C000012094"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "VRT",
+      "token": "VRTon",
+      "name": "Vertiv",
+      "kind": "股票",
+      "bnb_address": "0x9cea8a7be1ab0320b709d368ad60d8500f55995f",
+      "cik": 1674101,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VDE",
+      "token": "VDEon",
+      "name": "Vanguard Energy ETF",
+      "kind": "基金",
+      "bnb_address": "0x9e23662f540c6bc117adf91230730d9b2fdf5643",
+      "cik": null,
+      "fund": [
+        52848,
+        "S000004448",
+        "C000012219"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "IGEB",
+      "token": "IGEBon",
+      "name": "iShares Investment Grade Systematic Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0x9e609e96b688927aa49dcd9758e2081f0c48ccab",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000057342",
+        "C000182993"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "AMD",
+      "token": "AMDon",
+      "name": "AMD",
+      "kind": "股票",
+      "bnb_address": "0x9f16e46c73b43bdb70861247d537bee4ea18f639",
+      "cik": 2488,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IGV",
+      "token": "IGVon",
+      "name": "iShares Expanded Tech-Software ETF",
+      "kind": "基金",
+      "bnb_address": "0xa046c2f0a1ac0a0e8829efc12163ae892ceafac2",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004355",
+        "C000012085"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "OPEN",
+      "token": "OPENon",
+      "name": "Opendoor Technologies",
+      "kind": "股票",
+      "bnb_address": "0xa09699fc0cbb1f85128450a0ff6a3c4d3a7e7b9b",
+      "cik": 1801169,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FN",
+      "token": "FNon",
+      "name": "Fabrinet",
+      "kind": "股票",
+      "bnb_address": "0xa1daab37da2a29a1ec721922b55962eb8b481001",
+      "cik": 1408710,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AG",
+      "token": "AGon",
+      "name": "First Majestic Silver",
+      "kind": "股票",
+      "bnb_address": "0xa2a97e3d6140e8ccd058f3b84230f3e1a349b1a3",
+      "cik": 1308648,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VZ",
+      "token": "VZon",
+      "name": "Verizon",
+      "kind": "股票",
+      "bnb_address": "0xa3b089c886e6d721f49def8e050f3b9d4362560b",
+      "cik": 732712,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LUNR",
+      "token": "LUNRon",
+      "name": "Intuitive Machines",
+      "kind": "股票",
+      "bnb_address": "0xa3b7b7cfeb023a6c4f444f5ca9a3fc85809ece15",
+      "cik": 1844452,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BITA",
+      "token": "BITAon",
+      "name": "iShares Bitcoin Premium Income ETF",
+      "kind": "基金",
+      "bnb_address": "0xa3e7b4ee9ae8dfe8c9eb7e4e58fdb042f6d179f9",
+      "cik": 2089969,
+      "fund": null,
+      "detail": "Crypto ETF"
+    },
+    {
+      "ticker": "IEF",
+      "token": "IEFon",
+      "name": "iShares 7-10 Year Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xa486a0a05250e8621ba3b26c3bbc517145eba619",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004358",
+        "C000012088"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "INTC",
+      "token": "INTCon",
+      "name": "Intel",
+      "kind": "股票",
+      "bnb_address": "0xa528caaa2f96090e379d43f90834c75df54d6e74",
+      "cik": 50863,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UNG",
+      "token": "UNGon",
+      "name": "US Natural Gas Fund",
+      "kind": "基金",
+      "bnb_address": "0xa5351c9bf08055e03642b6b8649a0f7e895501bf",
+      "cik": 1376227,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "VICR",
+      "token": "VICRon",
+      "name": "Vicor",
+      "kind": "股票",
+      "bnb_address": "0xa59469d91563caeeddd2ffc731f41215e7b691ef",
+      "cik": 751978,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CCJ",
+      "token": "CCJon",
+      "name": "Cameco",
+      "kind": "股票",
+      "bnb_address": "0xa75f08b9a91439daac9cc7072857cc0a98cf527a",
+      "cik": 1009001,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WMT",
+      "token": "WMTon",
+      "name": "Walmart",
+      "kind": "股票",
+      "bnb_address": "0xa7d1e886acf66ec0656df2decb4b7c893a3bab4c",
+      "cik": 104169,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NVDA",
+      "token": "NVDAon",
+      "name": "NVIDIA",
+      "kind": "股票",
+      "bnb_address": "0xa9ee28c80f960b889dfbd1902055218cba016f75",
+      "cik": 1045810,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GRAB",
+      "token": "GRABon",
+      "name": "Grab Holdings",
+      "kind": "股票",
+      "bnb_address": "0xab2f74804c022c5249d52e743af4340e42f5f3b6",
+      "cik": 1855612,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INSM",
+      "token": "INSMon",
+      "name": "Insmed Incorporated",
+      "kind": "股票",
+      "bnb_address": "0xac0919d699ee1725d30d5ced86cfd553c33dc36a",
+      "cik": 1104506,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CLF",
+      "token": "CLFon",
+      "name": "Cleveland-Cliffs",
+      "kind": "股票",
+      "bnb_address": "0xac38a6608868e2f487d7993ea7339c69e5ab077b",
+      "cik": 764065,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WULF",
+      "token": "WULFon",
+      "name": "Terawulf",
+      "kind": "股票",
+      "bnb_address": "0xad56701d9e57957e28e546db7db508a16d4f86cc",
+      "cik": 1083301,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VPG",
+      "token": "VPGon",
+      "name": "Vishay Precision Group",
+      "kind": "股票",
+      "bnb_address": "0xad8920afa9d158f5ebab77c9ffcad650d72e473d",
+      "cik": 1487952,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AIP",
+      "token": "AIPon",
+      "name": "Arteris",
+      "kind": "股票",
+      "bnb_address": "0xae922b6cc2371b6dce592a82fac15ef890a7d467",
+      "cik": 1667011,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CMG",
+      "token": "CMGon",
+      "name": "Chipotle",
+      "kind": "股票",
+      "bnb_address": "0xaed5985afc12aa09d87f55b4b1e6bc3b8f7b0208",
+      "cik": 1058090,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "OKLO",
+      "token": "OKLOon",
+      "name": "Oklo",
+      "kind": "股票",
+      "bnb_address": "0xaf6c03acf72355ce98d0741302b78870b376428c",
+      "cik": 1849056,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GFS",
+      "token": "GFSon",
+      "name": "GlobalFoundries",
+      "kind": "股票",
+      "bnb_address": "0xaff6b836d3ebd29aeb0c8b840add04ef79d79678",
+      "cik": 1709048,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ASML",
+      "token": "ASMLon",
+      "name": "ASML Holding NV",
+      "kind": "股票",
+      "bnb_address": "0xb034f6cb52b7f2fd5a7eeeffca6b9adcd6b9a6f6",
+      "cik": 937966,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "ZNOV",
+      "token": "ZNOVon",
+      "name": "Innovator ZNOV ETF",
+      "kind": "基金",
+      "bnb_address": "0xb041e45025ef1d3d149f37b984191faf9af55dea",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "OSCR",
+      "token": "OSCRon",
+      "name": "Oscar Health",
+      "kind": "股票",
+      "bnb_address": "0xb0752aa50b089ee6ea9acd51373207fa460e87bb",
+      "cik": 1568651,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SECU",
+      "token": "SECUon",
+      "name": "iShares Securitized Income Active ETF",
+      "kind": "基金",
+      "bnb_address": "0xb0d7d4b65a654d43f91272bb94e011ce6812a2ef",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "HTZ",
+      "token": "HTZon",
+      "name": "Hertz Global Holdings, Inc.",
+      "kind": "股票",
+      "bnb_address": "0xb18c6a83490dddbc9a83b011173b5b2fb5dc1272",
+      "cik": 1657853,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "F",
+      "token": "Fon",
+      "name": "Ford Motor",
+      "kind": "股票",
+      "bnb_address": "0xb1aba049c42b6fe811766eba61f51f11c57acc4b",
+      "cik": 37996,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ON",
+      "token": "ONon",
+      "name": "ON Semiconductor",
+      "kind": "股票",
+      "bnb_address": "0xb35a9eab5d25282f4e668798b629a9294e9a47aa",
+      "cik": 1097864,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WLK",
+      "token": "WLKon",
+      "name": "Westlake",
+      "kind": "股票",
+      "bnb_address": "0xb3d1a5f9bf92f18da643f2ada2f2cdfdae67e9d1",
+      "cik": 1262823,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZMAY",
+      "token": "ZMAYon",
+      "name": "Innovator ZMAY ETF",
+      "kind": "基金",
+      "bnb_address": "0xb41d89c61aa53097184e2f47abcb23cc15ac266e",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "BOTZ",
+      "token": "BOTZon",
+      "name": "Global X Robotics & Artificial Intelligence ETF",
+      "kind": "基金",
+      "bnb_address": "0xb42f5597eadd424de67b46fe5d1ec4b61367a4e5",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000054693",
+        "C000171853"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "RKLB",
+      "token": "RKLBon",
+      "name": "Rocket Lab",
+      "kind": "股票",
+      "bnb_address": "0xb4d695569236273745b4cd54b539b1b9cc1513af",
+      "cik": 1819994,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NVTS",
+      "token": "NVTSon",
+      "name": "Navitas Semiconductor",
+      "kind": "股票",
+      "bnb_address": "0xb56b7c2f9988448790b0f78697f405ab5e8597e6",
+      "cik": 1821769,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZDEK",
+      "token": "ZDEKon",
+      "name": "Innovator ZDEK ETF",
+      "kind": "基金",
+      "bnb_address": "0xb5f44eb9e3f97254fe9fe4bbb20a32d683fdc529",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "UCTT",
+      "token": "UCTTon",
+      "name": "Ultra Clean Holdings",
+      "kind": "股票",
+      "bnb_address": "0xb78ccbcd9dce42d4fa5fdc835cb6a1aa1095a3b5",
+      "cik": 1275014,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AMKR",
+      "token": "AMKRon",
+      "name": "Amkor Technology",
+      "kind": "股票",
+      "bnb_address": "0xb84e150a1d18380cfeeebcde8756368dd489a1a3",
+      "cik": 1047127,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SOXL",
+      "token": "SOXLon",
+      "name": "Direxion Daily Semi Bull 3X ETF",
+      "kind": "基金",
+      "bnb_address": "0xb943c8a0d77b656daf5244da060d647fd9152289",
+      "cik": null,
+      "fund": [
+        1424958,
+        "S000027920",
+        "C000084845"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "AI",
+      "token": "AIon",
+      "name": "C3.ai",
+      "kind": "股票",
+      "bnb_address": "0xbb8c10f7e828e3279df8cc3397a5212f845c509b",
+      "cik": 1577526,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TLN",
+      "token": "TLNon",
+      "name": "Talen Energy",
+      "kind": "股票",
+      "bnb_address": "0xbbe4dfe7a349fb72aec6f52d5cd9bdd78ae8f313",
+      "cik": 1622536,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "QLTA",
+      "token": "QLTAon",
+      "name": "iShares Aaa - A Rated Corporate Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xbc34d36b70e5a256f3d16f9ca9d3ca3838f6cc4f",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000035916",
+        "C000110081"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "TMO",
+      "token": "TMOon",
+      "name": "Thermo Fisher Scientific",
+      "kind": "股票",
+      "bnb_address": "0xbcf7d958791152128710565a5fc6f68342ed71c8",
+      "cik": 97745,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IYW",
+      "token": "IYWon",
+      "name": "iShares US Technology ETF",
+      "kind": "基金",
+      "bnb_address": "0xbeeef4361f6603edacef5205b343c6bb6473a099",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004329",
+        "C000012059"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "SGOV",
+      "token": "SGOVon",
+      "name": "iShares 0-3 Month Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xc008c5f579ec1450f20099c39f587547e27c7523",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000068768",
+        "C000219740"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "SMCI",
+      "token": "SMCIon",
+      "name": "Super Micro Computer",
+      "kind": "股票",
+      "bnb_address": "0xc142ba8ccd36d80c3a001342fb83e4c3d218a873",
+      "cik": 1375365,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CVNA",
+      "token": "CVNAon",
+      "name": "Carvana",
+      "kind": "股票",
+      "bnb_address": "0xc145dc2ebdbe8ead1fecdebf46c76eb1fdd0104d",
+      "cik": 1690820,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "REMX",
+      "token": "REMXon",
+      "name": "VanEck Rare Earth and Strategic Metals ETF",
+      "kind": "基金",
+      "bnb_address": "0xc16f47c4a7ed39372b9a0e3e2016cede9b4cb83a",
+      "cik": null,
+      "fund": [
+        1137360,
+        "S000030045",
+        "C000092114"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "BZ",
+      "token": "BZon",
+      "name": "Kanzhun",
+      "kind": "股票",
+      "bnb_address": "0xc2c7fcddc37f6737ca2481ebda6b81ee279fe20c",
+      "cik": 1842827,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VTV",
+      "token": "VTVon",
+      "name": "Vanguard Value ETF",
+      "kind": "基金",
+      "bnb_address": "0xc2dd31b1b3a2f515ce0d48de712c6744c3475170",
+      "cik": null,
+      "fund": [
+        36405,
+        "S000002840",
+        "C000007778"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CAMT",
+      "token": "CAMTon",
+      "name": "Camtek",
+      "kind": "股票",
+      "bnb_address": "0xc2f65e745fd13af1d00d5c81dd33f762fb81c264",
+      "cik": 1109138,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TSM",
+      "token": "TSMon",
+      "name": "Taiwan Semiconductor Manufacturing",
+      "kind": "股票",
+      "bnb_address": "0xc37042a7a4fa510d8884a433762ab87257b91965",
+      "cik": 1046179,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "BOT",
+      "token": "BOTon",
+      "name": "RoboStrategy",
+      "kind": "基金",
+      "bnb_address": "0xc43ae29afe58bf90da6fe3edd570c2e735fb2850",
+      "cik": 2081119,
+      "fund": null,
+      "detail": "Closed-End Fund"
+    },
+    {
+      "ticker": "RIOT",
+      "token": "RIOTon",
+      "name": "Riot Platforms",
+      "kind": "股票",
+      "bnb_address": "0xc4a88a72b848255fd24da3c1ad6755d980535fb1",
+      "cik": 1167419,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ZJUN",
+      "token": "ZJUNon",
+      "name": "Innovator ZJUN ETF",
+      "kind": "基金",
+      "bnb_address": "0xc5337e92bb8ec00722985f85287c928961bd82df",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ACMR",
+      "token": "ACMRon",
+      "name": "ACM Research",
+      "kind": "股票",
+      "bnb_address": "0xc5efd0c3a8ff6d9816da7b56625ab4c398eb9e08",
+      "cik": 1680062,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NIO",
+      "token": "NIOon",
+      "name": "NIO",
+      "kind": "股票",
+      "bnb_address": "0xc6f9edbee6042a237d72493bbda3ee2c3c62f708",
+      "cik": 1736541,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "URA",
+      "token": "URAon",
+      "name": "Global X Uranium ETF",
+      "kind": "基金",
+      "bnb_address": "0xc7806943663158d68740a14ab0b270bd60bde87d",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000029442",
+        "C000090393"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "SYM",
+      "token": "SYMon",
+      "name": "Symbotic",
+      "kind": "股票",
+      "bnb_address": "0xc79fc7af952c8b41c6b7b7657dd24f44f7c10f2a",
+      "cik": 1837240,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VCX",
+      "token": "VCXon",
+      "name": "Fundrise Innovation Fund",
+      "kind": "基金",
+      "bnb_address": "0xc8206bb42ec019f7e7ea060ed887e9f5bb53cbb0",
+      "cik": 1867090,
+      "fund": null,
+      "detail": "Closed-End Fund"
+    },
+    {
+      "ticker": "ZMAR",
+      "token": "ZMARon",
+      "name": "Innovator ZMAR ETF",
+      "kind": "基金",
+      "bnb_address": "0xc83075d19dfba5fb16dfcc7e1901127797b41804",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "FLGV",
+      "token": "FLGVon",
+      "name": "Franklin U.S. Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xc939b2b442e79c6240a4f7c8b6cf6d71ec31bb2b",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000068596",
+        "C000219501"
+      ],
+      "detail": "交易所ETF"
+    },
+    {
+      "ticker": "USHY",
+      "token": "USHYon",
+      "name": "iShares Broad USD High Yield Corporate Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xc992e5f8da1b99cb941b0a259be9014cffe89ccf",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000059297",
+        "C000194633"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "TXN",
+      "token": "TXNon",
+      "name": "Texas Instruments",
+      "kind": "股票",
+      "bnb_address": "0xca3a5c955f1f01f20aacf9501b03e4aa235e478b",
+      "cik": 97476,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "URNM",
+      "token": "URNMon",
+      "name": "Sprott Uranium Miners ETF",
+      "kind": "基金",
+      "bnb_address": "0xca626a74420aaaf285987da23d829f9159ab867c",
+      "cik": null,
+      "fund": null,
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "ADBE",
+      "token": "ADBEon",
+      "name": "Adobe",
+      "kind": "股票",
+      "bnb_address": "0xcb22db0ecb6fe58b7b47db443dcfdfdfbf729cef",
+      "cik": 796343,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IAU",
+      "token": "IAUon",
+      "name": "iShares Gold Trust",
+      "kind": "基金",
+      "bnb_address": "0xcb2a0f46f67dc4c58a316f1c008edef5c2311795",
+      "cik": 1278680,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "RXRX",
+      "token": "RXRXon",
+      "name": "Recursion Pharmaceuticals, Inc.",
+      "kind": "股票",
+      "bnb_address": "0xcb6d74aff24afc94514727ee0fcda6bb6b64f3f9",
+      "cik": 1601830,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MBLY",
+      "token": "MBLYon",
+      "name": "Mobileye Global",
+      "kind": "股票",
+      "bnb_address": "0xcc977b493f52b4b6b6a0c3594530f2baee565e96",
+      "cik": 1910139,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WM",
+      "token": "WMon",
+      "name": "Waste Management",
+      "kind": "股票",
+      "bnb_address": "0xce0466bae0e867239719dc386ca84b1f3efe6914",
+      "cik": 823768,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WYFI",
+      "token": "WYFIon",
+      "name": "WhiteFiber",
+      "kind": "股票",
+      "bnb_address": "0xce128edcf46b281b7df8880867b74e11b055e8e7",
+      "cik": 2042022,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "WDC",
+      "token": "WDCon",
+      "name": "Western Digital",
+      "kind": "股票",
+      "bnb_address": "0xceb29848d04ad3cb46e1fe8e45b82ffac39d797d",
+      "cik": 106040,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PDBC",
+      "token": "PDBCon",
+      "name": "Invesco Optimum Yld Dvsfd Cmd Str No K-1 ETF",
+      "kind": "基金",
+      "bnb_address": "0xcf3e84e62002ca459db81b2032d7fe13715bad51",
+      "cik": null,
+      "fund": [
+        1595386,
+        "S000044509",
+        "C000138493"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "ITOT",
+      "token": "ITOTon",
+      "name": "iShares Core S&P Total US Stock Market ETF",
+      "kind": "基金",
+      "bnb_address": "0xcf9caf83053213c44dd7027db3e1e4ac98e55f8f",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004317",
+        "C000012047"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "PINS",
+      "token": "PINSon",
+      "name": "Pinterest",
+      "kind": "股票",
+      "bnb_address": "0xcfd1f0df84300ea1a4e2ba5238043a2fa5a7237c",
+      "cik": 1506293,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CRM",
+      "token": "CRMon",
+      "name": "Salesforce",
+      "kind": "股票",
+      "bnb_address": "0xd04a2bb053277721a8321d7441eed5b42fdf7250",
+      "cik": 1108524,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LMT",
+      "token": "LMTon",
+      "name": "Lockheed",
+      "kind": "股票",
+      "bnb_address": "0xd09f7b75b9659b864c6f82bb00ff096f9d277998",
+      "cik": 936468,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SPCX",
+      "token": "SPCXon",
+      "name": "SpaceX",
+      "kind": "股票",
+      "bnb_address": "0xd0a58bc9d88d3ff48c0294cb7e45937d0e41a928",
+      "cik": 1181412,
+      "fund": [
+        1719812,
+        "S000070261",
+        "C000223446"
+      ],
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "JNJ",
+      "token": "JNJon",
+      "name": "Johnson & Johnson",
+      "kind": "股票",
+      "bnb_address": "0xd1f799cb9f5d0a02951b0755beced6c43882712f",
+      "cik": 200406,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MARA",
+      "token": "MARAon",
+      "name": "MARA Holdings",
+      "kind": "股票",
+      "bnb_address": "0xd226d8170ee38793430c7dec6903df4b818bb74c",
+      "cik": 1507605,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UUUU",
+      "token": "UUUUon",
+      "name": "Energy Fuels",
+      "kind": "股票",
+      "bnb_address": "0xd2c06fef2ca2375a9c7ceb4abca9dbc2ab6af981",
+      "cik": 1385849,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CVX",
+      "token": "CVXon",
+      "name": "Chevron",
+      "kind": "股票",
+      "bnb_address": "0xd3113a0ad20a46f6a662c63fe8e637f7713e59c7",
+      "cik": 93410,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "POWL",
+      "token": "POWLon",
+      "name": "Powell Industries",
+      "kind": "股票",
+      "bnb_address": "0xd381aec27daaccc87f102ff4ad6652f8b5f20ba0",
+      "cik": 80420,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MKSI",
+      "token": "MKSIon",
+      "name": "MKS Inc.",
+      "kind": "股票",
+      "bnb_address": "0xd41699aa1bfc1c5f172c27f387372bd30717a5db",
+      "cik": 1049502,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BRLN",
+      "token": "BRLNon",
+      "name": "iShares Floating Rate Loan Active ETF",
+      "kind": "基金",
+      "bnb_address": "0xd41829dec8b51119176ee0a6b73bc8b2718546a9",
+      "cik": null,
+      "fund": null,
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "BABA",
+      "token": "BABAon",
+      "name": "Alibaba",
+      "kind": "股票",
+      "bnb_address": "0xd5964f3fcee8d649995ab88f04b8982539c282d2",
+      "cik": 1577552,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "PRIM",
+      "token": "PRIMon",
+      "name": "Primoris Services",
+      "kind": "股票",
+      "bnb_address": "0xd60b0276640a693ece55660afac0383ca6433882",
+      "cik": 1361538,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BAC",
+      "token": "BACon",
+      "name": "Bank of America",
+      "kind": "股票",
+      "bnb_address": "0xd615468088b19fb9d4f03cb3ce9e33876ff3db99",
+      "cik": 70858,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FORM",
+      "token": "FORMon",
+      "name": "FormFactor",
+      "kind": "股票",
+      "bnb_address": "0xd678f3f86436ee298d28a3c414c367adfed65337",
+      "cik": 1039399,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SO",
+      "token": "SOon",
+      "name": "Southern",
+      "kind": "股票",
+      "bnb_address": "0xd7a6353a23ed2c4fcac29a63cbbe3f65ffef41f5",
+      "cik": 92122,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "META",
+      "token": "METAon",
+      "name": "Meta Platforms",
+      "kind": "股票",
+      "bnb_address": "0xd7df5863a3e742f0c767768cdfcb63f09e0422f6",
+      "cik": 1326801,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CLOI",
+      "token": "CLOIon",
+      "name": "VanEck CLO ETF",
+      "kind": "基金",
+      "bnb_address": "0xd7e3317d54473dab04135fb0676623f237ff5ca9",
+      "cik": null,
+      "fund": [
+        1137360,
+        "S000076455",
+        "C000236336"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "AXP",
+      "token": "AXPon",
+      "name": "American Express",
+      "kind": "股票",
+      "bnb_address": "0xd803f8777187d6dee1ea57854aeb957043fb1675",
+      "cik": 4962,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ONDS",
+      "token": "ONDSon",
+      "name": "Ondas Holdings",
+      "kind": "股票",
+      "bnb_address": "0xd85d4ce29b4ca361ff72ef0e53d6236e334c5db6",
+      "cik": 1646188,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FPS",
+      "token": "FPSon",
+      "name": "Forgent Power Solutions",
+      "kind": "股票",
+      "bnb_address": "0xd8daffd168651470cd5397a5d670dd5f8e4b02f5",
+      "cik": 2080126,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GME",
+      "token": "GMEon",
+      "name": "GameStop",
+      "kind": "股票",
+      "bnb_address": "0xdabb9aff4cf02f26d2014e4ca9f94ac6fe6572a3",
+      "cik": 1326380,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CIFR",
+      "token": "CIFRon",
+      "name": "Cipher Mining",
+      "kind": "股票",
+      "bnb_address": "0xdad07d0ca26ed4109bc00893dbee3ed4ce8ce2a4",
+      "cik": 1819989,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INDA",
+      "token": "INDAon",
+      "name": "iShares MSCI India ETF",
+      "kind": "基金",
+      "bnb_address": "0xdb0748297fbef0b33df89e86519a0bd3adaf6459",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000034702",
+        "C000106878"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "TASK",
+      "token": "TASKon",
+      "name": "TaskUs",
+      "kind": "股票",
+      "bnb_address": "0xdb69becc323fec440ca8eb0c3564802e77ce2827",
+      "cik": 1829864,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "CIBR",
+      "token": "CIBRon",
+      "name": "First Trust NASDAQ Cybersecurity ETF",
+      "kind": "基金",
+      "bnb_address": "0xdcd4536508060dab8f43c334b3a6c72c39528da5",
+      "cik": null,
+      "fund": [
+        1364608,
+        "S000050385",
+        "C000159087"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "AEHR",
+      "token": "AEHRon",
+      "name": "Aehr Test Systems",
+      "kind": "股票",
+      "bnb_address": "0xdce0957e22f7baf2aa1a50d854e03cee6f215004",
+      "cik": 1040470,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UBER",
+      "token": "UBERon",
+      "name": "Uber",
+      "kind": "股票",
+      "bnb_address": "0xde9d6036fca870f7efc5a82722ae694c371ac909",
+      "cik": 1543151,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LIN",
+      "token": "LINon",
+      "name": "Linde plc",
+      "kind": "股票",
+      "bnb_address": "0xe1743616f705954620aa351465c8885fbde5a8a9",
+      "cik": 1707925,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "NIKL",
+      "token": "NIKLon",
+      "name": "Sprott Nickel Miners ETF",
+      "kind": "基金",
+      "bnb_address": "0xe23f03d2907cdc38a10f6ccdc1a157bf1afe51de",
+      "cik": null,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "BTG",
+      "token": "BTGon",
+      "name": "B2Gold",
+      "kind": "股票",
+      "bnb_address": "0xe2ac868f2fd097086d83bc939248e5ae08d35da4",
+      "cik": 1429937,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "INSW",
+      "token": "INSWon",
+      "name": "International Seaways",
+      "kind": "股票",
+      "bnb_address": "0xe3316f5372559768e14bc7ffe983891a742987e7",
+      "cik": 1679049,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FCX",
+      "token": "FCXon",
+      "name": "Freeport-McMoRan",
+      "kind": "股票",
+      "bnb_address": "0xe3b17e6d290a0f28bd32af4064637057627004d5",
+      "cik": 831259,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TQQQ",
+      "token": "TQQQon",
+      "name": "ProShares UltraPro QQQ",
+      "kind": "基金",
+      "bnb_address": "0xe42cfb20e00912409b77a602b5bdcff3c7acc5f4",
+      "cik": null,
+      "fund": [
+        1174610,
+        "S000024908",
+        "C000074098"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "EQIX",
+      "token": "EQIXon",
+      "name": "Equinix",
+      "kind": "股票",
+      "bnb_address": "0xe4e12c9cec3e8cae405202a97f66afa695075fa0",
+      "cik": 1101239,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SCHW",
+      "token": "SCHWon",
+      "name": "Charles Schwab",
+      "kind": "股票",
+      "bnb_address": "0xe5ba472c98b7e4695bd856290de66bdedaffc123",
+      "cik": 316709,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SHLD",
+      "token": "SHLDon",
+      "name": "Global X Defense Tech ETF",
+      "kind": "基金",
+      "bnb_address": "0xe5ca1585c6053ee891027fd0a2548cb3b27d7f01",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000081193",
+        "C000243865"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "CRWD",
+      "token": "CRWDon",
+      "name": "CrowdStrike",
+      "kind": "股票",
+      "bnb_address": "0xe6837794fbc6dd024733a1a31f86061296fa2752",
+      "cik": 1535527,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "XYZ",
+      "token": "XYZon",
+      "name": "Block",
+      "kind": "股票",
+      "bnb_address": "0xe778a2e5d953c82eb9475cf3b87654226a867344",
+      "cik": 1512673,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UEC",
+      "token": "UECon",
+      "name": "Uranium Energy",
+      "kind": "股票",
+      "bnb_address": "0xe7ddf606841ee278a30e5c90486681e68ddd8cbf",
+      "cik": 1334933,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "IBM",
+      "token": "IBMon",
+      "name": "IBM",
+      "kind": "股票",
+      "bnb_address": "0xe8ff70859ce4cbd72e4352b4fb45f5bf39d07464",
+      "cik": 51143,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "JD",
+      "token": "JDon",
+      "name": "JD.com",
+      "kind": "股票",
+      "bnb_address": "0xe92be960ae64f6a914ca77014cac9e56de7f36c1",
+      "cik": 1549802,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "NOK",
+      "token": "NOKon",
+      "name": "Nokia",
+      "kind": "股票",
+      "bnb_address": "0xe9518cb0010c717db69001f1418eff9e97330137",
+      "cik": 924613,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "FTGC",
+      "token": "FTGCon",
+      "name": "First Trust Global Tactical Commodity Strategy Fund",
+      "kind": "基金",
+      "bnb_address": "0xe96f94e10f1265dcc15f83d251f1f6758d2cd67d",
+      "cik": null,
+      "fund": [
+        1561785,
+        "S000039654",
+        "C000122820"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "NEE",
+      "token": "NEEon",
+      "name": "NextEra Energy",
+      "kind": "股票",
+      "bnb_address": "0xe9d43f7e6b2237e8873a7003b3f43c6b03160be5",
+      "cik": 753308,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FFOG",
+      "token": "FFOGon",
+      "name": "Franklin Focused Growth ETF",
+      "kind": "基金",
+      "bnb_address": "0xea130432a9fee9ca1a7eda84028650d38bd0e232",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000080151",
+        "C000241824"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "FLCB",
+      "token": "FLCBon",
+      "name": "Franklin U.S. Core Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xea62ba54ea274b090c7bdecc3e74910edb5a7e77",
+      "cik": null,
+      "fund": [
+        1655589,
+        "S000066377",
+        "C000214198"
+      ],
+      "detail": "交易所ETF"
+    },
+    {
+      "ticker": "NOW",
+      "token": "NOWon",
+      "name": "ServiceNow",
+      "kind": "股票",
+      "bnb_address": "0xeb19c13c54b1cd48afc62f6503375e92d5f1e856",
+      "cik": 1373715,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SYSB",
+      "token": "SYSBon",
+      "name": "iShares Systematic Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xebe1408a7cce4f38de15467e5139c3d82e4641f8",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000060088",
+        "C000196720"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "DTCR",
+      "token": "DTCRon",
+      "name": "Global X Data Center & Digital Infrastructure ETF",
+      "kind": "基金",
+      "bnb_address": "0xec4c1944682b8c7ba6c825e9a8b2b32cb5ecace5",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000069709",
+        "C000222332"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "COPX",
+      "token": "COPXon",
+      "name": "Global X Copper Miners ETF",
+      "kind": "基金",
+      "bnb_address": "0xec93fe7ff4b09ca3ccafbc4cc9615e62be412780",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000028727",
+        "C000087858"
+      ],
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "TM",
+      "token": "TMon",
+      "name": "Toyota",
+      "kind": "股票",
+      "bnb_address": "0xecc1299f183b6a720a6f4729bf24f82cd8d50828",
+      "cik": 1094517,
+      "fund": null,
+      "detail": "ADR"
+    },
+    {
+      "ticker": "RGTI",
+      "token": "RGTIon",
+      "name": "Rigetti Computing",
+      "kind": "股票",
+      "bnb_address": "0xed2a500eb2b66679e0bbd76e51a60049ae5f3271",
+      "cik": 1838359,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "KOPN",
+      "token": "KOPNon",
+      "name": "Kopin",
+      "kind": "股票",
+      "bnb_address": "0xed5615c5280e897241b9e4f019562a581cd49390",
+      "cik": 771266,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "APP",
+      "token": "APPon",
+      "name": "AppLovin",
+      "kind": "股票",
+      "bnb_address": "0xedb3124e96c64c177eb709cbc64f9977db40ea74",
+      "cik": 1751008,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SOUN",
+      "token": "SOUNon",
+      "name": "SoundHound AI",
+      "kind": "股票",
+      "bnb_address": "0xedcf71b2e2217064038adcb54a3c3a5fc3488ef1",
+      "cik": 1840856,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FGDL",
+      "token": "FGDLon",
+      "name": "Franklin Responsibly Sourced Gold ETF",
+      "kind": "基金",
+      "bnb_address": "0xee0d57462f20434030b8262204c00c0ea0399c41",
+      "cik": 1858258,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "NBIS",
+      "token": "NBISon",
+      "name": "Nebius Group",
+      "kind": "股票",
+      "bnb_address": "0xee268780473e7a0e47bac41547c6e01512555a16",
+      "cik": 1513845,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DIS",
+      "token": "DISon",
+      "name": "Disney",
+      "kind": "股票",
+      "bnb_address": "0xeee9eee593cb8f7946260b4066cba7907f40acfa",
+      "cik": 1744489,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ABNB",
+      "token": "ABNBon",
+      "name": "Airbnb",
+      "kind": "股票",
+      "bnb_address": "0xef80743f78d98fc2b47a2253b293152ce8b879ba",
+      "cik": 1559720,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TTWO",
+      "token": "TTWOon",
+      "name": "Take-Two Interactive Software, Inc. - Common Stock",
+      "kind": "股票",
+      "bnb_address": "0xf095607f8ab6f8f813a1f93f70047ec2f0a8bd85",
+      "cik": 946581,
+      "fund": null,
+      "detail": "普通股"
+    },
+    {
+      "ticker": "CRDO",
+      "token": "CRDOon",
+      "name": "Credo Technology Group Holding",
+      "kind": "股票",
+      "bnb_address": "0xf157481bebd0c0686780fd0f61806c900a6137e8",
+      "cik": 1807794,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SCCO",
+      "token": "SCCOon",
+      "name": "Southern Copper",
+      "kind": "股票",
+      "bnb_address": "0xf15b8f7465b92799f6ee440f86b3cab5a4dbc65a",
+      "cik": 1001838,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "FLNC",
+      "token": "FLNCon",
+      "name": "Fluence Energy",
+      "kind": "股票",
+      "bnb_address": "0xf1a96d4b591e446445600789d60c73dd636b357c",
+      "cik": 1868941,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BA",
+      "token": "BAon",
+      "name": "Boeing",
+      "kind": "股票",
+      "bnb_address": "0xf21132a811ad1a878e21af60f64d4e690c9daa42",
+      "cik": 12927,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DELL",
+      "token": "DELLon",
+      "name": "Dell Technologies",
+      "kind": "股票",
+      "bnb_address": "0xf26518958935654878de15be7bc79a26971583ba",
+      "cik": 1571996,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "VST",
+      "token": "VSTon",
+      "name": "Vistra",
+      "kind": "股票",
+      "bnb_address": "0xf2c24c47805f4f72d3919c8674bfdd401505794b",
+      "cik": 1692819,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ACLS",
+      "token": "ACLSon",
+      "name": "Axcelis Technologies",
+      "kind": "股票",
+      "bnb_address": "0xf2e14fce9259c8a7903c4be5326058ae2d004fc7",
+      "cik": 1113232,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SNAP",
+      "token": "SNAPon",
+      "name": "Snap",
+      "kind": "股票",
+      "bnb_address": "0xf325884d9bcac457271fe7f7b6be1765348fcca2",
+      "cik": 1564408,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PDD",
+      "token": "PDDon",
+      "name": "PDD Holdings",
+      "kind": "股票",
+      "bnb_address": "0xf3e82ea164cb344b2b11bad4c24b0ea4f7ba4714",
+      "cik": 1737806,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "TTMI",
+      "token": "TTMIon",
+      "name": "TTM Technologies",
+      "kind": "股票",
+      "bnb_address": "0xf400b05ad5a791c65acc3f905e5ade5f1b653c8c",
+      "cik": 1116942,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "MTZ",
+      "token": "MTZon",
+      "name": "MasTec",
+      "kind": "股票",
+      "bnb_address": "0xf49046aae76eaeb7ffd3ef116ce0f7cd0f52d93e",
+      "cik": 15615,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SMR",
+      "token": "SMRon",
+      "name": "NuScale Power",
+      "kind": "股票",
+      "bnb_address": "0xf4b674d4e33c36f8db4b928a5eec4e1f87b386e3",
+      "cik": 1822966,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "USFR",
+      "token": "USFRon",
+      "name": "WisdomTree Floating Rate Treasury Fund",
+      "kind": "基金",
+      "bnb_address": "0xf4fd75764a5c086fb12f822be2ca318b3a362dc3",
+      "cik": null,
+      "fund": [
+        1350487,
+        "S000043966",
+        "C000136444"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "IWN",
+      "token": "IWNon",
+      "name": "iShares Russell 2000 Value ETF",
+      "kind": "基金",
+      "bnb_address": "0xf54b94ea21e1da5d51ef00fd4502225e5394f874",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004342",
+        "C000012072"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "TLT",
+      "token": "TLTon",
+      "name": "iShares 20+ Year Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xf69e40069ac227c11459e3f4e8a446b3401616b6",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004360",
+        "C000012090"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "COIN",
+      "token": "COINon",
+      "name": "Coinbase",
+      "kind": "股票",
+      "bnb_address": "0xf8589b526fdd65f7f301c605a6e04f0f1b4b3620",
+      "cik": 1679788,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "UAMY",
+      "token": "UAMYon",
+      "name": "United States Antimony",
+      "kind": "股票",
+      "bnb_address": "0xf8919fe7d586b11d0a900e987c4a41bc6c3195f5",
+      "cik": 101538,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PL",
+      "token": "PLon",
+      "name": "Planet Labs",
+      "kind": "股票",
+      "bnb_address": "0xf9015e0b3ab4ddd216f522d6150db826c9be83f8",
+      "cik": 1836833,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "SHY",
+      "token": "SHYon",
+      "name": "iShares 1-3 Year Treasury Bond ETF",
+      "kind": "基金",
+      "bnb_address": "0xf95e50be5efc96117c28775f80c7cdb41ebc4888",
+      "cik": null,
+      "fund": [
+        1100663,
+        "S000004357",
+        "C000012087"
+      ],
+      "detail": "Bond ETF"
+    },
+    {
+      "ticker": "GLXY",
+      "token": "GLXYon",
+      "name": "Galaxy Digital",
+      "kind": "股票",
+      "bnb_address": "0xf98b89825233808cd37706a53d2b4ae3e359d442",
+      "cik": 1859392,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "PEP",
+      "token": "PEPon",
+      "name": "PepsiCo",
+      "kind": "股票",
+      "bnb_address": "0xf99f8f3a95257d82006183bd524efa7aacc9ef7a",
+      "cik": 77476,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "GLD",
+      "token": "GLDon",
+      "name": "SPDR Gold Shares",
+      "kind": "基金",
+      "bnb_address": "0xfa9a1e901085e269f6d428f79cd5252d8b919344",
+      "cik": 1222333,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "SLB",
+      "token": "SLBon",
+      "name": "SLB",
+      "kind": "股票",
+      "bnb_address": "0xfadde620010736a5074a4269894cb52b0a9a91de",
+      "cik": 87347,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ENTG",
+      "token": "ENTGon",
+      "name": "Entegris",
+      "kind": "股票",
+      "bnb_address": "0xfb4a89a077b9020c7101b1af760beb708f37a416",
+      "cik": 1101302,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "ICHR",
+      "token": "ICHRon",
+      "name": "Ichor Holdings",
+      "kind": "股票",
+      "bnb_address": "0xfb836dc42ebdff6aa8db9339336899061d1c4f3f",
+      "cik": 1652535,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "QCOM",
+      "token": "QCOMon",
+      "name": "Qualcomm",
+      "kind": "股票",
+      "bnb_address": "0xfbd4d681c92ead6af0e49950c8b2e47eeacbb2db",
+      "cik": 804328,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "AMGN",
+      "token": "AMGNon",
+      "name": "Amgen",
+      "kind": "股票",
+      "bnb_address": "0xfbdf0366f800cc79d6663da26bc0bf21fb455aa6",
+      "cik": 318154,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "BLSH",
+      "token": "BLSHon",
+      "name": "Bullish",
+      "kind": "股票",
+      "bnb_address": "0xfbe22d27b6e153244882fd7bdfe7c6109918281b",
+      "cik": 1872195,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "DBC",
+      "token": "DBCon",
+      "name": "Invesco DB Commodity Index Tracking Fund",
+      "kind": "基金",
+      "bnb_address": "0xfc2067e3e6a289c205151d96ef67a032f339566d",
+      "cik": 1328237,
+      "fund": null,
+      "detail": "Commodity ETF"
+    },
+    {
+      "ticker": "KLAC",
+      "token": "KLACon",
+      "name": "KLA",
+      "kind": "股票",
+      "bnb_address": "0xfc263946439b0d802bf4c5a6fcd34e2885259f91",
+      "cik": 319201,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "LIT",
+      "token": "LITon",
+      "name": "Global X Lithium & Battery Tech ETF",
+      "kind": "基金",
+      "bnb_address": "0xfd7778d5d4e804b5b512471df36d60c465199a52",
+      "cik": null,
+      "fund": [
+        1432353,
+        "S000029441",
+        "C000090392"
+      ],
+      "detail": "Equity ETF"
+    },
+    {
+      "ticker": "UNP",
+      "token": "UNPon",
+      "name": "Union Pacific Corporation",
+      "kind": "股票",
+      "bnb_address": "0xfe9aa194e3c4604f3872f220eb41c33a287fcd90",
+      "cik": 100885,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "NET",
+      "token": "NETon",
+      "name": "Cloudflare",
+      "kind": "股票",
+      "bnb_address": "0xfeb0793eea97585eb3a541f3fd53450d225b2b87",
+      "cik": 1477333,
+      "fund": null,
+      "detail": "Common Stock"
+    },
+    {
+      "ticker": "HLIT",
+      "token": "HLITon",
+      "name": "Harmonic",
+      "kind": "股票",
+      "bnb_address": "0xff6f45b2d761cde4dab7f5d7a1a5f691f52f3bc3",
+      "cik": 851310,
+      "fund": null,
+      "detail": "Common Stock"
+    }
+  ],
+  "screen": {
+    "EEM": {
+      "基准": "SPY"
+    },
+    "MRNA": {
+      "基准": "SPY"
+    },
+    "OXY": {
+      "基准": "SPY"
+    },
+    "AAL": {
+      "基准": "SPY"
+    },
+    "NEAR": {
+      "基准": "TLT"
+    },
+    "ORCL": {
+      "基准": "SPY"
+    },
+    "BIL": {
+      "基准": "SGOV"
+    },
+    "ETHA": {
+      "基准": "SPY"
+    },
+    "NKE": {
+      "基准": "SPY"
+    },
+    "COHR": {
+      "基准": "SPY"
+    },
+    "DRAM": {
+      "基准": "SPY"
+    },
+    "CPER": {
+      "基准": "SPY"
+    },
+    "NVO": {
+      "基准": "SPY"
+    },
+    "AGG": {
+      "基准": "TLT"
+    },
+    "GOOGL": {
+      "基准": "SPY"
+    },
+    "DGXX": {
+      "基准": "SPY"
+    },
+    "TT": {
+      "基准": "SPY"
+    },
+    "AAON": {
+      "基准": "SPY"
+    },
+    "ALB": {
+      "基准": "SPY"
+    },
+    "AXTI": {
+      "基准": "SPY"
+    },
+    "QQQ": {
+      "基准": "SPY"
+    },
+    "GS": {
+      "基准": "SPY"
+    },
+    "COP": {
+      "基准": "SPY"
+    },
+    "HYG": {
+      "基准": "TLT"
+    },
+    "ADI": {
+      "基准": "SPY"
+    },
+    "PANW": {
+      "基准": "SPY"
+    },
+    "AVGO": {
+      "基准": "SPY"
+    },
+    "BNTX": {
+      "基准": "SPY"
+    },
+    "LITE": {
+      "基准": "SPY"
+    },
+    "FLEX": {
+      "基准": "SPY"
+    },
+    "VNQ": {
+      "基准": "SPY"
+    },
+    "IVV": {
+      "基准": "SPY"
+    },
+    "SAP": {
+      "基准": "SPY"
+    },
+    "ARQQ": {
+      "基准": "SPY"
+    },
+    "ZAUG": {
+      "基准": "SPY"
+    },
+    "EWY": {
+      "基准": "SPY"
+    },
+    "SNOW": {
+      "基准": "SPY"
+    },
+    "BMRN": {
+      "基准": "SPY"
+    },
+    "AAOI": {
+      "基准": "SPY"
+    },
+    "MRVL": {
+      "基准": "SPY"
+    },
+    "GLTR": {
+      "基准": "SPY"
+    },
+    "SOXQ": {
+      "基准": "SPY"
+    },
+    "VTI": {
+      "基准": "SPY"
+    },
+    "IJH": {
+      "基准": "SPY"
+    },
+    "ZJUL": {
+      "基准": "SPY"
+    },
+    "SQQQ": {
+      "基准": "SPY"
+    },
+    "BE": {
+      "基准": "SPY"
+    },
+    "APLD": {
+      "基准": "SPY"
+    },
+    "HOOD": {
+      "基准": "SPY"
+    },
+    "CPNG": {
+      "基准": "SPY"
+    },
+    "HUBB": {
+      "基准": "SPY"
+    },
+    "DGRW": {
+      "基准": "SPY"
+    },
+    "V": {
+      "基准": "SPY"
+    },
+    "VFS": {
+      "基准": "SPY"
+    },
+    "AMC": {
+      "基准": "SPY"
+    },
+    "MTSI": {
+      "基准": "SPY"
+    },
+    "EXTR": {
+      "基准": "SPY"
+    },
+    "XYLD": {
+      "基准": "SPY"
+    },
+    "GRND": {
+      "基准": "SPY"
+    },
+    "PENG": {
+      "基准": "SPY"
+    },
+    "NUE": {
+      "基准": "SPY"
+    },
+    "USAR": {
+      "基准": "SPY"
+    },
+    "IEMG": {
+      "基准": "SPY"
+    },
+    "BKCH": {
+      "基准": "SPY"
+    },
+    "GNRC": {
+      "基准": "SPY"
+    },
+    "CORO": {
+      "基准": "SPY"
+    },
+    "RDW": {
+      "基准": "SPY"
+    },
+    "FLHY": {
+      "基准": "TLT"
+    },
+    "PWR": {
+      "基准": "SPY"
+    },
+    "FBEQ": {
+      "基准": "SPY"
+    },
+    "TSLA": {
+      "基准": "SPY"
+    },
+    "BLK": {
+      "基准": "SPY"
+    },
+    "TMUS": {
+      "基准": "SPY"
+    },
+    "GLW": {
+      "基准": "SPY"
+    },
+    "CORZ": {
+      "基准": "SPY"
+    },
+    "MA": {
+      "基准": "SPY"
+    },
+    "BAI": {
+      "基准": "SPY"
+    },
+    "CAT": {
+      "基准": "SPY"
+    },
+    "RIVN": {
+      "基准": "SPY"
+    },
+    "NTES": {
+      "基准": "SPY"
+    },
+    "DRS": {
+      "基准": "SPY"
+    },
+    "SOXX": {
+      "基准": "SPY"
+    },
+    "TIP": {
+      "基准": "TLT"
+    },
+    "GEV": {
+      "基准": "SPY"
+    },
+    "ARGT": {
+      "基准": "SPY"
+    },
+    "PBR": {
+      "基准": "SPY"
+    },
+    "TNK": {
+      "基准": "SPY"
+    },
+    "ORBX": {
+      "基准": "SPY"
+    },
+    "ZSEP": {
+      "基准": "SPY"
+    },
+    "LOW": {
+      "基准": "SPY"
+    },
+    "ONTO": {
+      "基准": "SPY"
+    },
+    "OUST": {
+      "基准": "SPY"
+    },
+    "ENPH": {
+      "基准": "SPY"
+    },
+    "REGN": {
+      "基准": "SPY"
+    },
+    "JPM": {
+      "基准": "SPY"
+    },
+    "UMC": {
+      "基准": "SPY"
+    },
+    "OIH": {
+      "基准": "SPY"
+    },
+    "HD": {
+      "基准": "SPY"
+    },
+    "AIQ": {
+      "基准": "SPY"
+    },
+    "SOXS": {
+      "基准": "SPY"
+    },
+    "UNH": {
+      "基准": "SPY"
+    },
+    "NAT": {
+      "基准": "SPY"
+    },
+    "LLY": {
+      "基准": "SPY"
+    },
+    "CSCO": {
+      "基准": "SPY"
+    },
+    "TSEM": {
+      "基准": "SPY"
+    },
+    "COST": {
+      "基准": "SPY"
+    },
+    "ANT": {
+      "基准": "SPY"
+    },
+    "LRCX": {
+      "基准": "SPY"
+    },
+    "PYPL": {
+      "基准": "SPY"
+    },
+    "VRSN": {
+      "基准": "SPY"
+    },
+    "PSQ": {
+      "基准": "SPY"
+    },
+    "EFA": {
+      "基准": "SPY"
+    },
+    "AAPL": {
+      "基准": "SPY"
+    },
+    "BLCR": {
+      "基准": "SPY"
+    },
+    "BTDR": {
+      "基准": "SPY"
+    },
+    "SATS": {
+      "基准": "SPY"
+    },
+    "HUT": {
+      "基准": "SPY"
+    },
+    "NNE": {
+      "基准": "SPY"
+    },
+    "IRDM": {
+      "基准": "SPY"
+    },
+    "KEYS": {
+      "基准": "SPY"
+    },
+    "PPLT": {
+      "基准": "SPY"
+    },
+    "HIVE": {
+      "基准": "SPY"
+    },
+    "CAI": {
+      "基准": "SPY"
+    },
+    "PALL": {
+      "基准": "SPY"
+    },
+    "PG": {
+      "基准": "SPY"
+    },
+    "EFV": {
+      "基准": "SPY"
+    },
+    "KO": {
+      "基准": "SPY"
+    },
+    "IWF": {
+      "基准": "SPY"
+    },
+    "IONQ": {
+      "基准": "SPY"
+    },
+    "T": {
+      "基准": "SPY"
+    },
+    "SKHY": {
+      "基准": "SPY"
+    },
+    "YEAR": {
+      "基准": "SGOV"
+    },
+    "OII": {
+      "基准": "SPY"
+    },
+    "LECO": {
+      "基准": "SPY"
+    },
+    "SHOP": {
+      "基准": "SPY"
+    },
+    "CBRS": {
+      "基准": "SPY"
+    },
+    "RTX": {
+      "基准": "SPY"
+    },
+    "NTRA": {
+      "基准": "SPY"
+    },
+    "AMZN": {
+      "基准": "SPY"
+    },
+    "ASTS": {
+      "基准": "SPY"
+    },
+    "BRTR": {
+      "基准": "TLT"
+    },
+    "QTUM": {
+      "基准": "SPY"
+    },
+    "BIDU": {
+      "基准": "SPY"
+    },
+    "HIMS": {
+      "基准": "SPY"
+    },
+    "ETN": {
+      "基准": "SPY"
+    },
+    "BWET": {
+      "基准": "SPY"
+    },
+    "PLUG": {
+      "基准": "SPY"
+    },
+    "LASR": {
+      "基准": "SPY"
+    },
+    "PCG": {
+      "基准": "SPY"
+    },
+    "FCEL": {
+      "基准": "SPY"
+    },
+    "FLQL": {
+      "基准": "SPY"
+    },
+    "NVT": {
+      "基准": "SPY"
+    },
+    "HPE": {
+      "基准": "SPY"
+    },
+    "RMBS": {
+      "基准": "SPY"
+    },
+    "STNG": {
+      "基准": "SPY"
+    },
+    "MP": {
+      "基准": "SPY"
+    },
+    "XOM": {
+      "基准": "SPY"
+    },
+    "NOC": {
+      "基准": "SPY"
+    },
+    "RDDT": {
+      "基准": "SPY"
+    },
+    "HII": {
+      "基准": "SPY"
+    },
+    "IEI": {
+      "基准": "TLT"
+    },
+    "CLOA": {
+      "基准": "TLT"
+    },
+    "ZOCT": {
+      "基准": "SPY"
+    },
+    "SNDK": {
+      "基准": "SPY"
+    },
+    "IWM": {
+      "基准": "SPY"
+    },
+    "SPOT": {
+      "基准": "SPY"
+    },
+    "WS": {
+      "基准": "SPY"
+    },
+    "GE": {
+      "基准": "SPY"
+    },
+    "INOD": {
+      "基准": "SPY"
+    },
+    "ARM": {
+      "基准": "SPY"
+    },
+    "BMNR": {
+      "基准": "SPY"
+    },
+    "ANET": {
+      "基准": "SPY"
+    },
+    "ENB": {
+      "基准": "SPY"
+    },
+    "COF": {
+      "基准": "SPY"
+    },
+    "POWI": {
+      "基准": "SPY"
+    },
+    "FSOL": {
+      "基准": "SPY"
+    },
+    "ECH": {
+      "基准": "SPY"
+    },
+    "SPGI": {
+      "基准": "SPY"
+    },
+    "WOLF": {
+      "基准": "SPY"
+    },
+    "AOSL": {
+      "基准": "SPY"
+    },
+    "APO": {
+      "基准": "SPY"
+    },
+    "ERAS": {
+      "基准": "SPY"
+    },
+    "ALAB": {
+      "基准": "SPY"
+    },
+    "COHU": {
+      "基准": "SPY"
+    },
+    "ABT": {
+      "基准": "SPY"
+    },
+    "ENLV": {
+      "基准": "SPY"
+    },
+    "FUTU": {
+      "基准": "SPY"
+    },
+    "TEL": {
+      "基准": "SPY"
+    },
+    "MXL": {
+      "基准": "SPY"
+    },
+    "GD": {
+      "基准": "SPY"
+    },
+    "INCE": {
+      "基准": "SPY"
+    },
+    "KEEL": {
+      "基准": "SPY"
+    },
+    "NEM": {
+      "基准": "SPY"
+    },
+    "AMAT": {
+      "基准": "SPY"
+    },
+    "BNO": {
+      "基准": "SPY"
+    },
+    "BTGO": {
+      "基准": "SPY"
+    },
+    "IDEF": {
+      "基准": "SPY"
+    },
+    "MELI": {
+      "基准": "SPY"
+    },
+    "EMR": {
+      "基准": "SPY"
+    },
+    "FIGR": {
+      "基准": "SPY"
+    },
+    "WFC": {
+      "基准": "SPY"
+    },
+    "TCOM": {
+      "基准": "SPY"
+    },
+    "QYLD": {
+      "基准": "SPY"
+    },
+    "LEMB": {
+      "基准": "TLT"
+    },
+    "CEG": {
+      "基准": "SPY"
+    },
+    "ECO": {
+      "基准": "SPY"
+    },
+    "AUR": {
+      "基准": "SPY"
+    },
+    "BRHY": {
+      "基准": "TLT"
+    },
+    "TEN": {
+      "基准": "SPY"
+    },
+    "IBIT": {
+      "基准": "SPY"
+    },
+    "PTGX": {
+      "基准": "SPY"
+    },
+    "SIL": {
+      "基准": "SPY"
+    },
+    "SPY": {
+      "基准": "SPY"
+    },
+    "LPTH": {
+      "基准": "SPY"
+    },
+    "MSFT": {
+      "基准": "SPY"
+    },
+    "HIMX": {
+      "基准": "SPY"
+    },
+    "ZFEB": {
+      "基准": "SPY"
+    },
+    "INTU": {
+      "基准": "SPY"
+    },
+    "TER": {
+      "基准": "SPY"
+    },
+    "PAVE": {
+      "基准": "SPY"
+    },
+    "NFLX": {
+      "基准": "SPY"
+    },
+    "APH": {
+      "基准": "SPY"
+    },
+    "DNN": {
+      "基准": "SPY"
+    },
+    "SOFI": {
+      "基准": "SPY"
+    },
+    "ROIV": {
+      "基准": "SPY"
+    },
+    "STRC": {
+      "基准": "SPY"
+    },
+    "MSTR": {
+      "基准": "SPY"
+    },
+    "SATA": {
+      "基准": "SPY"
+    },
+    "KWEB": {
+      "基准": "SPY"
+    },
+    "DASH": {
+      "基准": "SPY"
+    },
+    "HYS": {
+      "基准": "TLT"
+    },
+    "CRWV": {
+      "基准": "SPY"
+    },
+    "ISRG": {
+      "基准": "SPY"
+    },
+    "INRO": {
+      "基准": "SPY"
+    },
+    "WEN": {
+      "基准": "SPY"
+    },
+    "HAL": {
+      "基准": "SPY"
+    },
+    "AME": {
+      "基准": "SPY"
+    },
+    "ACN": {
+      "基准": "SPY"
+    },
+    "ZJAN": {
+      "基准": "SPY"
+    },
+    "CLS": {
+      "基准": "SPY"
+    },
+    "WMB": {
+      "基准": "SPY"
+    },
+    "BBAI": {
+      "基准": "SPY"
+    },
+    "SWKS": {
+      "基准": "SPY"
+    },
+    "ZAPR": {
+      "基准": "SPY"
+    },
+    "ASST": {
+      "基准": "SPY"
+    },
+    "LSCC": {
+      "基准": "SPY"
+    },
+    "CAPR": {
+      "基准": "SPY"
+    },
+    "GEMI": {
+      "基准": "SPY"
+    },
+    "GOOG": {
+      "基准": "SPY"
+    },
+    "TWST": {
+      "基准": "SPY"
+    },
+    "VSH": {
+      "基准": "SPY"
+    },
+    "WCC": {
+      "基准": "SPY"
+    },
+    "EWJ": {
+      "基准": "SPY"
+    },
+    "QUBT": {
+      "基准": "SPY"
+    },
+    "JAAA": {
+      "基准": "TLT"
+    },
+    "HSAI": {
+      "基准": "SPY"
+    },
+    "HYGW": {
+      "基准": "TLT"
+    },
+    "ABBV": {
+      "基准": "SPY"
+    },
+    "MRK": {
+      "基准": "SPY"
+    },
+    "SEDG": {
+      "基准": "SPY"
+    },
+    "IALT": {
+      "基准": "SPY"
+    },
+    "OPRA": {
+      "基准": "SPY"
+    },
+    "ITA": {
+      "基准": "SPY"
+    },
+    "USPX": {
+      "基准": "SPY"
+    },
+    "CIEN": {
+      "基准": "SPY"
+    },
+    "MEI": {
+      "基准": "SPY"
+    },
+    "PURR": {
+      "基准": "SPY"
+    },
+    "NVMI": {
+      "基准": "SPY"
+    },
+    "PFE": {
+      "基准": "SPY"
+    },
+    "LWLG": {
+      "基准": "SPY"
+    },
+    "STM": {
+      "基准": "SPY"
+    },
+    "CEVA": {
+      "基准": "SPY"
+    },
+    "MU": {
+      "基准": "SPY"
+    },
+    "SLV": {
+      "基准": "SPY"
+    },
+    "QBTS": {
+      "基准": "SPY"
+    },
+    "VRTX": {
+      "基准": "SPY"
+    },
+    "JBL": {
+      "基准": "SPY"
+    },
+    "GGOV": {
+      "基准": "TLT"
+    },
+    "C": {
+      "基准": "SPY"
+    },
+    "IREN": {
+      "基准": "SPY"
+    },
+    "DE": {
+      "基准": "SPY"
+    },
+    "STLD": {
+      "基准": "SPY"
+    },
+    "IEFA": {
+      "基准": "SPY"
+    },
+    "ACHR": {
+      "基准": "SPY"
+    },
+    "BILI": {
+      "基准": "SPY"
+    },
+    "EXOD": {
+      "基准": "SPY"
+    },
+    "PLTR": {
+      "基准": "SPY"
+    },
+    "MYRG": {
+      "基准": "SPY"
+    },
+    "EUHY": {
+      "基准": "TLT"
+    },
+    "FIG": {
+      "基准": "SPY"
+    },
+    "BINC": {
+      "基准": "TLT"
+    },
+    "USO": {
+      "基准": "SPY"
+    },
+    "ALOY": {
+      "基准": "SPY"
+    },
+    "SBUX": {
+      "基准": "SPY"
+    },
+    "ROK": {
+      "基准": "SPY"
+    },
+    "IJS": {
+      "基准": "SPY"
+    },
+    "STX": {
+      "基准": "SPY"
+    },
+    "DYNF": {
+      "基准": "SPY"
+    },
+    "HYDB": {
+      "基准": "TLT"
+    },
+    "LI": {
+      "基准": "SPY"
+    },
+    "EWZ": {
+      "基准": "SPY"
+    },
+    "CRCL": {
+      "基准": "SPY"
+    },
+    "MCD": {
+      "基准": "SPY"
+    },
+    "SBET": {
+      "基准": "SPY"
+    },
+    "EQT": {
+      "基准": "SPY"
+    },
+    "FXI": {
+      "基准": "SPY"
+    },
+    "VRT": {
+      "基准": "SPY"
+    },
+    "VDE": {
+      "基准": "SPY"
+    },
+    "IGEB": {
+      "基准": "TLT"
+    },
+    "AMD": {
+      "基准": "SPY"
+    },
+    "IGV": {
+      "基准": "SPY"
+    },
+    "OPEN": {
+      "基准": "SPY"
+    },
+    "FN": {
+      "基准": "SPY"
+    },
+    "AG": {
+      "基准": "SPY"
+    },
+    "VZ": {
+      "基准": "SPY"
+    },
+    "LUNR": {
+      "基准": "SPY"
+    },
+    "BITA": {
+      "基准": "SPY"
+    },
+    "IEF": {
+      "基准": "TLT"
+    },
+    "INTC": {
+      "基准": "SPY"
+    },
+    "UNG": {
+      "基准": "SPY"
+    },
+    "VICR": {
+      "基准": "SPY"
+    },
+    "CCJ": {
+      "基准": "SPY"
+    },
+    "WMT": {
+      "基准": "SPY"
+    },
+    "NVDA": {
+      "基准": "SPY"
+    },
+    "GRAB": {
+      "基准": "SPY"
+    },
+    "INSM": {
+      "基准": "SPY"
+    },
+    "CLF": {
+      "基准": "SPY"
+    },
+    "WULF": {
+      "基准": "SPY"
+    },
+    "VPG": {
+      "基准": "SPY"
+    },
+    "AIP": {
+      "基准": "SPY"
+    },
+    "CMG": {
+      "基准": "SPY"
+    },
+    "OKLO": {
+      "基准": "SPY"
+    },
+    "GFS": {
+      "基准": "SPY"
+    },
+    "ASML": {
+      "基准": "SPY"
+    },
+    "ZNOV": {
+      "基准": "SPY"
+    },
+    "OSCR": {
+      "基准": "SPY"
+    },
+    "SECU": {
+      "基准": "TLT"
+    },
+    "HTZ": {
+      "基准": "SPY"
+    },
+    "F": {
+      "基准": "SPY"
+    },
+    "ON": {
+      "基准": "SPY"
+    },
+    "WLK": {
+      "基准": "SPY"
+    },
+    "ZMAY": {
+      "基准": "SPY"
+    },
+    "BOTZ": {
+      "基准": "SPY"
+    },
+    "RKLB": {
+      "基准": "SPY"
+    },
+    "NVTS": {
+      "基准": "SPY"
+    },
+    "ZDEK": {
+      "基准": "SPY"
+    },
+    "UCTT": {
+      "基准": "SPY"
+    },
+    "AMKR": {
+      "基准": "SPY"
+    },
+    "SOXL": {
+      "基准": "SPY"
+    },
+    "AI": {
+      "基准": "SPY"
+    },
+    "TLN": {
+      "基准": "SPY"
+    },
+    "QLTA": {
+      "基准": "TLT"
+    },
+    "TMO": {
+      "基准": "SPY"
+    },
+    "IYW": {
+      "基准": "SPY"
+    },
+    "SGOV": {
+      "基准": "SGOV"
+    },
+    "SMCI": {
+      "基准": "SPY"
+    },
+    "CVNA": {
+      "基准": "SPY"
+    },
+    "REMX": {
+      "基准": "SPY"
+    },
+    "BZ": {
+      "基准": "SPY"
+    },
+    "VTV": {
+      "基准": "SPY"
+    },
+    "CAMT": {
+      "基准": "SPY"
+    },
+    "TSM": {
+      "基准": "SPY"
+    },
+    "BOT": {
+      "基准": "SPY"
+    },
+    "RIOT": {
+      "基准": "SPY"
+    },
+    "ZJUN": {
+      "基准": "SPY"
+    },
+    "ACMR": {
+      "基准": "SPY"
+    },
+    "NIO": {
+      "基准": "SPY"
+    },
+    "URA": {
+      "基准": "SPY"
+    },
+    "SYM": {
+      "基准": "SPY"
+    },
+    "VCX": {
+      "基准": "SPY"
+    },
+    "ZMAR": {
+      "基准": "SPY"
+    },
+    "FLGV": {
+      "基准": "TLT"
+    },
+    "USHY": {
+      "基准": "TLT"
+    },
+    "TXN": {
+      "基准": "SPY"
+    },
+    "URNM": {
+      "基准": "SPY"
+    },
+    "ADBE": {
+      "基准": "SPY"
+    },
+    "IAU": {
+      "基准": "GLD"
+    },
+    "RXRX": {
+      "基准": "SPY"
+    },
+    "MBLY": {
+      "基准": "SPY"
+    },
+    "WM": {
+      "基准": "SPY"
+    },
+    "WYFI": {
+      "基准": "SPY"
+    },
+    "WDC": {
+      "基准": "SPY"
+    },
+    "PDBC": {
+      "基准": "SPY"
+    },
+    "ITOT": {
+      "基准": "SPY"
+    },
+    "PINS": {
+      "基准": "SPY"
+    },
+    "CRM": {
+      "基准": "SPY"
+    },
+    "LMT": {
+      "基准": "SPY"
+    },
+    "SPCX": {
+      "基准": "SPY"
+    },
+    "JNJ": {
+      "基准": "SPY"
+    },
+    "MARA": {
+      "基准": "SPY"
+    },
+    "UUUU": {
+      "基准": "SPY"
+    },
+    "CVX": {
+      "基准": "SPY"
+    },
+    "POWL": {
+      "基准": "SPY"
+    },
+    "MKSI": {
+      "基准": "SPY"
+    },
+    "BRLN": {
+      "基准": "TLT"
+    },
+    "BABA": {
+      "基准": "SPY"
+    },
+    "PRIM": {
+      "基准": "SPY"
+    },
+    "BAC": {
+      "基准": "SPY"
+    },
+    "FORM": {
+      "基准": "SPY"
+    },
+    "SO": {
+      "基准": "SPY"
+    },
+    "META": {
+      "基准": "SPY"
+    },
+    "CLOI": {
+      "基准": "TLT"
+    },
+    "AXP": {
+      "基准": "SPY"
+    },
+    "ONDS": {
+      "基准": "SPY"
+    },
+    "FPS": {
+      "基准": "SPY"
+    },
+    "GME": {
+      "基准": "SPY"
+    },
+    "CIFR": {
+      "基准": "SPY"
+    },
+    "INDA": {
+      "基准": "SPY"
+    },
+    "TASK": {
+      "基准": "SPY"
+    },
+    "CIBR": {
+      "基准": "SPY"
+    },
+    "AEHR": {
+      "基准": "SPY"
+    },
+    "UBER": {
+      "基准": "SPY"
+    },
+    "LIN": {
+      "基准": "SPY"
+    },
+    "NIKL": {
+      "基准": "SPY"
+    },
+    "BTG": {
+      "基准": "SPY"
+    },
+    "INSW": {
+      "基准": "SPY"
+    },
+    "FCX": {
+      "基准": "SPY"
+    },
+    "TQQQ": {
+      "基准": "SPY"
+    },
+    "EQIX": {
+      "基准": "SPY"
+    },
+    "SCHW": {
+      "基准": "SPY"
+    },
+    "SHLD": {
+      "基准": "SPY"
+    },
+    "CRWD": {
+      "基准": "SPY"
+    },
+    "XYZ": {
+      "基准": "SPY"
+    },
+    "UEC": {
+      "基准": "SPY"
+    },
+    "IBM": {
+      "基准": "SPY"
+    },
+    "JD": {
+      "基准": "SPY"
+    },
+    "NOK": {
+      "基准": "SPY"
+    },
+    "FTGC": {
+      "基准": "SPY"
+    },
+    "NEE": {
+      "基准": "SPY"
+    },
+    "FFOG": {
+      "基准": "SPY"
+    },
+    "FLCB": {
+      "基准": "TLT"
+    },
+    "NOW": {
+      "基准": "SPY"
+    },
+    "SYSB": {
+      "基准": "TLT"
+    },
+    "DTCR": {
+      "基准": "SPY"
+    },
+    "COPX": {
+      "基准": "SPY"
+    },
+    "TM": {
+      "基准": "SPY"
+    },
+    "RGTI": {
+      "基准": "SPY"
+    },
+    "KOPN": {
+      "基准": "SPY"
+    },
+    "APP": {
+      "基准": "SPY"
+    },
+    "SOUN": {
+      "基准": "SPY"
+    },
+    "FGDL": {
+      "基准": "GLD"
+    },
+    "NBIS": {
+      "基准": "SPY"
+    },
+    "DIS": {
+      "基准": "SPY"
+    },
+    "ABNB": {
+      "基准": "SPY"
+    },
+    "TTWO": {
+      "基准": "SPY"
+    },
+    "CRDO": {
+      "基准": "SPY"
+    },
+    "SCCO": {
+      "基准": "SPY"
+    },
+    "FLNC": {
+      "基准": "SPY"
+    },
+    "BA": {
+      "基准": "SPY"
+    },
+    "DELL": {
+      "基准": "SPY"
+    },
+    "VST": {
+      "基准": "SPY"
+    },
+    "ACLS": {
+      "基准": "SPY"
+    },
+    "SNAP": {
+      "基准": "SPY"
+    },
+    "PDD": {
+      "基准": "SPY"
+    },
+    "TTMI": {
+      "基准": "SPY"
+    },
+    "MTZ": {
+      "基准": "SPY"
+    },
+    "SMR": {
+      "基准": "SPY"
+    },
+    "USFR": {
+      "基准": "TLT"
+    },
+    "IWN": {
+      "基准": "SPY"
+    },
+    "TLT": {
+      "基准": "TLT"
+    },
+    "COIN": {
+      "基准": "SPY"
+    },
+    "UAMY": {
+      "基准": "SPY"
+    },
+    "PL": {
+      "基准": "SPY"
+    },
+    "SHY": {
+      "基准": "TLT"
+    },
+    "GLXY": {
+      "基准": "SPY"
+    },
+    "PEP": {
+      "基准": "SPY"
+    },
+    "GLD": {
+      "基准": "GLD"
+    },
+    "SLB": {
+      "基准": "SPY"
+    },
+    "ENTG": {
+      "基准": "SPY"
+    },
+    "ICHR": {
+      "基准": "SPY"
+    },
+    "QCOM": {
+      "基准": "SPY"
+    },
+    "AMGN": {
+      "基准": "SPY"
+    },
+    "BLSH": {
+      "基准": "SPY"
+    },
+    "DBC": {
+      "基准": "SPY"
+    },
+    "KLAC": {
+      "基准": "SPY"
+    },
+    "LIT": {
+      "基准": "SPY"
+    },
+    "UNP": {
+      "基准": "SPY"
+    },
+    "NET": {
+      "基准": "SPY"
+    },
+    "HLIT": {
+      "基准": "SPY"
+    }
+  },
+  "excluded": [
+    [
+      "",
+      "BRAINon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "YLD5on",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "-",
+      "USDon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "YLD8on",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "MAG7Xon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "SPYSHIELDon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "USDY",
+      "USDY",
+      "货币或发行商组合产品",
+      "https://tokens.pancake.xyz/ondo-rwa-tokens.json?v=1"
+    ],
+    [
+      "ATKR",
+      "ATKRon",
+      "2026-10-19完成现金并购，原股退出挂牌",
+      "https://www.sec.gov/Archives/edgar/data/1666138/000166613826000041/atkr-20261019.htm"
+    ],
+    [
+      "",
+      "BIG5on",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "BLKGRWon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "BLKDIGon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ],
+    [
+      "",
+      "BLKHIon",
+      "货币或发行商组合产品",
+      "https://docs.ondo.finance/addresses"
+    ]
+  ]
+}

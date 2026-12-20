@@ -22,6 +22,7 @@ import { toggleColorScheme, useColorScheme } from '@/lib/colorScheme'
 import { AutoTradePanel } from '@/components/binance/AutoTradePanel'
 import { CryptoPaperAndTradePanel } from '@/components/binance/CryptoPaperAndTradePanel'
 import { USFinancialsCard } from '@/components/binance/USFinancialsCard'
+import { EquityAuditVetoPanel } from '@/components/binance/EquityAuditVetoPanel'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 
@@ -612,6 +613,12 @@ export function BinanceTrade() {
 
             {/* 美股基本面与季报财务折叠卡片 */}
             <USFinancialsCard symbol={selectedSymbol} />
+
+            {/* SEC 公告排雷与 Ondo 链上流动性否决闸门 */}
+            <EquityAuditVetoPanel
+              symbol={selectedSymbol}
+              portfolioSymbols={(eqPositionsQuery.data?.positions ?? []).map(p => p.symbol)}
+            />
 
             {/* 下单表单 */}
             <div className="rounded-xl border border-border bg-surface p-4">
