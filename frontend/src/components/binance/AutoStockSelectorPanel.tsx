@@ -194,6 +194,7 @@ export function AutoStockSelectorPanel({ onSynced }: AutoStockSelectorPanelProps
         <div className="flex items-center gap-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{syncNotice}</span>
+          <Link to="/paper" className="ml-auto shrink-0 font-semibold text-accent hover:underline">查看 24×7 模拟盘 →</Link>
         </div>
       )}
 

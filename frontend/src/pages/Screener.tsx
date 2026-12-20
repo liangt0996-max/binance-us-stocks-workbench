@@ -18,6 +18,7 @@ import { storage } from '@/lib/storage'
 import { PageHeader } from '@/components/PageHeader'
 import { USStrategyImportPanel } from '@/components/binance/USStrategyImportPanel'
 import { IntegratedStrategiesPanel } from '@/components/binance/IntegratedStrategiesPanel'
+import { AutoStockSelectorPanel } from '@/components/binance/AutoStockSelectorPanel'
 import { EmptyState } from '@/components/EmptyState'
 import { DatePicker } from '@/components/DatePicker'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
@@ -98,7 +99,7 @@ function TradingDayArrow({ direction, date, onChange }: {
 }
 
 export function Screener() {
-  const [screenerMode, setScreenerMode] = useState<'integrated' | 'us-python' | 'sql'>('integrated')
+  const [screenerMode, setScreenerMode] = useState<'integrated' | 'us-python' | 'sql' | 'aura-select'>('integrated')
 
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   // 周期显示筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池和执行;
@@ -1346,6 +1347,17 @@ export function Screener() {
           >
             内置异动扫描
           </button>
+          <button
+            type="button"
+            onClick={() => setScreenerMode('aura-select')}
+            className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+              screenerMode === 'aura-select'
+                ? 'bg-emerald-500 text-black font-semibold'
+                : 'text-secondary hover:text-foreground'
+            }`}
+          >
+            Aura 美股自动选股（479池 · SEC排雷）
+          </button>
         </div>
       </div>
       {screenerMode === 'integrated' ? (
@@ -1355,6 +1367,10 @@ export function Screener() {
       ) : screenerMode === 'us-python' ? (
         <div className="p-3 lg:p-5">
           <USStrategyImportPanel />
+        </div>
+      ) : screenerMode === 'aura-select' ? (
+        <div className="p-3 lg:p-5">
+          <AutoStockSelectorPanel />
         </div>
       ) : (
         <>
