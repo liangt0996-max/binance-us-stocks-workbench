@@ -16,6 +16,7 @@
  */
 
 import { calcATR, calcEMA, calcMACD, calcRSI, calcSMA, calcVWAP, type OhlcvBar } from './trendEngine'
+import { runGeneralPineRuntime } from './pineRuntime'
 
 export interface PineScriptItem {
   id: string
@@ -27,8 +28,9 @@ export interface PineScriptItem {
 export interface PinePlotOutput {
   title: string
   color: string
+  colors?: Array<string | null>
   lineWidth: number
-  style?: 'line' | 'circles'
+  style?: 'line' | 'circles' | 'histogram'
   values: Array<number | null>
 }
 
@@ -1702,6 +1704,21 @@ export function evaluatePineScript(
   }
   if (bars.length > 0 && /Adaptive RSI Zones|自适应\s*RSI|logit_transform|RSI_distance_from50/i.test(script.code)) {
     return evaluateAdaptiveRsiZones(script, bars)
+  }
+  if (bars.length > 0) {
+    const genRes = runGeneralPineRuntime(script, bars)
+    if (
+      !genRes.error &&
+      (genRes.plots.length > 0 ||
+        (genRes.candles?.length ?? 0) > 0 ||
+        (genRes.fills?.length ?? 0) > 0 ||
+        (genRes.lines?.length ?? 0) > 0 ||
+        (genRes.labels?.length ?? 0) > 0 ||
+        genRes.hlines.length > 0 ||
+        genRes.shapes.length > 0)
+    ) {
+      return genRes
+    }
   }
   const n = bars.length
   let title = script.name

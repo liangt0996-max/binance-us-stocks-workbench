@@ -191,11 +191,19 @@ export function TrendKlineCanvas({
     if (indicators.rsi) subDefs.push({ key: 'rsi', label: 'RSI(14)', weight: 0.18 })
     if (indicators.kdj) subDefs.push({ key: 'kdj', label: 'KDJ(9,3,3)', weight: 0.18 })
     const hasRichPineSub = pineSubPanes.some(
-      p => (p.candles?.length ?? 0) > 0 || (p.fills?.length ?? 0) > 0 || (p.labels?.length ?? 0) > 0,
+      p =>
+        (p.candles?.length ?? 0) > 0 ||
+        (p.fills?.length ?? 0) > 0 ||
+        (p.labels?.length ?? 0) > 0 ||
+        (p.lines?.length ?? 0) > 0,
     )
     pineSubPanes.forEach(p => {
-      const isRich = (p.candles?.length ?? 0) > 0 || (p.fills?.length ?? 0) > 0 || (p.labels?.length ?? 0) > 0
-      subDefs.push({ key: `pine-${p.scriptId}`, label: p.title, weight: isRich ? 0.34 : 0.18, pine: p })
+      const isRich =
+        (p.candles?.length ?? 0) > 0 ||
+        (p.fills?.length ?? 0) > 0 ||
+        (p.labels?.length ?? 0) > 0 ||
+        (p.lines?.length ?? 0) > 0
+      subDefs.push({ key: `pine-${p.scriptId}`, label: p.title, weight: isRich ? 0.34 : 0.22, pine: p })
     })
 
     const totalSubWeight = Math.min(hasRichPineSub ? 0.56 : 0.48, subDefs.reduce((a, s) => a + s.weight, 0))
@@ -1151,17 +1159,40 @@ export function TrendKlineCanvas({
           ctx.restore()
         }
 
-        // 3. Sub-pane Plots (line & circles)
+        // 3. Sub-pane Plots (line with per-bar color, circles, histogram)
         for (const pl of pine.plots) {
+          const hasPerBarCol = pl.colors && pl.colors.some(c => c != null && c !== pl.color)
           if (pl.style === 'circles') {
-            ctx.fillStyle = pl.color
             const r = Math.max(1.8, pl.lineWidth)
             for (let i = start; i <= end; i++) {
               const v = pl.values[i]
               if (v == null) continue
+              ctx.fillStyle = pl.colors?.[i] || pl.color
               ctx.beginPath()
               ctx.arc(indexToX(i), yMap(v), r, 0, Math.PI * 2)
               ctx.fill()
+            }
+          } else if (pl.style === 'histogram') {
+            const zeroY = yMap(0)
+            const barW = Math.max(1.5, Math.min(8, stepX * 0.6))
+            for (let i = start; i <= end; i++) {
+              const v = pl.values[i]
+              if (v == null) continue
+              const y = yMap(v)
+              ctx.fillStyle = pl.colors?.[i] || pl.color
+              ctx.fillRect(indexToX(i) - barW / 2, Math.min(zeroY, y), barW, Math.max(1, Math.abs(y - zeroY)))
+            }
+          } else if (hasPerBarCol) {
+            ctx.lineWidth = pl.lineWidth
+            for (let i = Math.max(start + 1, 1); i <= end; i++) {
+              const v0 = pl.values[i - 1]
+              const v1 = pl.values[i]
+              if (v0 == null || v1 == null) continue
+              ctx.strokeStyle = pl.colors?.[i] || pl.color
+              ctx.beginPath()
+              ctx.moveTo(indexToX(i - 1), yMap(v0))
+              ctx.lineTo(indexToX(i), yMap(v1))
+              ctx.stroke()
             }
           } else {
             ctx.strokeStyle = pl.color
@@ -1283,10 +1314,10 @@ export function TrendKlineCanvas({
           }
         }
 
-        // 7. Sub-pane Header Summary (with dynamic hover OHLC if candles present)
+        // 7. Sub-pane Header Summary (with dynamic hover OHLC or plot values)
         let hdrText = pine.headerSummary || sr.label
+        const hIdx = hover ? Math.max(0, Math.min(bars.length - 1, hover.index)) : bars.length - 1
         if (pine.candles && pine.candles.length > 0) {
-          const hIdx = hover ? Math.max(0, Math.min(bars.length - 1, hover.index)) : bars.length - 1
           const cs0 = pine.candles[0]
           const ho = cs0.open[hIdx]
           const hh = cs0.high[hIdx]
@@ -1295,6 +1326,15 @@ export function TrendKlineCanvas({
           if (ho != null && hh != null && hl != null && hc != null) {
             hdrText = `${sr.label}  O ${ho.toFixed(2)}  H ${hh.toFixed(2)}  L ${hl.toFixed(2)}  C ${hc.toFixed(2)}  ·  中轴 50.00`
           }
+        } else if (pine.plots.length > 0) {
+          const parts = pine.plots
+            .slice(0, 4)
+            .map(pl => {
+              const v = pl.values[hIdx]
+              return v != null ? `${pl.title} ${v.toFixed(2)}` : null
+            })
+            .filter(Boolean)
+          if (parts.length > 0) hdrText = `${sr.label}  ·  ${parts.join('   ')}`
         }
         ctx.fillStyle = isDark ? 'rgba(226, 232, 240, 0.82)' : '#334155'
         ctx.font = '10.5px "JetBrains Mono", monospace'
