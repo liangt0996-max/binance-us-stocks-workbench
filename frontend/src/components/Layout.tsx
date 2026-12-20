@@ -374,6 +374,28 @@ export function Layout() {
   })
   const watchlistGroups = watchlistGroupsData?.groups ?? []
   // 自选二级菜单展开状态 — 默认当前在自选页时展开
+  const [workspaceMode, setWorkspaceMode] = useState<'all' | 'crypto' | 'us'>(() => {
+    try {
+      const saved = window.localStorage.getItem('tsp.workspaceMode')
+      if (saved === 'crypto' || saved === 'us' || saved === 'all') return saved
+    } catch {}
+    return 'all'
+  })
+  const updateWorkspaceMode = (mode: 'all' | 'crypto' | 'us') => {
+    setWorkspaceMode(mode)
+    try { window.localStorage.setItem('tsp.workspaceMode', mode) } catch {}
+  }
+  const CRYPTO_HIDDEN_PATHS = new Set([
+    '/watchlist', '/screener', '/factors', '/backtest',
+    '/stock-analysis', '/financials', '/lots', '/signals',
+    '/abnormal', '/us-scanner', '/concept-analysis', '/industry-analysis',
+    '/limit-ladder', '/review', '/research/engines',
+  ])
+  const isRouteVisibleInWorkspace = (path: string) => {
+    if (workspaceMode === 'crypto') return !CRYPTO_HIDDEN_PATHS.has(path)
+    return true
+  }
+
   const [watchlistNavExpanded, setWatchlistNavExpanded] = useState(location.pathname === '/watchlist')
 
   const allNav = getNavigationEntries(analysisMenus?.items ?? [])
@@ -848,15 +870,44 @@ export function Layout() {
                 <QuickDataEntry syncing={isDataSyncing} justDone={dataSyncJustDone} />
                 <ExtensionSlot name="layout.header.quick" context={{}} compact />
               </div>
+              <div
+                className="mt-1.5 grid grid-cols-3 gap-0.5 rounded-lg border border-border/70 bg-base/70 p-0.5 text-[10px]"
+                role="group"
+                aria-label="工作区视图筛选"
+              >
+                {([
+                  ['all', '全部'],
+                  ['crypto', '加密主力'],
+                  ['us', '美股主力'],
+                ] as const).map(([m, lbl]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => updateWorkspaceMode(m)}
+                    className={cn(
+                      'rounded-md py-1 font-medium transition-colors cursor-pointer',
+                      workspaceMode === m
+                        ? 'bg-accent text-white'
+                        : 'text-muted hover:text-foreground',
+                    )}
+                    title={m === 'crypto' ? '收起纯股票菜单，聚焦加密多策略/模拟盘/监控/市场环境' : m === 'us' ? '展示美股研究与基本面工作台' : '展示全部模块'}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
             </div>
           )}
 
           <nav id="tsp-sidebar-navigation" aria-label="主导航" className="tsp-sidebar-nav">
             {visibleLayout.items.map(node => {
               if (node.type === 'page') {
+                if (!isRouteVisibleInWorkspace(node.id)) return null
                 const entry = navById.get(node.id)
                 return entry ? renderNavItem(entry) : null
               }
+              const visibleChildren = node.children.filter(page => isRouteVisibleInWorkspace(page.id))
+              if (workspaceMode !== 'all' && node.children.length > 0 && visibleChildren.length === 0) return null
               const ids = navPageIds(node)
               return <NavFolder key={node.id} label={node.label} active={node.id === activeGroupId}
                 expanded={isGroupOpen(node)} rail={railMode} popupOpen={railGroupId === node.id}
@@ -866,7 +917,7 @@ export function Layout() {
                   {ids.includes('/monitor') && <MonitorBadge active={location.pathname === '/monitor'} />}
                 </>}>
                 {node.children.length === 0 && <p className="tsp-sidebar-note px-3 py-2 text-xs leading-5">暂无子菜单，请在菜单管理中移入页面。</p>}
-                {node.children.map(page => {
+                {visibleChildren.map(page => {
                   const entry = navById.get(page.id)
                   return entry ? renderNavItem(entry, true) : null
                 })}

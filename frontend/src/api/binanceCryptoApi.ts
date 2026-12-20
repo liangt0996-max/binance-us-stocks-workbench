@@ -896,4 +896,9 @@ export const binanceCryptoApi = {
     fetchJson<CryptoPositionReviewResponse>(
       `/api/binance/crypto/paper/position-review?account_id=${encodeURIComponent(accountId)}&symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&bars=${bars}`,
     ),
+  syncMonitorAlerts: () =>
+    fetchJson<{ ok: boolean; emitted_count: number; events: Array<Record<string, unknown>> }>(
+      '/api/binance/crypto/monitor/sync-alerts',
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
 }

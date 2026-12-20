@@ -28,6 +28,7 @@ from .crypto_paper import (
     update_crypto_paper_account_meta,
 )
 from .multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+from .monitor_bridge import emit_crypto_rebalance_events
 from .quantclass_bridge import build_live_reconcile_diff, enrich_symbols_for_preset, fetch_active_usdt_universe
 from .signal_scorecard import record_signal_observation
 
@@ -397,6 +398,17 @@ def run_scheduler_cycle_now(
             task["last_signal_audit"] = signal_audit
             task["logs"] = [log_entry] + list(task.get("logs") or [])
             _save_store_unlocked(store)
+            try:
+                emit_crypto_rebalance_events(
+                    account_id=aid,
+                    preset_id=eff_preset,
+                    mode=eff_mode,
+                    selected_symbols=list(target_weights.keys()),
+                    orders_count=executed_count,
+                    signal_audit=signal_audit,
+                )
+            except Exception:
+                pass
             return {"log": log_entry, "status": get_scheduler_status_unlocked(task)}
         except Exception as exc:
             log_entry = {
@@ -415,6 +427,17 @@ def run_scheduler_cycle_now(
             task["last_message"] = str(exc)
             task["logs"] = [log_entry] + list(task.get("logs") or [])
             _save_store_unlocked(store)
+            try:
+                emit_crypto_rebalance_events(
+                    account_id=aid,
+                    preset_id=eff_preset,
+                    mode=eff_mode,
+                    selected_symbols=[],
+                    orders_count=0,
+                    error=str(exc),
+                )
+            except Exception:
+                pass
             return {"log": log_entry, "status": get_scheduler_status_unlocked(task)}
 
 

@@ -1463,3 +1463,58 @@ def test_proxy_detect_env_and_feed_health_integration(monkeypatch):
     fh = get_data_feed_health(active_probe=False)
     assert "proxy" in fh
     assert fh["proxy"]["detected"] is True
+
+
+def test_crypto_monitor_bridge_emits_and_deduplicates_alerts(tmp_path):
+    from app.binance_crypto.monitor_bridge import (
+        emit_crypto_rebalance_events,
+        check_and_emit_crypto_system_alerts,
+        _LAST_EMIT_TS,
+    )
+    from app.services import alert_store
+
+    _LAST_EMIT_TS.clear()
+
+    # 1. Rebalance + degraded K-line continuity -> 2 events in alerts.jsonl
+    ev1 = emit_crypto_rebalance_events(
+        account_id="acct_82694",
+        preset_id="crypto_82694_qinyueyin",
+        mode="paper",
+        selected_symbols=["SOL-USDT", "ARB-USDT"],
+        orders_count=2,
+        signal_audit={
+            "kline_continuity": {
+                "status": "degraded",
+                "clean_ratio_pct": 75.0,
+                "gapped_count": 2,
+                "stale_count": 1,
+                "total_missing_bars": 8,
+            }
+        },
+        data_dir=tmp_path,
+    )
+    assert len(ev1) == 2
+    assert {e["type"] for e in ev1} == {"crypto_rebalance", "crypto_kline_gap"}
+
+    # 2. System sweep: BTC volatile + account mismatch -> 2 events, then deduplicated within cooldown
+    ev2 = check_and_emit_crypto_system_alerts(
+        regime={"symbol": "BTC-USDT", "interval": "1h", "state": "volatile", "atr_pct": 5.4, "volatility_percentile": 98.0},
+        feed_health={"feeds": [{"id": "gate", "label": "Gate", "status": "ok"}]},
+        accounts=[{"account_id": "crypto_94598_btc_surge", "name": "94598", "preset_mismatch": True, "expected_preset_id": "crypto_94598_btc_surge"}],
+        cooldown_sec=3600.0,
+        data_dir=tmp_path,
+    )
+    assert len(ev2) == 2
+    assert {e["type"] for e in ev2} == {"crypto_regime_volatile", "crypto_account_mismatch"}
+
+    ev2_dup = check_and_emit_crypto_system_alerts(
+        regime={"symbol": "BTC-USDT", "interval": "1h", "state": "volatile", "atr_pct": 5.4, "volatility_percentile": 98.0},
+        feed_health={"feeds": [{"id": "gate", "label": "Gate", "status": "ok"}]},
+        accounts=[{"account_id": "crypto_94598_btc_surge", "name": "94598", "preset_mismatch": True, "expected_preset_id": "crypto_94598_btc_surge"}],
+        cooldown_sec=3600.0,
+        data_dir=tmp_path,
+    )
+    assert len(ev2_dup) == 0
+
+    stored = alert_store.list_recent(tmp_path, source="crypto")
+    assert len(stored) == 4

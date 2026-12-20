@@ -28,6 +28,7 @@ from app.binance_crypto.factor_runner import list_all_factors_metadata
 from app.binance_crypto.equity_perp_catalog import get_equity_perp_catalog_summary
 from app.binance_crypto.feed_health import get_data_feed_health
 from app.binance_crypto.market_regime import get_live_market_regime
+from app.binance_crypto.monitor_bridge import check_and_emit_crypto_system_alerts
 from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_INTERVALS, fetch_crypto_ohlcv_bundle, normalize_crypto_symbol
 from app.binance_crypto.signal_scorecard import clear_signal_scorecard, evaluate_signal_scorecard
 from app.binance_crypto.multi_factor_backtest import (
@@ -909,4 +910,29 @@ def get_market_regime_route(
     market_type: str = Query(default="swap"),
 ) -> Dict[str, Any]:
     """Return Wilder ADX-14 + ATR% 252-bar percentile market regime classification."""
-    return get_live_market_regime(symbol=symbol, interval=interval, market_type=market_type)
+    res = get_live_market_regime(symbol=symbol, interval=interval, market_type=market_type)
+    try:
+        if res.get("state") == "volatile":
+            check_and_emit_crypto_system_alerts(regime=res)
+    except Exception:
+        pass
+    return res
+
+
+@router.post("/monitor/sync-alerts")
+def post_sync_crypto_monitor_alerts() -> Dict[str, Any]:
+    """Scan BTC regime, data feed health, and paper sub-account consistency and emit Monitor Center alerts."""
+    regime = None
+    try:
+        regime = get_live_market_regime(symbol="BTC-USDT", interval="1h", market_type="swap")
+    except Exception:
+        pass
+    fh = get_data_feed_health(active_probe=False)
+    accts_resp = get_paper_accounts()
+    emitted = check_and_emit_crypto_system_alerts(
+        regime=regime,
+        feed_health=fh,
+        accounts=accts_resp.get("accounts") or [],
+        cooldown_sec=300.0,
+    )
+    return {"ok": True, "emitted_count": len(emitted), "events": emitted}

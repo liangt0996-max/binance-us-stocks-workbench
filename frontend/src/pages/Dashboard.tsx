@@ -16,6 +16,7 @@ import {
 import type { DataStatus } from '@/lib/api'
 import { binanceApi, type USMoverRow } from '@/lib/binanceApi'
 import { USMarketOverviewStrip } from '@/components/dashboard/USMarketOverviewStrip'
+import { CryptoOverviewStrip } from '@/components/dashboard/CryptoOverviewStrip'
 import { cn } from '@/lib/cn'
 
 /** 兼容旧后端的预热标志; 同步/自动修复也会使统计暂不可用。 */
@@ -167,6 +168,8 @@ export function Dashboard() {
     <div className="mx-auto max-w-[1600px] space-y-4 p-4 md:p-6">
       {/* 1. 顶部 OKX 美股实时总览条（美东时段 + 四大宽基 + 11 大 GICS 行业热力图） */}
       <USMarketOverviewStrip />
+
+      <CryptoOverviewStrip />
 
       {/* 2. 美股市场周期 & VIX 情绪条 */}
       <section className="rounded-xl border border-border bg-surface p-4">

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { binanceApi } from '@/lib/binanceApi'
+import { CryptoRegimePanel } from '@/components/binance/CryptoRegimePanel'
 import { toast } from '@/components/Toast'
 import { cn } from '@/lib/cn'
 
@@ -41,6 +42,7 @@ function toneClass(tone: string): string {
 export function Regime() {
   const qc = useQueryClient()
   const [historyDays, setHistoryDays] = useState<number>(45)
+  const [marketScope, setMarketScope] = useState<'all' | 'crypto' | 'us'>('all')
 
   const regimeQuery = useQuery({
     queryKey: ['binance', 'market-regime', historyDays],
@@ -70,7 +72,7 @@ export function Regime() {
   return (
     <div className="min-h-full bg-base pb-12">
       <PageHeader
-        title="美股市场环境与宽度"
+        title="全市场环境与状态机（美股 + 加密 BTC）"
         subtitle="VIX 恐慌指数 · 四大宽基 · 11 大 GICS 行业轮动 · 均线宽度 (% Above MA20/MA50)"
         right={
           <div className="flex items-center gap-2">
@@ -112,6 +114,34 @@ export function Regime() {
       />
 
       <div className="mx-auto max-w-[1440px] space-y-5 px-6 pt-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center rounded-lg border border-border bg-surface p-0.5 text-xs">
+            {([
+              ['all', '双市场总览（BTC + 美股）'],
+              ['crypto', '加密 BTC 状态机'],
+              ['us', '美股大盘与宽度'],
+            ] as const).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setMarketScope(k)}
+                className={cn(
+                  'rounded-md px-3 py-1 font-medium transition-colors cursor-pointer',
+                  marketScope === k ? 'bg-accent text-white' : 'text-secondary hover:text-foreground',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-muted">
+            BTC 状态机与美股 VIX 宽度共享同一仓位总闸门视图
+          </span>
+        </div>
+
+        {(marketScope === 'all' || marketScope === 'crypto') && <CryptoRegimePanel />}
+
+        {(marketScope === 'all' || marketScope === 'us') && (<>
         {regimeQuery.isLoading ? (
           <div className="rounded-xl border border-border bg-surface p-12 text-center text-sm text-muted">
             正在聚合美股 VIX、宽基指数、11 大行业 ETF 与本地池市场宽度…
@@ -382,6 +412,7 @@ export function Regime() {
             </div>
           </>
         )}
+        </>)}
       </div>
     </div>
   )
