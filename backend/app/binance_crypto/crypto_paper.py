@@ -338,6 +338,68 @@ _PRESET_SHORT_NAMES: Dict[str, str] = {
 }
 
 
+
+_PRESET_ID_HINTS: List[tuple[str, tuple[str, ...]]] = [
+    ("crypto_94598_btc_surge", ("crypto_94598_btc_surge", "94598", "btc急涨小市值", "btc_surge", "btcrollingsmallcap")),
+    ("crypto_82694_qinyueyin", ("crypto_82694_qinyueyin", "82694", "琴月阴", "qinyueyin")),
+    ("crypto_75107_xiangdongliu", ("crypto_75107_xiangdongliu", "75107", "向东流", "xiangdongliu")),
+    ("crypto_93514_unlock_long_perponly", ("crypto_93514_unlock_long_perponly", "93514解锁短多", "unlock_long")),
+    ("crypto_93514_supply_short", ("crypto_93514_supply_short", "93514流通量长空", "supply_short")),
+    ("crypto_93514_unlock_short", ("crypto_93514_unlock_short", "93514解锁长空", "unlock_short", "93514")),
+    ("crypto_multifactor_long_short", ("crypto_multifactor_long_short", "多因子多空", "multifactor_long_short")),
+    ("crypto_btc_alpha_long", ("crypto_btc_alpha_long", "btc alpha纯多", "btc_alpha_long")),
+]
+
+
+def infer_preset_id_from_identity(
+    account_id: Optional[str],
+    name: Optional[str] = None,
+    valid_presets: Optional[List[str]] = None,
+) -> Optional[str]:
+    """Infer an intended preset_id when account_id or display name explicitly references a known preset."""
+    aid = str(account_id or "").strip().lower()
+    nm = str(name or "").strip().lower()
+    if valid_presets:
+        for pid in valid_presets:
+            pl = pid.lower()
+            if aid == pl or pl in aid or pl in nm:
+                return pid
+    combined = f"{aid} {nm}"
+    for pid, tokens in _PRESET_ID_HINTS:
+        if valid_presets and pid not in valid_presets:
+            continue
+        if any(tok in combined for tok in tokens):
+            return pid
+    return None
+
+
+def detect_account_preset_mismatch(
+    account_id: Optional[str],
+    name: Optional[str],
+    actual_preset_id: Optional[str],
+    valid_presets: Optional[List[str]] = None,
+) -> Optional[str]:
+    """Return expected_preset_id if a non-default account's ID/name explicitly names a different preset."""
+    aid = _sanitize_account_id(account_id)
+    if aid == "default":
+        return None
+    expected = infer_preset_id_from_identity(aid, name=name, valid_presets=valid_presets)
+    if expected and actual_preset_id and expected != actual_preset_id:
+        return expected
+    return None
+
+
+def get_crypto_paper_account_meta(account_id: str) -> Optional[Dict[str, Any]]:
+    """Return the registered metadata entry for account_id from crypto_paper_accounts.json, or None."""
+    aid = _sanitize_account_id(account_id)
+    with _LOCK:
+        entries = _load_accounts_index_unlocked()
+        for ent in entries:
+            if ent.get("account_id") == aid:
+                return dict(ent)
+    return None
+
+
 def update_crypto_paper_account_meta(
     account_id: str,
     preset_id: Optional[str] = None,

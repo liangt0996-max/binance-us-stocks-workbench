@@ -136,6 +136,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [viewScope, setViewScope] = useState<ViewScope>('single')
   const [showCreateAccount, setShowCreateAccount] = useState(false)
   const [createBusy, setCreateBusy] = useState(false)
+  const [accountSwitching, setAccountSwitching] = useState(false)
   const [newAcctPresetId, setNewAcctPresetId] = useState('crypto_75107_xiangdongliu')
   const [newAcctHold, setNewAcctHold] = useState<'1H' | '4H' | '1D'>('1H')
   const [newAcctLev, setNewAcctLev] = useState(0.5)
@@ -319,10 +320,70 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
     setActiveAccountId(aid)
     setViewScope('single')
     setFeedback(null)
+    const targetAcct = accounts.find(a => a.account_id === aid)
+    if (targetAcct) {
+      const targetPid = targetAcct.scheduler_preset_id || targetAcct.preset_id
+      if (targetPid) setPresetId(targetPid)
+      if (targetAcct.interval) setHoldPeriod(intervalToHold(targetAcct.interval))
+      if (typeof targetAcct.leverage === 'number' && targetAcct.leverage > 0) setEngineLev(targetAcct.leverage)
+    }
+    setAccountSwitching(true)
     try {
       await loadAccountDetail(aid)
     } catch (err) {
       setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setAccountSwitching(false)
+    }
+  }
+
+  const handleRepairPresetMismatch = async (acct: CryptoPaperAccountOverview, resetLedgerFirst: boolean) => {
+    const expectedPid = acct.expected_preset_id
+    if (!expectedPid) return
+    setEngineBusy(true)
+    setFeedback(null)
+    try {
+      const iv = acct.interval || holdToInterval(holdPeriod)
+      const ivHours = iv === '1d' ? 24 : iv === '4h' ? 4 : 1
+      const presetObj = presets.find(p => p.id === expectedPid)
+      const defaultLev = typeof presetObj?.leverage === 'number' && presetObj.leverage > 0 ? presetObj.leverage : 1.0
+      if (resetLedgerFirst) {
+        await binanceCryptoApi.resetPaper(acct.initial_usdt || 10000, acct.account_id)
+      }
+      await binanceCryptoApi.updateSchedulerConfig({
+        account_id: acct.account_id,
+        enabled: acct.running,
+        mode: 'paper',
+        preset_id: expectedPid,
+        interval: iv,
+        interval_hours: ivHours,
+        leverage: defaultLev,
+        allow_live_orders: false,
+      })
+      const runRes = await binanceCryptoApi.runSchedulerNow({
+        account_id: acct.account_id,
+        preset_id: expectedPid,
+        mode: 'paper',
+        interval: iv,
+        leverage: defaultLev,
+      })
+      setPresetId(expectedPid)
+      setEngineLev(defaultLev)
+      setSched(runRes.status)
+      const [pRes, acctsRes] = await Promise.all([
+        binanceCryptoApi.getPaperSummary(acct.account_id),
+        binanceCryptoApi.listPaperAccounts(),
+      ])
+      setSummary(pRes)
+      setAccountsData(acctsRes)
+      setFeedback({
+        kind: 'ok',
+        text: `已将子账户「${acct.name}」的绑定预设修正为「${shortPresetLabel(presets, expectedPid)}」${resetLedgerFirst ? '并重置账本' : ''}，首轮执行结果：${runRes.log.detail}`,
+      })
+    } catch (err) {
+      setFeedback({ kind: 'err', text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setEngineBusy(false)
     }
   }
 
@@ -434,6 +495,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   }
 
   const runOnlineSimulation = async (enableLoop: boolean) => {
+    if (accountSwitching) return
     setEngineBusy(true)
     setFeedback(null)
     setShowOnlineFallbackBtn(false)
@@ -976,6 +1038,14 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     {acct.total_return_pct >= 0 ? '+' : ''}
                     {acct.total_return_pct.toFixed(2)}%
                   </span>
+                  {acct.preset_mismatch && (
+                    <span
+                      className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                      title={`账户名称/ID 指向 ${acct.expected_preset_id}，但当前运行 ${acct.preset_id}`}
+                    >
+                      预设错配
+                    </span>
+                  )}
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-800/90 text-slate-400">
                     {acct.positions_count}仓
                   </span>
@@ -983,6 +1053,38 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
               )
             })}
           </div>
+
+          {/* Preset Mismatch Warning & One-Click Repair Banner */}
+          {viewScope === 'single' && activeAccount?.preset_mismatch && activeAccount.expected_preset_id && (
+            <div className="rounded-lg border border-amber-500/50 bg-amber-950/35 px-3.5 py-2.5 text-xs text-amber-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="font-semibold text-amber-300">
+                  检测到子账户预设错配：「{activeAccount.name}」当前实际运行的是 {shortPresetLabel(presets, activeAccount.preset_id)}（{activeAccount.preset_id}），而不是 {shortPresetLabel(presets, activeAccount.expected_preset_id)}（{activeAccount.expected_preset_id}）
+                </div>
+                <div className="text-[11px] text-amber-200/80">
+                  这会导致该子账户与同名预设跑出完全相同的选币与持仓。点击右侧按钮可一键修正绑定并按真实策略重算。
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={engineBusy}
+                  onClick={() => handleRepairPresetMismatch(activeAccount, true)}
+                  className="px-2.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold disabled:opacity-50"
+                >
+                  修正并重置账本重跑
+                </button>
+                <button
+                  type="button"
+                  disabled={engineBusy}
+                  onClick={() => handleRepairPresetMismatch(activeAccount, false)}
+                  className="px-2.5 py-1.5 rounded-lg border border-amber-400/50 bg-amber-950/60 hover:bg-amber-900/60 text-amber-100 disabled:opacity-50"
+                >
+                  仅修正预设重算
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Inline Create Strategy Sub-Account Form */}
           {showCreateAccount && (

@@ -22,6 +22,8 @@ from typing import Any, Dict, List, Optional
 from .crypto_client import get_crypto_live_status, submit_crypto_live_order
 from .crypto_paper import (
     _sanitize_account_id,
+    get_crypto_paper_account_meta,
+    infer_preset_id_from_identity,
     rebalance_crypto_paper_to_weights,
     update_crypto_paper_account_meta,
 )
@@ -85,15 +87,48 @@ def compute_next_candle_close_utc(
     return candidate
 
 
+def _resolve_initial_task_defaults(account_id: str = "default") -> tuple[str, str, int, float]:
+    aid = _sanitize_account_id(account_id)
+    valid_ids = list(CRYPTO_PRESETS.keys())
+    preset_id = "crypto_82694_qinyueyin"
+    interval = "1h"
+    leverage = 0.5
+
+    if aid != "default":
+        meta = get_crypto_paper_account_meta(aid)
+        if meta:
+            mp = str(meta.get("preset_id") or "").strip()
+            if mp in CRYPTO_PRESETS:
+                preset_id = mp
+            miv = str(meta.get("interval") or "").lower().strip()
+            if miv in ("1h", "4h", "1d"):
+                interval = miv
+            try:
+                mlev = float(meta.get("leverage") or 0)
+                if mlev > 0:
+                    leverage = max(0.1, min(5.0, mlev))
+            except Exception:
+                pass
+        else:
+            inferred = infer_preset_id_from_identity(aid, valid_presets=valid_ids)
+            if inferred and inferred in CRYPTO_PRESETS:
+                preset_id = inferred
+                leverage = float(CRYPTO_PRESETS[inferred].get("leverage") or 1.0)
+
+    iv_hours = 1 if interval == "1h" else (4 if interval == "4h" else 24)
+    return preset_id, interval, iv_hours, leverage
+
+
 def _default_task_state(account_id: str = "default") -> Dict[str, Any]:
+    preset_id, interval, iv_hours, leverage = _resolve_initial_task_defaults(account_id)
     return {
         "account_id": account_id,
         "enabled": False,
         "mode": "paper",  # paper | dry_run | live
-        "preset_id": "crypto_82694_qinyueyin",
-        "interval": "1h",
-        "interval_hours": 1,
-        "leverage": 0.5,
+        "preset_id": preset_id,
+        "interval": interval,
+        "interval_hours": iv_hours,
+        "leverage": leverage,
         "allow_live_orders": False,
         "schedule_mode": "candle_close_utc",
         "next_run_at": None,

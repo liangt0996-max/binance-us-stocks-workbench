@@ -1076,3 +1076,53 @@ def test_93514_token_unlock_and_supply_factors(monkeypatch):
     assert mat_b2["PERPONLY-USDT"].isna().all()
     assert abs(mat_b2["STRK-USDT"].iloc[24] - 0.03) < 1e-6
     assert pd.isna(mat_b2["STRK-USDT"].iloc[97])  # 73h > 72h window
+
+
+def test_subaccount_scheduler_does_not_default_to_82694_and_detects_mismatch(tmp_path, monkeypatch):
+    """Ensure named sub-accounts inherit/infer their own preset (never 82694) and mismatch is detected."""
+    from app.binance_crypto import crypto_paper, crypto_scheduler
+
+    monkeypatch.setattr(crypto_paper, "ACCOUNTS_INDEX_PATH", tmp_path / "crypto_paper_accounts.json")
+    monkeypatch.setattr(crypto_paper, "ACCOUNTS_DIR", tmp_path / "crypto_paper_accounts")
+    monkeypatch.setattr(crypto_paper, "LEDGER_PATH", tmp_path / "crypto_paper_ledger.json")
+    monkeypatch.setattr(crypto_scheduler, "STATE_PATH", tmp_path / "crypto_scheduler_state.json")
+
+    # 1. Create a 94598 sub-account without initializing scheduler state first
+    crypto_paper.create_crypto_paper_account(
+        preset_id="crypto_94598_btc_surge",
+        name="crypto_94598_btc_surge",
+        interval="1h",
+        leverage=1.0,
+        initial_usdt=10000.0,
+        account_id="crypto_94598_btc_surge",
+    )
+    st = crypto_scheduler.get_scheduler_status(account_id="crypto_94598_btc_surge")
+    assert st["preset_id"] == "crypto_94598_btc_surge"
+    assert st["leverage"] == 1.0
+
+    # 2. Even if an account_id has no meta row yet, inferring from ID matches 94598 instead of 82694
+    st_inferred = crypto_scheduler.get_scheduler_status(account_id="acct_crypto_94598_btc_surge_1h")
+    assert st_inferred["preset_id"] == "crypto_94598_btc_surge"
+
+    # 3. Mismatch detection catches a 94598-named sub-account accidentally bound to 82694
+    expected = crypto_paper.detect_account_preset_mismatch(
+        account_id="crypto_94598_btc_surge",
+        name="crypto_94598_btc_surge",
+        actual_preset_id="crypto_82694_qinyueyin",
+        valid_presets=["crypto_82694_qinyueyin", "crypto_94598_btc_surge"],
+    )
+    assert expected == "crypto_94598_btc_surge"
+
+    # 4. No false positive when matched or on default account
+    assert crypto_paper.detect_account_preset_mismatch(
+        account_id="crypto_94598_btc_surge",
+        name="crypto_94598_btc_surge",
+        actual_preset_id="crypto_94598_btc_surge",
+        valid_presets=["crypto_82694_qinyueyin", "crypto_94598_btc_surge"],
+    ) is None
+    assert crypto_paper.detect_account_preset_mismatch(
+        account_id="default",
+        name="默认策略账户 (琴月阴 · 1H)",
+        actual_preset_id="crypto_94598_btc_surge",
+        valid_presets=["crypto_82694_qinyueyin", "crypto_94598_btc_surge"],
+    ) is None

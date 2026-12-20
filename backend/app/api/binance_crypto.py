@@ -17,6 +17,7 @@ from app.binance_crypto.crypto_client import (
 from app.binance_crypto.crypto_paper import (
     create_crypto_paper_account,
     delete_crypto_paper_account,
+    detect_account_preset_mismatch,
     get_crypto_paper_summary,
     list_crypto_paper_accounts,
     place_crypto_paper_order,
@@ -270,12 +271,24 @@ def get_paper_accounts() -> Dict[str, Any]:
     data = list_crypto_paper_accounts()
     tasks = list_scheduler_tasks()
     running_count = 0
+    valid_presets = list(CRYPTO_PRESETS.keys())
     for acct in data.get("accounts", []):
         aid = acct["account_id"]
         t = tasks.get(aid) or {}
         is_running = bool(t.get("enabled"))
         if is_running:
             running_count += 1
+        actual_pid = str(t.get("preset_id") or acct.get("preset_id") or "")
+        expected_pid = detect_account_preset_mismatch(
+            account_id=aid,
+            name=str(acct.get("name") or ""),
+            actual_preset_id=actual_pid,
+            valid_presets=valid_presets,
+        )
+        acct["preset_id"] = actual_pid or acct.get("preset_id")
+        acct["scheduler_preset_id"] = actual_pid
+        acct["preset_mismatch"] = bool(expected_pid)
+        acct["expected_preset_id"] = expected_pid
         acct["running"] = is_running
         acct["mode"] = t.get("mode", "paper")
         acct["last_run_at"] = t.get("last_run_at")
