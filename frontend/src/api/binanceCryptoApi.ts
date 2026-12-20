@@ -259,6 +259,16 @@ export interface CryptoSignalAudit {
   post_filter_passed: boolean
   selected_count: number
   selected_symbols: string[]
+  kline_continuity?: {
+    interval: string
+    checked_symbols: number
+    clean_symbols: number
+    clean_ratio_pct: number
+    gapped_count?: number
+    stale_count?: number
+    total_missing_bars: number
+    status: 'ok' | 'warn' | 'degraded'
+  }
   hold_period_bars?: number
   offset_count?: number
   leverage?: number
@@ -519,7 +529,32 @@ export interface CryptoFeedHealthResponse {
   active_probe: boolean
   healthy_count: number
   total_count: number
+  proxy?: {
+    detected: boolean
+    source: string
+    proxy_url: string | null
+    localhost_bypassed: boolean
+  }
   feeds: CryptoFeedHealthItem[]
+}
+
+export interface CryptoMarketRegimeResponse {
+  version: string
+  status: 'ready' | 'insufficient'
+  state: 'trend' | 'range' | 'transition' | 'volatile'
+  direction: 'long' | 'short' | 'neutral'
+  adx: number | null
+  plus_di: number | null
+  minus_di: number | null
+  atr_pct: number | null
+  volatility_percentile: number | null
+  suggested_leverage_scale: number
+  samples: number
+  as_of: string
+  summary: string
+  symbol: string
+  interval: string
+  sources?: string[]
 }
 
 export interface CryptoScorecardHorizonStat {
@@ -852,6 +887,10 @@ export const binanceCryptoApi = {
       accountId
         ? `/api/binance/crypto/paper/scorecard?account_id=${encodeURIComponent(accountId)}`
         : '/api/binance/crypto/paper/scorecard',
+    ),
+  getMarketRegime: (symbol: string = 'BTC-USDT', interval: string = '1h', marketType: string = 'swap') =>
+    fetchJson<CryptoMarketRegimeResponse>(
+      `/api/binance/crypto/market/regime?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&market_type=${encodeURIComponent(marketType)}`,
     ),
   getPositionReview: (accountId: string, symbol: string, interval: string = '1h', bars: number = 72) =>
     fetchJson<CryptoPositionReviewResponse>(

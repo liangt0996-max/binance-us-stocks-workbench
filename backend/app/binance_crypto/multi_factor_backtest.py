@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from .kline_audit import audit_panel_continuity
 from .factor_runner import (
     apply_filter_expr,
     compute_factor_matrix,
@@ -743,6 +744,7 @@ def run_crypto_multi_factor_backtest(
                 bool(post_mask.iloc[-1].any()) if (eff_post_filters and not post_mask.empty) else True
             ),
             "selected_count": len(latest_positions),
+            "kline_continuity": audit_panel_continuity(panel, interval=eff_interval),
             "selected_symbols": [p["symbol"] for p in latest_positions],
             "hold_period_bars": eff_hold,
             "offset_count": eff_offsets,

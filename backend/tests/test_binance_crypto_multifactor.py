@@ -69,7 +69,7 @@ def test_symbol_normalization():
 
 def test_discover_all_74_quantclass_factors():
     reg = discover_all_factors(force_refresh=True)
-    assert len(reg) == 82
+    assert len(reg) == 83
     assert 'OtherMarketNewCoin' in reg
     assert 'BtcRollingSmallCap' in reg
     assert 'TakerBuyQuoteRatio' in reg
@@ -85,7 +85,7 @@ def test_discover_all_74_quantclass_factors():
     assert "BTCBias" in reg
     assert "HoursSinceSpotAndSwap" in reg
     assert "Volume" in reg
-    assert len(list_all_factors_metadata()) == 82
+    assert len(list_all_factors_metadata()) == 83
 
 
 def test_filter_expressions():
@@ -400,7 +400,7 @@ def test_gap5_environment_diagnostics():
     from app.binance_crypto.quantclass_bridge import get_environment_diagnostics
     diag = get_environment_diagnostics()
     assert diag["pyodide_used"] is False
-    assert diag["registered_factors"] == 82
+    assert diag["registered_factors"] == 83
     assert diag["frameworks_intact"] is True
     assert diag["launcher_scripts_present"] is True
     assert diag["cache_writable"] is True
@@ -1326,3 +1326,140 @@ def test_feed_health_and_position_review_route(monkeypatch, tmp_path):
     assert rev["position"] is not None
     assert rev["position"]["side"] == "SHORT"
     assert len(rev["trades"]) == 1
+
+
+def test_market_regime_classifier_trend_range_volatile():
+    from app.binance_crypto.market_regime import classify_regime_from_ohlcv
+
+    idx = pd.date_range("2026-01-01 00:00:00", periods=140, freq="1h")
+
+    # 1. Strong uptrend -> state == "trend", direction == "long"
+    base_up = np.linspace(100.0, 220.0, 140)
+    df_up = pd.DataFrame({
+        "candle_begin_time": idx,
+        "open": base_up * 0.999,
+        "high": base_up * 1.004,
+        "low": base_up * 0.996,
+        "close": base_up,
+        "volume": 1000.0,
+    })
+    r_up = classify_regime_from_ohlcv(df_up)
+    assert r_up["status"] == "ready"
+    assert r_up["state"] == "trend"
+    assert r_up["direction"] == "long"
+    assert r_up["suggested_leverage_scale"] == 1.0
+    assert r_up["adx"] >= 25.0
+
+    # 2. Tight sideways range -> state == "range"
+    osc = 100.0 + 0.15 * np.sin(np.arange(140) * 1.1)
+    df_rng = pd.DataFrame({
+        "candle_begin_time": idx,
+        "open": osc,
+        "high": osc + 0.25,
+        "low": osc - 0.25,
+        "close": osc,
+        "volume": 1000.0,
+    })
+    r_rng = classify_regime_from_ohlcv(df_rng)
+    assert r_rng["status"] == "ready"
+    assert r_rng["state"] == "range"
+    assert r_rng["adx"] < 20.0
+
+    # 3. Extreme volatility spike (ATR% >= 5%) -> state == "volatile", suggested_leverage_scale == 0.5
+    spike = np.full(140, 100.0)
+    high_v = spike.copy()
+    low_v = spike.copy()
+    high_v[-20:] = 109.0
+    low_v[-20:] = 91.0
+    df_vol = pd.DataFrame({
+        "candle_begin_time": idx,
+        "open": spike,
+        "high": high_v,
+        "low": low_v,
+        "close": spike,
+        "volume": 1000.0,
+    })
+    r_vol = classify_regime_from_ohlcv(df_vol)
+    assert r_vol["status"] == "ready"
+    assert r_vol["state"] == "volatile"
+    assert r_vol["suggested_leverage_scale"] == 0.5
+    assert r_vol["atr_pct"] >= 5.0
+
+
+def test_taker_buy_ratio_direct_and_clv_fallback():
+    import app.binance_crypto.factor_runner as fr
+
+    reg = fr.discover_all_factors(force_refresh=True)
+    assert "TakerBuyRatio" in reg
+
+    idx = pd.date_range("2026-12-01 00:00:00", periods=30, freq="1h")
+    # 1. Direct taker_buy_base_asset_volume
+    df_direct = pd.DataFrame({
+        "candle_begin_time": idx,
+        "symbol": "BTC-USDT",
+        "open": 100.0, "high": 105.0, "low": 95.0, "close": 100.0,
+        "volume": 200.0,
+        "quote_volume": 20000.0,
+        "taker_buy_base_asset_volume": 150.0,
+    })
+    mat_d, diag_d = fr.compute_factor_matrix({"BTC-USDT": df_direct}, ["BTC-USDT"], "TakerBuyRatio", 24)
+    assert diag_d["valid_ratio_pct"] >= 70.0
+    assert abs(float(mat_d.iloc[-1]["BTC-USDT"]) - 0.75) < 1e-6
+
+    # 2. Honest CLV fallback when taker-buy columns are absent: (close - low)/(high - low) = (104-95)/(105-95) = 0.9
+    df_clv = pd.DataFrame({
+        "candle_begin_time": idx,
+        "symbol": "ETH-USDT",
+        "open": 100.0, "high": 105.0, "low": 95.0, "close": 104.0,
+        "volume": 200.0,
+        "quote_volume": 20000.0,
+    })
+    mat_c, diag_c = fr.compute_factor_matrix({"ETH-USDT": df_clv}, ["ETH-USDT"], "TakerBuyRatio", 24)
+    assert diag_c["valid_ratio_pct"] >= 70.0
+    assert abs(float(mat_c.iloc[-1]["ETH-USDT"]) - 0.9) < 1e-6
+
+
+def test_kline_continuity_audit_detects_gaps_and_stale_symbols():
+    from app.binance_crypto.kline_audit import audit_panel_continuity
+
+    idx_clean = pd.date_range("2026-12-10 00:00:00", periods=48, freq="1h")
+    # Drop 3 bars in the middle -> 1 gap event with 3 missing bars
+    idx_gapped = idx_clean.delete([20, 21, 22])
+    # End 5 hours earlier -> stale by 5 bars
+    idx_stale = idx_clean[:-5]
+
+    def _mk(ts):
+        return pd.DataFrame({
+            "candle_begin_time": ts,
+            "open": 1.0, "high": 1.1, "low": 0.9, "close": 1.0, "volume": 10.0,
+        })
+
+    audit = audit_panel_continuity(
+        {"BTC-USDT": _mk(idx_clean), "GAP-USDT": _mk(idx_gapped), "STALE-USDT": _mk(idx_stale)},
+        interval="1h",
+    )
+    assert audit["checked_symbols"] == 3
+    assert audit["clean_symbols"] == 1
+    assert audit["gapped_count"] == 1
+    assert audit["stale_count"] == 1
+    assert audit["total_missing_bars"] == 3
+    assert audit["gapped_symbols"][0]["symbol"] == "GAP-USDT"
+    assert audit["stale_symbols"][0]["symbol"] == "STALE-USDT"
+    assert audit["status"] == "degraded"
+
+
+def test_proxy_detect_env_and_feed_health_integration(monkeypatch):
+    from app.binance_crypto.proxy_detect import detect_system_proxy, _normalize_proxy_url
+    from app.binance_crypto.feed_health import get_data_feed_health
+
+    assert _normalize_proxy_url("http=127.0.0.1:7890;https=127.0.0.1:7891") == "http://127.0.0.1:7891"
+    monkeypatch.setenv("HTTPS_PROXY", "127.0.0.1:7890")
+    res = detect_system_proxy()
+    assert res["detected"] is True
+    assert res["source"] == "env:HTTPS_PROXY"
+    assert res["proxy_url"] == "http://127.0.0.1:7890"
+    assert res["localhost_bypassed"] is True
+
+    fh = get_data_feed_health(active_probe=False)
+    assert "proxy" in fh
+    assert fh["proxy"]["detected"] is True

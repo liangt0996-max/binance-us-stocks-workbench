@@ -344,6 +344,18 @@ def discover_all_factors(force_refresh: bool = False) -> Dict[str, FactorSpec]:
         default_param=[720, 0.001, 10.0],
         description=_CUSTOM_DESCRIPTIONS["TokenUnlockEvent"],
     )
+    registry["TakerBuyRatio"] = FactorSpec(
+        name="TakerBuyRatio",
+        file_path=Path(__file__),
+        category="microstructure",
+        category_label="微观资金流与防轧空因子",
+        source_package="builtin_microstructure",
+        is_cross=False,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=24,
+        description="主动买入成交占比滚动均值（优先使用 K 线 taker_buy_volume / volume，缺失时回退 CLV 代理；可用于做空防轧空过滤）",
+    )
     _REGISTRY_CACHE = registry
     return registry
 
@@ -732,6 +744,53 @@ def compute_factor_matrix(
             **unlock_diag,
         }
         return mat, diag
+
+    if factor_name == "TakerBuyRatio":
+        win = max(1, int(_coerce_param(param, 24)))
+        series_map: Dict[str, pd.Series] = {}
+        direct_taker_syms = 0
+        proxy_syms = 0
+        for sym in symbols:
+            df = panel.get(sym)
+            if df is None or df.empty:
+                continue
+            idx = pd.DatetimeIndex(df["candle_begin_time"])
+            ratio: Optional[pd.Series] = None
+            if "taker_buy_base_asset_volume" in df.columns and "volume" in df.columns:
+                tb = pd.to_numeric(df["taker_buy_base_asset_volume"], errors="coerce")
+                vol = pd.to_numeric(df["volume"], errors="coerce").replace(0, np.nan)
+                if tb.notna().any():
+                    ratio = (tb / vol).clip(0.0, 1.0)
+                    direct_taker_syms += 1
+            if ratio is None and "taker_buy_quote_asset_volume" in df.columns and "quote_volume" in df.columns:
+                tbq = pd.to_numeric(df["taker_buy_quote_asset_volume"], errors="coerce")
+                qv = pd.to_numeric(df["quote_volume"], errors="coerce").replace(0, np.nan)
+                if tbq.notna().any():
+                    ratio = (tbq / qv).clip(0.0, 1.0)
+                    direct_taker_syms += 1
+            if ratio is None:
+                # Honest CLV proxy when venue omits taker-buy columns: (close - low) / (high - low)
+                hi = pd.to_numeric(df["high"], errors="coerce")
+                lo = pd.to_numeric(df["low"], errors="coerce")
+                cl = pd.to_numeric(df["close"], errors="coerce")
+                rng = (hi - lo).replace(0, np.nan)
+                ratio = ((cl - lo) / rng).clip(0.0, 1.0).fillna(0.5)
+                proxy_syms += 1
+            rolled = pd.Series(ratio.to_numpy(dtype=float), index=idx).rolling(win, min_periods=max(1, win // 3)).mean()
+            series_map[sym] = rolled
+        mat = pd.DataFrame(series_map).sort_index() if series_map else pd.DataFrame(columns=symbols)
+        total_cells = int(mat.size) if not mat.empty else 0
+        valid_cells = int(mat.notna().sum().sum()) if not mat.empty else 0
+        return mat, {
+            "name": "TakerBuyRatio",
+            "param": win,
+            "category": "microstructure",
+            "is_cross": False,
+            "needs_btc": False,
+            "valid_ratio_pct": round(valid_cells / total_cells * 100.0, 2) if total_cells > 0 else 0.0,
+            "direct_taker_symbols": direct_taker_syms,
+            "clv_proxy_symbols": proxy_syms,
+        }
 
     if factor_name == "OtherMarketNewCoin":
         listing_times = _load_other_market_listing_times()

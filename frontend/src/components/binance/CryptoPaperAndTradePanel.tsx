@@ -39,6 +39,7 @@ import {
   type CryptoFeedHealthResponse,
   type CryptoSignalScorecardResponse,
   type CryptoEquityPerpCatalogResponse,
+  type CryptoMarketRegimeResponse,
 } from '@/api/binanceCryptoApi'
 import { BinanceApiSettingsCard } from '@/components/binance/BinanceApiSettingsCard'
 import { PositionKlineReviewModal } from '@/components/binance/PositionKlineReviewModal'
@@ -181,6 +182,7 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const [feedHealth, setFeedHealth] = useState<CryptoFeedHealthResponse | null>(null)
   const [feedProbing, setFeedProbing] = useState(false)
   const [equityCatalog, setEquityCatalog] = useState<CryptoEquityPerpCatalogResponse | null>(null)
+  const [btcRegime, setBtcRegime] = useState<CryptoMarketRegimeResponse | null>(null)
   const [scorecardByAccount, setScorecardByAccount] = useState<Record<string, CryptoSignalScorecardResponse>>({})
   const [scorecardLoading, setScorecardLoading] = useState<Record<string, boolean>>({})
   const [reviewModal, setReviewModal] = useState<{ accountId: string; accountName: string; symbol: string } | null>(null)
@@ -217,12 +219,14 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
   const loadFeedHealth = useCallback(async (probe: boolean = false) => {
     setFeedProbing(true)
     try {
-      const [fh, cat] = await Promise.all([
+      const [fh, cat, reg] = await Promise.all([
         binanceCryptoApi.getFeedsHealth(probe),
         equityCatalog ? Promise.resolve(equityCatalog) : binanceCryptoApi.getEquityPerpCatalog().catch(() => null),
+        binanceCryptoApi.getMarketRegime('BTC-USDT', '1h', 'swap').catch(() => null),
       ])
       setFeedHealth(fh)
       if (cat) setEquityCatalog(cat)
+      if (reg) setBtcRegime(reg)
     } catch {
       // ignore transient network probe failures
     } finally {
@@ -1040,6 +1044,46 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-700/50 bg-sky-950/40 text-[11px] text-sky-200"
                   >
                     股票/商品永续净化库 {equityCatalog.total_excluded_from_crypto} 标的
+                  </span>
+                )}
+                {btcRegime && btcRegime.status === 'ready' && (() => {
+                  const st = btcRegime.state
+                  const label =
+                    st === 'volatile'
+                      ? 'BTC 极端波动(建议减半杠杆)'
+                      : st === 'trend'
+                        ? btcRegime.direction === 'long'
+                          ? 'BTC 趋势偏多'
+                          : 'BTC 趋势偏空'
+                        : st === 'range'
+                          ? 'BTC 低趋势震荡'
+                          : 'BTC 趋势过渡'
+                  const cls =
+                    st === 'volatile'
+                      ? 'border-rose-500/60 bg-rose-950/50 text-rose-200'
+                      : st === 'trend'
+                        ? 'border-emerald-600/60 bg-emerald-950/40 text-emerald-200'
+                        : 'border-amber-600/50 bg-amber-950/40 text-amber-200'
+                  return (
+                    <span
+                      data-testid="btc-market-regime-badge"
+                      title={btcRegime.summary}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${cls}`}
+                    >
+                      <span>{label}</span>
+                      <span className="font-mono opacity-85">
+                        ADX {btcRegime.adx?.toFixed(1) ?? '-'} · ATR {btcRegime.atr_pct?.toFixed(2) ?? '-'}%
+                        {btcRegime.volatility_percentile !== null ? ` (P${Math.round(btcRegime.volatility_percentile)})` : ''}
+                      </span>
+                    </span>
+                  )
+                })()}
+                {feedHealth.proxy?.detected && (
+                  <span
+                    title={`系统代理已识别 (${feedHealth.proxy.source}): ${feedHealth.proxy.proxy_url || ''}，localhost 已自动绕过`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-slate-700 bg-slate-950 text-[11px] text-slate-300"
+                  >
+                    代理 {feedHealth.proxy.source.replace('env:', '')}
                   </span>
                 )}
               </div>
@@ -2333,6 +2377,22 @@ export function CryptoPaperAndTradePanel({ defaultMode = 'paper' }: Props) {
                               : `选中 ${acct.last_signal_audit.selected_count} 币`}
                           </span>
                         </span>
+                        {acct.last_signal_audit.kline_continuity && (
+                          <span
+                            className={`font-mono ${
+                              acct.last_signal_audit.kline_continuity.status === 'ok'
+                                ? 'text-emerald-300'
+                                : 'text-amber-300'
+                            }`}
+                            title={`检查 ${acct.last_signal_audit.kline_continuity.checked_symbols} 币，缺口 ${acct.last_signal_audit.kline_continuity.gapped_count || 0} 币，滞后 ${acct.last_signal_audit.kline_continuity.stale_count || 0} 币`}
+                          >
+                            K线完整 {acct.last_signal_audit.kline_continuity.clean_ratio_pct.toFixed(0)}%
+                            {(acct.last_signal_audit.kline_continuity.gapped_count || 0) +
+                              (acct.last_signal_audit.kline_continuity.stale_count || 0) >
+                              0 &&
+                              ` (缺口/滞后 ${(acct.last_signal_audit.kline_continuity.gapped_count || 0) + (acct.last_signal_audit.kline_continuity.stale_count || 0)} 币)`}
+                          </span>
+                        )}
                       </>
                     ) : (
                       <span className="text-slate-400">

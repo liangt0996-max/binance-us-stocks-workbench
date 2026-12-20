@@ -27,6 +27,7 @@ from app.binance_crypto.crypto_paper import (
 from app.binance_crypto.factor_runner import list_all_factors_metadata
 from app.binance_crypto.equity_perp_catalog import get_equity_perp_catalog_summary
 from app.binance_crypto.feed_health import get_data_feed_health
+from app.binance_crypto.market_regime import get_live_market_regime
 from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE, SUPPORTED_INTERVALS, fetch_crypto_ohlcv_bundle, normalize_crypto_symbol
 from app.binance_crypto.signal_scorecard import clear_signal_scorecard, evaluate_signal_scorecard
 from app.binance_crypto.multi_factor_backtest import (
@@ -899,3 +900,13 @@ def get_paper_position_review_route(
         "position": pos,
         "trades": sym_trades[:60],
     }
+
+
+@router.get("/market/regime")
+def get_market_regime_route(
+    symbol: str = Query(default="BTC-USDT"),
+    interval: str = Query(default="1h"),
+    market_type: str = Query(default="swap"),
+) -> Dict[str, Any]:
+    """Return Wilder ADX-14 + ATR% 252-bar percentile market regime classification."""
+    return get_live_market_regime(symbol=symbol, interval=interval, market_type=market_type)

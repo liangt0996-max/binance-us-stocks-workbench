@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from .crypto_client import get_crypto_live_status
+from .proxy_detect import detect_system_proxy
 from .token_unlock_data import (
     CACHE_DIR,
     LIVE_LISTINGS_CACHE_PATH,
@@ -185,5 +186,6 @@ def get_data_feed_health(active_probe: bool = False) -> Dict[str, Any]:
         "active_probe": active_probe,
         "healthy_count": ok_cnt,
         "total_count": len(feeds),
+        "proxy": detect_system_proxy(),
         "feeds": feeds,
     }
