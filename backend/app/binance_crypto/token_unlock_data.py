@@ -41,16 +41,19 @@ SUPPLY_CACHE_PATH = CACHE_DIR / "coingecko_supply_cache.json"
 SUPPLY_HISTORY_PATH = CACHE_DIR / "coingecko_supply_history.json"
 UNLOCK_PROTOCOLS_CACHE_PATH = CACHE_DIR / "defillama_unlock_protocols.json"
 UNLOCK_EVENTS_CACHE_PATH = CACHE_DIR / "defillama_unlock_events_cache.json"
+LIVE_LISTINGS_CACHE_PATH = CACHE_DIR / "other_market_listings_live.json"
 
 _SPOT_TTL_SECONDS = 6 * 3600
 _SUPPLY_TTL_SECONDS = 6 * 3600
 _UNLOCK_LIST_TTL_SECONDS = 24 * 3600
 _UNLOCK_EVENT_TTL_SECONDS = 12 * 3600
+_LIVE_LISTINGS_TTL_SECONDS = 6 * 3600
 
 _SPOT_MEM: Tuple[float, Set[str]] = (0.0, set())
 _SUPPLY_MEM: Tuple[float, Dict[str, Dict[str, Any]]] = (0.0, {})
 _UNLOCK_LIST_MEM: Tuple[float, List[str]] = (0.0, [])
 _UNLOCK_EVENTS_MEM: Dict[str, Dict[str, Any]] = {}
+_LIVE_LISTINGS_MEM: Tuple[float, Dict[str, float]] = (0.0, {})
 
 # Explicit mapping from common perpetual base coins -> DefiLlama emissions slug(s)
 _BASE_TO_DEFILLAMA_SLUGS: Dict[str, List[str]] = {
@@ -693,3 +696,290 @@ def fetch_token_unlock_events_for_symbols(
         "fetched_fresh_count": len(to_fetch),
     }
     return base_to_events, diag
+
+
+def _http_get_json_httpx(url: str, timeout: float = 12.0, retries: int = 1) -> Any:
+    """HTTP JSON getter preferring httpx (handles OKX chunked gzip cleanly) with urllib fallback."""
+    try:
+        import httpx
+        last_exc: Optional[Exception] = None
+        for attempt in range(retries + 1):
+            try:
+                with httpx.Client(
+                    headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+                    timeout=timeout,
+                ) as client:
+                    resp = client.get(url)
+                    resp.raise_for_status()
+                    return resp.json()
+            except Exception as exc:
+                last_exc = exc
+                if attempt < retries:
+                    time.sleep(0.3 * (attempt + 1))
+        assert last_exc is not None
+        raise last_exc
+    except ImportError:
+        return _http_get_json(url, timeout=timeout, retries=retries)
+
+
+_LEVERAGED_SUFFIXES = ("UP", "DOWN", "BULL", "BEAR", "3L", "3S", "5L", "5S", "2L", "2S")
+
+
+def _is_clean_listing_base(base: str) -> bool:
+    b = str(base or "").strip().upper()
+    if not b or len(b) > 20:
+        return False
+    if b in {"USDT", "USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "EUR", "USDE", "USD1", "RLUSD"}:
+        return False
+    if b.endswith(_LEVERAGED_SUFFIXES):
+        return False
+    return True
+
+
+def fetch_live_other_market_listings(
+    force_refresh: bool = False,
+    fapi_base_url: Optional[str] = None,
+) -> Dict[str, float]:
+    """Fetch live external-exchange listing timestamps (unix seconds, UTC) for 06_75107 OtherMarketNewCoin.
+
+    Aggregates keyless public listing endpoints concurrently (6h disk + memory cache):
+    - OKX SPOT (``listTime``) & OKX SWAP (``listTime``)
+    - Gate.io SPOT (``buy_start``) & Gate.io USDT Perpetual (``create_time``)
+    - Optional Binance FAPI ``/fapi/v1/exchangeInfo`` (``onboardDate``, silent fallback on 451)
+
+    For each base coin, retains the latest valid listing timestamp (matching 06_75107 semantics
+    where new exchange listings trigger the 0..430h post-listing window).
+    """
+    global _LIVE_LISTINGS_MEM
+    now = time.time()
+    ts_mem, mem_map = _LIVE_LISTINGS_MEM
+    if not force_refresh and mem_map and (now - ts_mem) < _LIVE_LISTINGS_TTL_SECONDS:
+        return mem_map
+
+    if not force_refresh and LIVE_LISTINGS_CACHE_PATH.exists():
+        try:
+            cached = json.loads(LIVE_LISTINGS_CACHE_PATH.read_text(encoding="utf-8"))
+            c_ts = float(cached.get("fetched_at") or 0.0)
+            c_map = cached.get("listings") or {}
+            if isinstance(c_map, dict) and c_map and (now - c_ts) < _LIVE_LISTINGS_TTL_SECONDS:
+                parsed_map = {str(k).upper(): float(v) for k, v in c_map.items() if v}
+                _LIVE_LISTINGS_MEM = (c_ts, parsed_map)
+                return parsed_map
+        except Exception:
+            pass
+
+    def _fetch_okx(inst_type: str) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        try:
+            payload = _http_get_json_httpx(
+                f"https://www.okx.com/api/v5/public/instruments?instType={inst_type}",
+                timeout=10.0,
+                retries=1,
+            )
+            rows = payload.get("data", []) if isinstance(payload, dict) else []
+            suffix = "-USDT-SWAP" if inst_type == "SWAP" else "-USDT"
+            for r in rows:
+                inst = str(r.get("instId") or "").upper()
+                if not inst.endswith(suffix):
+                    continue
+                base = normalize_base_symbol(inst[:-len(suffix)])
+                if not _is_clean_listing_base(base):
+                    continue
+                lt_raw = r.get("listTime")
+                if not lt_raw:
+                    continue
+                lt_sec = float(lt_raw) / 1000.0
+                if lt_sec > 1_400_000_000 and lt_sec <= now + 86400:
+                    if lt_sec > out.get(base, 0.0):
+                        out[base] = lt_sec
+        except Exception as exc:
+            logger.debug("OKX %s listing fetch failed: %s", inst_type, exc)
+        return out
+
+    def _fetch_gate_spot() -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        try:
+            rows = _http_get_json_httpx(
+                "https://api.gateio.ws/api/v4/spot/currency_pairs",
+                timeout=12.0,
+                retries=1,
+            )
+            if isinstance(rows, list):
+                for r in rows:
+                    if str(r.get("quote") or "").upper() != "USDT":
+                        continue
+                    if str(r.get("trade_status") or "").lower() != "tradable":
+                        continue
+                    base = normalize_base_symbol(str(r.get("base") or ""))
+                    if not _is_clean_listing_base(base):
+                        continue
+                    bs_raw = r.get("buy_start")
+                    if not bs_raw:
+                        continue
+                    lt_sec = float(bs_raw)
+                    if lt_sec > 1_400_000_000 and lt_sec <= now + 86400:
+                        if lt_sec > out.get(base, 0.0):
+                            out[base] = lt_sec
+        except Exception as exc:
+            logger.debug("Gate spot listing fetch failed: %s", exc)
+        return out
+
+    def _fetch_gate_futures() -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        try:
+            rows = _http_get_json_httpx(
+                "https://api.gateio.ws/api/v4/futures/usdt/contracts",
+                timeout=12.0,
+                retries=1,
+            )
+            if isinstance(rows, list):
+                for r in rows:
+                    name = str(r.get("name") or "").upper()
+                    if not name.endswith("_USDT"):
+                        continue
+                    base = normalize_base_symbol(name[:-5])
+                    if not _is_clean_listing_base(base):
+                        continue
+                    ct_raw = r.get("create_time")
+                    if not ct_raw:
+                        continue
+                    lt_sec = float(ct_raw)
+                    if lt_sec > 1_400_000_000 and lt_sec <= now + 86400:
+                        if lt_sec > out.get(base, 0.0):
+                            out[base] = lt_sec
+        except Exception as exc:
+            logger.debug("Gate futures listing fetch failed: %s", exc)
+        return out
+
+    def _fetch_binance_fapi() -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        try:
+            base_url = (fapi_base_url or "https://fapi.binance.com").rstrip("/")
+            payload = _http_get_json_httpx(
+                f"{base_url}/fapi/v1/exchangeInfo",
+                timeout=4.0,
+                retries=0,
+            )
+            rows = payload.get("symbols", []) if isinstance(payload, dict) else []
+            for r in rows:
+                if str(r.get("quoteAsset") or "").upper() != "USDT":
+                    continue
+                if str(r.get("contractType") or "").upper() != "PERPETUAL":
+                    continue
+                base = normalize_base_symbol(str(r.get("baseAsset") or ""))
+                if not _is_clean_listing_base(base):
+                    continue
+                ob_raw = r.get("onboardDate")
+                if not ob_raw:
+                    continue
+                lt_sec = float(ob_raw) / 1000.0
+                if lt_sec > 1_400_000_000 and lt_sec <= now + 86400:
+                    if lt_sec > out.get(base, 0.0):
+                        out[base] = lt_sec
+        except Exception:
+            pass
+        return out
+
+    merged: Dict[str, float] = {}
+    with ThreadPoolExecutor(max_workers=5) as ex:
+        futs = [
+            ex.submit(_fetch_okx, "SPOT"),
+            ex.submit(_fetch_okx, "SWAP"),
+            ex.submit(_fetch_gate_spot),
+            ex.submit(_fetch_gate_futures),
+            ex.submit(_fetch_binance_fapi),
+        ]
+        for f in futs:
+            try:
+                part = f.result()
+                for b, ts_val in part.items():
+                    if ts_val > merged.get(b, 0.0):
+                        merged[b] = ts_val
+            except Exception:
+                pass
+
+    if merged:
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            LIVE_LISTINGS_CACHE_PATH.write_text(
+                json.dumps({"fetched_at": now, "listings": merged}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        _LIVE_LISTINGS_MEM = (now, merged)
+        return merged
+
+    # Stale cache fallback
+    if LIVE_LISTINGS_CACHE_PATH.exists():
+        try:
+            cached = json.loads(LIVE_LISTINGS_CACHE_PATH.read_text(encoding="utf-8"))
+            c_map = cached.get("listings") or {}
+            if isinstance(c_map, dict) and c_map:
+                parsed_map = {str(k).upper(): float(v) for k, v in c_map.items() if v}
+                _LIVE_LISTINGS_MEM = (now - _LIVE_LISTINGS_TTL_SECONDS + 300, parsed_map)
+                return parsed_map
+        except Exception:
+            pass
+    return {}
+
+
+def discover_recent_unlock_swap_symbols(
+    window_hours: float = 72.0,
+    active_swap_symbols: Optional[Iterable[str]] = None,
+    perp_only: bool = False,
+    min_ratio: float = 0.0,
+    max_candidates: int = 30,
+    now_ts: Optional[float] = None,
+) -> List[str]:
+    """Scan all active crypto USDT perpetuals for recent DefiLlama unlock events.
+
+    Ensures event-driven 07_93514 strategies (``unlock_long_perponly``, ``unlock_short``)
+    do not miss mid/small-cap perpetuals that sit outside the Top-60 24h volume universe.
+    """
+    if not active_swap_symbols:
+        return []
+
+    now = float(now_ts) if now_ts is not None else time.time()
+    win_sec = max(1.0, float(window_hours)) * 3600.0
+    spot_bases = fetch_binance_spot_bases(force_refresh=False) if perp_only else set()
+
+    slugs = fetch_defillama_protocol_list(force_refresh=False)
+    slug_set = set(slugs)
+    if not slug_set:
+        return []
+    supply_map = fetch_coingecko_supply_map(force_refresh=False)
+
+    # Filter down to active swaps that actually resolve to a DefiLlama unlock schedule
+    base_to_sym: Dict[str, str] = {}
+    candidate_syms: List[str] = []
+    for sym in active_swap_symbols:
+        base = normalize_base_symbol(sym)
+        if not base or base in base_to_sym:
+            continue
+        if perp_only and spot_bases and base in spot_bases:
+            continue
+        if _resolve_slug_for_base(base, slug_set, supply_map):
+            base_to_sym[base] = sym
+            candidate_syms.append(sym)
+
+    if not candidate_syms:
+        return []
+
+    events_map, _ = fetch_token_unlock_events_for_symbols(candidate_syms, force_refresh=False)
+    matched: List[Tuple[float, str]] = []
+    for base, evs in events_map.items():
+        latest_hit: Optional[float] = None
+        for ev in evs:
+            ts = float(ev.get("timestamp") or 0.0)
+            ratio = float(ev.get("unlock_ratio") or 0.0)
+            age = now - ts
+            if 0.0 <= age <= win_sec and ratio >= min_ratio:
+                if latest_hit is None or ts > latest_hit:
+                    latest_hit = ts
+        if latest_hit is not None and base in base_to_sym:
+            matched.append((latest_hit, base_to_sym[base]))
+
+    # Most recent unlocks first
+    matched.sort(key=lambda x: x[0], reverse=True)
+    return [sym for _, sym in matched[: max(1, int(max_candidates))]]

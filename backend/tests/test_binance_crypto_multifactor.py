@@ -1126,3 +1126,66 @@ def test_subaccount_scheduler_does_not_default_to_82694_and_detects_mismatch(tmp
         actual_preset_id="crypto_94598_btc_surge",
         valid_presets=["crypto_82694_qinyueyin", "crypto_94598_btc_surge"],
     ) is None
+
+
+def test_tradfi_perp_exclusion_in_crypto_universe():
+    from app.binance_crypto.quantclass_bridge import _is_valid_crypto_base
+
+    for bad in ("NVDA", "QQQ", "SPY", "MSTR", "MU", "SOXL", "XAU", "XAG", "SKHYNIX", "SNDK", "OPENAI", "SPCX", "IBIT", "TSMC"):
+        assert _is_valid_crypto_base(bad) is False, f"{bad} should be excluded from crypto perp universe"
+    for good in ("BTC", "ETH", "SOL", "ARB", "STRK", "PREDICT", "ZRO", "KAITO"):
+        assert _is_valid_crypto_base(good) is True, f"{good} should be allowed in crypto perp universe"
+
+
+def test_75107_live_listing_merge_and_universe_enrichment(monkeypatch):
+    import time
+    import pandas as pd
+    import app.binance_crypto.factor_runner as fr
+    import app.binance_crypto.quantclass_bridge as qb
+    import app.binance_crypto.token_unlock_data as tud
+
+    now = time.time()
+    # Simulate a brand-new coin listed 24 hours ago on OKX/Gate
+    fake_live = {"NEWCOIN": now - 24 * 3600.0, "OLDCOIN": now - 2000 * 3600.0}
+    monkeypatch.setattr(tud, "fetch_live_other_market_listings", lambda force_refresh=False, **kw: fake_live)
+    monkeypatch.setattr(qb, "fetch_all_active_swap_symbols", lambda **kw: ["BTC-USDT", "NEWCOIN-USDT", "OLDCOIN-USDT"])
+    # Reset cache so live merge runs deterministically
+    monkeypatch.setattr(fr, "_OTHER_MARKET_LISTING_TIMES_CACHE", None)
+    monkeypatch.setattr(fr, "_OTHER_MARKET_CACHE_TS", 0.0)
+
+    times = fr._load_other_market_listing_times(force_refresh=True)
+    assert "NEWCOIN" in times
+    age_h = (pd.Timestamp.now(tz="UTC").tz_localize(None) - times["NEWCOIN"]).total_seconds() / 3600.0
+    assert 20.0 < age_h < 28.0
+
+    enriched, meta = qb.enrich_symbols_for_preset("crypto_75107_xiangdongliu", ["BTC-USDT", "ETH-USDT"], market_type="swap")
+    assert "NEWCOIN-USDT" in enriched
+    assert "OLDCOIN-USDT" not in enriched
+    assert meta["added_count"] == 1
+    assert meta["added_symbols"] == ["NEWCOIN-USDT"]
+
+
+def test_93514_unlock_enrichment_for_perponly_and_short(monkeypatch):
+    import app.binance_crypto.quantclass_bridge as qb
+    import app.binance_crypto.token_unlock_data as tud
+
+    monkeypatch.setattr(qb, "fetch_all_active_swap_symbols", lambda **kw: ["BTC-USDT", "SMALLPERP-USDT", "BIGUNLOCK-USDT"])
+
+    def _fake_discover(window_hours=72.0, active_swap_symbols=None, perp_only=False, min_ratio=0.0, max_candidates=30, **kw):
+        if perp_only and window_hours <= 72.0:
+            return ["SMALLPERP-USDT"]
+        return ["BIGUNLOCK-USDT"]
+
+    monkeypatch.setattr(tud, "discover_recent_unlock_swap_symbols", _fake_discover)
+
+    en_long, meta_long = qb.enrich_symbols_for_preset(
+        "crypto_93514_unlock_long_perponly", ["BTC-USDT", "ETH-USDT"], market_type="swap"
+    )
+    assert "SMALLPERP-USDT" in en_long
+    assert meta_long["added_count"] == 1
+
+    en_short, meta_short = qb.enrich_symbols_for_preset(
+        "crypto_93514_unlock_short", ["BTC-USDT", "ETH-USDT"], market_type="swap"
+    )
+    assert "BIGUNLOCK-USDT" in en_short
+    assert meta_short["added_count"] == 1

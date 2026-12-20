@@ -180,8 +180,9 @@ class FactorSpec:
 
 _LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "listings_all.csv"
 _OKX_LISTING_CSV_PATH = FRAMEWORKS_ROOT / "short_strategy_75107" / "data" / "listings" / "okx_spot_listing.csv"
-_OTHER_MARKET_BASES_CACHE: Optional[set[str]] = None
 _OTHER_MARKET_LISTING_TIMES_CACHE: Optional[Dict[str, pd.Timestamp]] = None
+_OTHER_MARKET_CACHE_TS: float = 0.0
+_OTHER_MARKET_CACHE_TTL_SECONDS: float = 6 * 3600.0
 
 
 def _normalize_base_coin(val: str) -> str:
@@ -192,10 +193,20 @@ def _normalize_base_coin(val: str) -> str:
     return base
 
 
-def _load_other_market_listing_times() -> Dict[str, pd.Timestamp]:
-    """Load each coin's latest external-market listing timestamp (naive UTC) from 06_75107 CSVs."""
-    global _OTHER_MARKET_LISTING_TIMES_CACHE
-    if _OTHER_MARKET_LISTING_TIMES_CACHE is not None:
+def _load_other_market_listing_times(force_refresh: bool = False) -> Dict[str, pd.Timestamp]:
+    """Load each coin's latest external-market listing timestamp (naive UTC).
+
+    Merges untouched 06_75107 historical CSVs (``okx_spot_listing.csv`` + ``listings_all.csv``)
+    with live external-exchange listings (OKX SPOT/SWAP + Gate SPOT/FUTURES + optional Binance FAPI)
+    so ``OtherMarketNewCoin`` stays continuously fresh beyond the static CSV cutoff.
+    """
+    global _OTHER_MARKET_LISTING_TIMES_CACHE, _OTHER_MARKET_CACHE_TS
+    now = time.time()
+    if (
+        not force_refresh
+        and _OTHER_MARKET_LISTING_TIMES_CACHE is not None
+        and (now - _OTHER_MARKET_CACHE_TS) < _OTHER_MARKET_CACHE_TTL_SECONDS
+    ):
         return _OTHER_MARKET_LISTING_TIMES_CACHE
     times: Dict[str, pd.Timestamp] = {}
 
@@ -229,17 +240,28 @@ def _load_other_market_listing_times() -> Dict[str, pd.Timestamp]:
         except Exception:
             pass
 
+    # 3. Live external-exchange listing feed (OKX + Gate + optional Binance FAPI, 6h disk cache)
+    try:
+        from .token_unlock_data import fetch_live_other_market_listings
+        live_map = fetch_live_other_market_listings(force_refresh=force_refresh)
+        for base_raw, ts_sec in live_map.items():
+            base = _normalize_base_coin(base_raw)
+            if not base or not ts_sec:
+                continue
+            ts = pd.to_datetime(float(ts_sec), unit="s", utc=True).tz_localize(None)
+            prev = times.get(base)
+            if prev is None or ts > prev:
+                times[base] = ts
+    except Exception:
+        pass
+
     _OTHER_MARKET_LISTING_TIMES_CACHE = times
+    _OTHER_MARKET_CACHE_TS = now
     return times
 
 
 def _load_other_market_bases() -> set[str]:
-    global _OTHER_MARKET_BASES_CACHE
-    if _OTHER_MARKET_BASES_CACHE is not None:
-        return _OTHER_MARKET_BASES_CACHE
-    bases = set(_load_other_market_listing_times().keys())
-    _OTHER_MARKET_BASES_CACHE = bases
-    return bases
+    return set(_load_other_market_listing_times().keys())
 
 _REGISTRY_CACHE: Optional[Dict[str, FactorSpec]] = None
 _MODULE_CACHE: Dict[str, Any] = {}
@@ -742,6 +764,7 @@ def compute_factor_matrix(
             "is_cross": False,
             "needs_btc": False,
             "valid_ratio_pct": round(valid_cells / total_cells * 100.0, 2) if total_cells > 0 else 0.0,
+            "live_listing_coins_count": len(listing_times),
         }
 
     mod, spec = load_factor_module(factor_name)

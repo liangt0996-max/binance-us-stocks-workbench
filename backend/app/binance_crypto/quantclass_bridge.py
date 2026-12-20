@@ -14,9 +14,10 @@ from __future__ import annotations
 import json
 import platform
 import sys
+import time
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .crypto_client import fetch_live_binance_account, get_crypto_live_status
 from .factor_runner import discover_all_factors
@@ -27,8 +28,20 @@ STABLE_BASES = {
     "USTC", "USDE", "EURI", "BFUSD", "XUSD", "RLUSD", "USD1", "USDS", "PAXG", "XAUT",
 }
 _NON_PERP_STOCK_TOKENS = {
+    # Tokenized stock suffixes
     "SOXLB", "TSLAB", "NVDAX", "AAPLX", "COINX", "MSTRX", "QQQX", "SPYX", "AMZNX", "GOOGLX", "METAX", "MSFTX",
+    # TradFi equity / ETF / index / commodity perpetuals on CEX (not crypto tokens)
+    "NVDA", "NVD", "TSLA", "AAPL", "MSFT", "AMZN", "GOOGL", "GOOG", "META", "NFLX", "AMD", "DAMD", "INTC", "AVGO",
+    "MU", "PLTR", "COIN", "MSTR", "HOOD", "CRCL", "BABA", "NIO", "BYD", "RBLX", "BRKB", "TSMC", "BILI",
+    "INTU", "SNPS", "MDB", "ILMN", "EQT", "LENOVO", "BIREN", "ILUVATAR", "UBTECH", "KBLAMINATES",
+    "QQQ", "SPY", "SOXL", "TQQQ", "IWM", "DIA", "VOO", "KRE", "MAGS", "FXI", "YINN", "BITO", "IBIT",
+    "SKHYNIX", "SNDK", "OPENAI", "SPCX", "ANTHROPIC",
+    "XAU", "XAG", "WTI", "BRENT", "GOLD", "SILVER", "NAS100", "SPX500", "US30",
 }
+
+_ALL_SWAPS_CACHE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto" / "all_active_swap_symbols.json"
+_ALL_SWAPS_MEM: Tuple[float, List[str]] = (0.0, [])
+_ALL_SWAPS_TTL_SECONDS = 6 * 3600
 
 
 def _is_valid_crypto_base(base: str) -> bool:
@@ -161,6 +174,239 @@ def fetch_active_usdt_universe(top_n: int = 40, market_type: str = "swap") -> Di
     except Exception:
         pass
     return {"symbols": DEFAULT_CRYPTO_UNIVERSE[:top_n], "count": len(DEFAULT_CRYPTO_UNIVERSE[:top_n]), "source": "default_curated"}
+
+
+def fetch_all_active_swap_symbols(
+    min_quote_volume: float = 50_000.0,
+    force_refresh: bool = False,
+) -> List[str]:
+    """Return all active crypto USDT perpetual symbols across Binance FAPI / Gate / OKX (6h cache).
+
+    Unions available venues (taking max 24h quote volume per symbol) and excludes stablecoins,
+    leveraged ETF tokens, and TradFi equity/commodity perpetuals.
+    """
+    global _ALL_SWAPS_MEM
+    now = time.time()
+    ts_mem, mem_list = _ALL_SWAPS_MEM
+    if not force_refresh and mem_list and (now - ts_mem) < _ALL_SWAPS_TTL_SECONDS:
+        return list(mem_list)
+
+    if not force_refresh and _ALL_SWAPS_CACHE_PATH.exists():
+        try:
+            cached = json.loads(_ALL_SWAPS_CACHE_PATH.read_text(encoding="utf-8"))
+            c_ts = float(cached.get("fetched_at") or 0.0)
+            c_syms = [str(s) for s in (cached.get("symbols") or []) if s]
+            c_syms = [s for s in c_syms if _is_valid_crypto_base(s.split("-")[0])]
+            if c_syms and (now - c_ts) < _ALL_SWAPS_TTL_SECONDS:
+                _ALL_SWAPS_MEM = (c_ts, c_syms)
+                return list(c_syms)
+        except Exception:
+            pass
+
+    vol_by_sym: Dict[str, float] = {}
+
+    # 1. Binance FAPI USDT-M 24hr tickers (optional; respects configured proxy/shim)
+    try:
+        live_st = get_crypto_live_status()
+        fapi_base = str(live_st.get("fapi_base_url") or "https://fapi.binance.com").rstrip("/")
+        rows = _http_get_json_simple(f"{fapi_base}/fapi/v1/ticker/24hr", timeout=4.0)
+        if isinstance(rows, list):
+            for r in rows:
+                raw = str(r.get("symbol", "")).upper()
+                if not raw.endswith("USDT"):
+                    continue
+                base = raw[:-4]
+                if not _is_valid_crypto_base(base):
+                    continue
+                qvol = float(r.get("quoteVolume", 0.0) or 0.0)
+                last_px = float(r.get("lastPrice", 0.0) or 0.0)
+                if qvol >= min_quote_volume and last_px > 0:
+                    sym = f"{base}-USDT"
+                    if qvol > vol_by_sym.get(sym, 0.0):
+                        vol_by_sym[sym] = qvol
+    except Exception:
+        pass
+
+    # 2. Gate.io USDT Perpetual 24hr tickers
+    try:
+        rows = _http_get_json_simple("https://api.gateio.ws/api/v4/futures/usdt/tickers", timeout=8.0)
+        if isinstance(rows, list):
+            for r in rows:
+                contract = str(r.get("contract", "")).upper()
+                if not contract.endswith("_USDT"):
+                    continue
+                base = contract[:-5]
+                if base == "GRAM":
+                    base = "TON"
+                if not _is_valid_crypto_base(base):
+                    continue
+                qvol = float(r.get("volume_24h_quote", 0.0) or 0.0)
+                last_px = float(r.get("last", 0.0) or 0.0)
+                if qvol >= min_quote_volume and last_px > 0:
+                    sym = f"{base}-USDT"
+                    if qvol > vol_by_sym.get(sym, 0.0):
+                        vol_by_sym[sym] = qvol
+    except Exception:
+        pass
+
+    # 3. OKX USDT SWAP 24hr tickers
+    try:
+        payload = _http_get_json_simple("https://www.okx.com/api/v5/market/tickers?instType=SWAP", timeout=8.0)
+        rows = payload.get("data", []) if isinstance(payload, dict) else []
+        if isinstance(rows, list):
+            for r in rows:
+                inst = str(r.get("instId", "")).upper()
+                if not inst.endswith("-USDT-SWAP"):
+                    continue
+                base = inst[:-10]
+                if not _is_valid_crypto_base(base):
+                    continue
+                last_px = float(r.get("last", 0.0) or 0.0)
+                vol_ccy = float(r.get("volCcy24h", 0.0) or 0.0)
+                qvol = vol_ccy * last_px
+                if qvol >= min_quote_volume and last_px > 0:
+                    sym = f"{base}-USDT"
+                    if qvol > vol_by_sym.get(sym, 0.0):
+                        vol_by_sym[sym] = qvol
+    except Exception:
+        pass
+
+    if vol_by_sym:
+        syms = [s for s, _ in sorted(vol_by_sym.items(), key=lambda x: x[1], reverse=True)]
+        try:
+            _ALL_SWAPS_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            _ALL_SWAPS_CACHE_PATH.write_text(
+                json.dumps({"fetched_at": now, "symbols": syms}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+        _ALL_SWAPS_MEM = (now, syms)
+        return list(syms)
+
+    return list(DEFAULT_CRYPTO_UNIVERSE)
+
+def enrich_symbols_for_preset(
+    preset_id: str,
+    base_symbols: List[str],
+    market_type: str = "swap",
+) -> Tuple[List[str], Dict[str, Any]]:
+    """Dynamically enrich the candidate universe with event-driven active perpetuals.
+
+    - ``crypto_75107_xiangdongliu``: unions active USDT perpetuals listed on OKX/Gate/Binance
+      within the last 430 hours so ``OtherMarketNewCoin`` sees real recent listings even when
+      their 24h volume sits outside the Top-60.
+    - ``crypto_93514_unlock_long_perponly``: unions active perp-only USDT perpetuals with a
+      DefiLlama token unlock in the last 72h.
+    - ``crypto_93514_unlock_short``: unions active USDT perpetuals with a DefiLlama token
+      unlock >= 1% in the last 720h.
+    """
+    ordered: List[str] = []
+    seen = set()
+    for s in base_symbols:
+        ns = normalize_crypto_symbol(s)
+        if ns and ns not in seen:
+            seen.add(ns)
+            ordered.append(ns)
+
+    meta: Dict[str, Any] = {"preset_id": preset_id, "added_count": 0, "added_symbols": [], "reason": "none"}
+    if str(market_type or "swap").lower() != "swap":
+        return ordered, meta
+
+    pid = str(preset_id or "").strip()
+    if pid == "crypto_75107_xiangdongliu":
+        try:
+            from .token_unlock_data import fetch_live_other_market_listings, normalize_base_symbol
+            all_swaps = fetch_all_active_swap_symbols()
+            live_listings = fetch_live_other_market_listings()
+            now = time.time()
+            # Match active perpetuals listed within the last 430 hours (plus small 6h buffer)
+            recent_hits: List[Tuple[float, str]] = []
+            for sym in all_swaps:
+                base = normalize_base_symbol(sym)
+                ts_sec = live_listings.get(base)
+                if not ts_sec:
+                    continue
+                age_h = (now - float(ts_sec)) / 3600.0
+                if 0.0 < age_h < 430.0:
+                    recent_hits.append((float(ts_sec), sym))
+            recent_hits.sort(key=lambda x: x[0], reverse=True)
+            added: List[str] = []
+            for _, sym in recent_hits[:40]:
+                if sym not in seen:
+                    seen.add(sym)
+                    ordered.append(sym)
+                    added.append(sym)
+            meta = {
+                "preset_id": pid,
+                "added_count": len(added),
+                "added_symbols": added,
+                "total_recent_listing_swaps": len(recent_hits),
+                "reason": "live_other_market_new_listings_430h",
+            }
+        except Exception as exc:
+            meta["reason"] = f"enrichment_error:{exc}"
+        return ordered, meta
+
+    if pid == "crypto_93514_unlock_long_perponly":
+        try:
+            from .token_unlock_data import discover_recent_unlock_swap_symbols
+            all_swaps = fetch_all_active_swap_symbols()
+            hits = discover_recent_unlock_swap_symbols(
+                window_hours=72.0,
+                active_swap_symbols=all_swaps,
+                perp_only=True,
+                min_ratio=0.0,
+                max_candidates=30,
+            )
+            added = []
+            for sym in hits:
+                ns = normalize_crypto_symbol(sym)
+                if ns and ns not in seen:
+                    seen.add(ns)
+                    ordered.append(ns)
+                    added.append(ns)
+            meta = {
+                "preset_id": pid,
+                "added_count": len(added),
+                "added_symbols": added,
+                "total_unlock_hits": len(hits),
+                "reason": "full_market_perponly_unlock_72h",
+            }
+        except Exception as exc:
+            meta["reason"] = f"enrichment_error:{exc}"
+        return ordered, meta
+
+    if pid == "crypto_93514_unlock_short":
+        try:
+            from .token_unlock_data import discover_recent_unlock_swap_symbols
+            all_swaps = fetch_all_active_swap_symbols()
+            hits = discover_recent_unlock_swap_symbols(
+                window_hours=720.0,
+                active_swap_symbols=all_swaps,
+                perp_only=False,
+                min_ratio=0.01,
+                max_candidates=30,
+            )
+            added = []
+            for sym in hits:
+                ns = normalize_crypto_symbol(sym)
+                if ns and ns not in seen:
+                    seen.add(ns)
+                    ordered.append(ns)
+                    added.append(ns)
+            meta = {
+                "preset_id": pid,
+                "added_count": len(added),
+                "added_symbols": added,
+                "total_unlock_hits": len(hits),
+                "reason": "full_market_unlock_short_720h",
+            }
+        except Exception as exc:
+            meta["reason"] = f"enrichment_error:{exc}"
+        return ordered, meta
+
+    return ordered, meta
 
 
 def audit_strategy_for_live(

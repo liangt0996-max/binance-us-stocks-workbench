@@ -28,7 +28,7 @@ from .crypto_paper import (
     update_crypto_paper_account_meta,
 )
 from .multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
-from .quantclass_bridge import build_live_reconcile_diff, fetch_active_usdt_universe
+from .quantclass_bridge import build_live_reconcile_diff, enrich_symbols_for_preset, fetch_active_usdt_universe
 
 STATE_PATH = Path(__file__).resolve().parents[2] / "data_cache" / "crypto_scheduler_state.json"
 
@@ -271,9 +271,11 @@ def run_scheduler_cycle_now(
             lookback_days = 45 if eff_interval == "1h" else (90 if eff_interval == "4h" else 180)
             start_str = (now_utc - timedelta(days=lookback_days)).strftime("%Y-%m-%d")
             end_str = now_utc.strftime("%Y-%m-%d")
-            # Use dynamic active USDT universe (top 60) so strategies aren't artificially capped to 24 coins
-            uni_res = fetch_active_usdt_universe(top_n=60, market_type=str(preset.get("market_type") or "swap"))
+            # Use dynamic active USDT universe (top 60) + event-driven full-market enrichment
+            eff_mtype = str(preset.get("market_type") or "swap")
+            uni_res = fetch_active_usdt_universe(top_n=60, market_type=eff_mtype)
             dyn_symbols = list(uni_res.get("symbols") or [])
+            dyn_symbols, enrich_meta = enrich_symbols_for_preset(eff_preset, dyn_symbols, market_type=eff_mtype)
             if dyn_symbols and "BTC-USDT" not in dyn_symbols:
                 dyn_symbols.insert(0, "BTC-USDT")
             bt = run_crypto_multi_factor_backtest(
@@ -287,7 +289,7 @@ def run_scheduler_cycle_now(
             target_weights = {
                 p["symbol"]: float(p["weight"]) for p in bt.get("latest_positions", [])
             }
-            signal_audit = bt.get("signal_audit") or {
+            signal_audit = dict(bt.get("signal_audit") or {
                 "latest_bar_time": "",
                 "interval": eff_interval,
                 "market_type": preset.get("market_type", "swap"),
@@ -299,7 +301,9 @@ def run_scheduler_cycle_now(
                 "selected_count": len(target_weights),
                 "selected_symbols": list(target_weights.keys()),
                 "is_flat_cash": len(target_weights) == 0,
-            }
+            })
+            if enrich_meta.get("added_count", 0) > 0 or enrich_meta.get("reason") != "none":
+                signal_audit["universe_enrichment"] = enrich_meta
             executed_count = 0
             detail = ""
 
