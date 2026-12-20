@@ -13,28 +13,21 @@ import {
   type TrendStructure,
 } from '@/lib/trendEngine'
 import type { PineEvalResult } from '@/lib/pineEngine'
+import { placePriceTags } from '@/lib/chartLevelLayout'
+import {
+  DRAWING_TOOL_META,
+  channelBoundary,
+  clipLine,
+  createDrawingPoint,
+  regressionBand,
+  resolvePointIndex,
+  type ChartDrawing,
+  type DrawingPoint,
+  type DrawingTool,
+  type PlotBox,
+} from '@/lib/chartDrawingModel'
 
-export type DrawingTool =
-  | 'pointer'
-  | 'trendline'
-  | 'hline'
-  | 'ray'
-  | 'channel'
-  | 'rect'
-  | 'fib'
-  | 'measure'
-
-export interface DrawingPoint {
-  index: number
-  price: number
-}
-
-export interface ChartDrawing {
-  id: string
-  tool: Exclude<DrawingTool, 'pointer'>
-  points: DrawingPoint[]
-  color: string
-}
+export type { ChartDrawing, DrawingPoint, DrawingTool }
 
 export interface IndicatorToggles {
   structure: boolean
@@ -61,6 +54,8 @@ interface TrendKlineCanvasProps {
   drawings: ChartDrawing[]
   onAddDrawing: (d: ChartDrawing) => void
   onFinishDrawingTool?: () => void
+  onNeedEarlierHistory?: () => void
+  liveTickPrice?: number | null
 }
 
 function fmtPrice(v: number): string {
@@ -93,6 +88,8 @@ export function TrendKlineCanvas({
   drawings,
   onAddDrawing,
   onFinishDrawingTool,
+  onNeedEarlierHistory,
+  liveTickPrice,
 }: TrendKlineCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
@@ -108,18 +105,27 @@ export function TrendKlineCanvas({
     origStart: 0,
   })
 
-  // Reset viewport when bars length changes dramatically (symbol/timeframe switch)
+  // Preserve viewport when earlier bars are prepended; reset on symbol/timeframe switch
   const prevLenRef = useRef(0)
+  const prevFirstTimeRef = useRef<number | null>(null)
+  const earlierTriggerRef = useRef(0)
   useEffect(() => {
     if (bars.length === 0) return
-    if (Math.abs(bars.length - prevLenRef.current) > 5 || prevLenRef.current === 0) {
+    const firstTime = bars[0].time
+    const prevFirst = prevFirstTimeRef.current
+    const prevLen = prevLenRef.current
+    const added = bars.length - prevLen
+    if (prevFirst !== null && firstTime < prevFirst && added > 0) {
+      setView(v => ({ start: Math.max(0, v.start + added), count: v.count }))
+    } else if (Math.abs(added) > 5 || prevLen === 0) {
       const count = Math.min(bars.length, 115)
       setView({ start: Math.max(0, bars.length - count), count })
     } else if (view.start + view.count > bars.length) {
       setView(v => ({ ...v, start: Math.max(0, bars.length - v.count) }))
     }
     prevLenRef.current = bars.length
-  }, [bars.length])
+    prevFirstTimeRef.current = firstTime
+  }, [bars.length, bars[0]?.time])
 
   // Clear draft when tool changes or Esc pressed
   useEffect(() => {
@@ -171,7 +177,7 @@ export function TrendKlineCanvas({
       rsi: indicators.rsi ? calcRSI(closes, 14) : null,
       kdj: indicators.kdj ? calcKDJ(bars, 9) : null,
     }
-  }, [bars, indicators])
+  }, [bars, indicators, liveTickPrice])
 
   const pineOverlays = useMemo(() => pineResults.filter(p => p.overlay && !p.error), [pineResults])
   const pineSubPanes = useMemo(() => pineResults.filter(p => !p.overlay && !p.error), [pineResults])
@@ -372,6 +378,25 @@ export function TrendKlineCanvas({
       ctx.beginPath()
       ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
       ctx.clip()
+      // Dual-layer: Segment Hubs (线段中枢, amber dashed) underneath Stroke Hubs (笔中枢, cyan)
+      if (structure.segmentHubs && structure.segmentHubs.length > 0) {
+        ctx.save()
+        ctx.setLineDash([5, 3])
+        for (const sh of structure.segmentHubs) {
+          if (sh.endIndex < start || sh.startIndex > end) continue
+          const x1 = indexToX(Math.max(sh.startIndex, start))
+          const x2 = indexToX(Math.min(sh.endIndex, end))
+          const y1 = priceToY(sh.zg)
+          const y2 = priceToY(sh.zd)
+          ctx.fillStyle = isDark ? 'rgba(245, 166, 35, 0.06)' : 'rgba(217, 119, 6, 0.08)'
+          ctx.strokeStyle = isDark ? 'rgba(245, 166, 35, 0.48)' : 'rgba(217, 119, 6, 0.55)'
+          ctx.lineWidth = 1.1
+          ctx.fillRect(x1, y1, Math.max(4, x2 - x1), Math.max(2, y2 - y1))
+          ctx.strokeRect(x1, y1, Math.max(4, x2 - x1), Math.max(2, y2 - y1))
+        }
+        ctx.restore()
+      }
+
       for (const hub of structure.hubs) {
         if (hub.endIndex < start || hub.startIndex > end) continue
         const x1 = indexToX(Math.max(hub.startIndex, start))
@@ -390,7 +415,74 @@ export function TrendKlineCanvas({
         ctx.fillText(`中枢上沿 ${fmtPrice(hub.zg)}`, x1 + 4, y1 + 11)
         ctx.fillText(`中枢下沿 ${fmtPrice(hub.zd)}`, x1 + 4, y2 - 4)
       }
+
+      // Breakout Anchored VWAP line (anchored strictly from prior-hub breakout bar)
+      if (structure.breakout && structure.breakout.vwapSeries.length > 0) {
+        const av = structure.breakout.vwapSeries
+        ctx.save()
+        ctx.strokeStyle = '#FBBF24'
+        ctx.lineWidth = 1.6
+        ctx.setLineDash([4, 2])
+        ctx.beginPath()
+        let started = false
+        let lastVx = 0
+        let lastVy = 0
+        for (let i = Math.max(start, structure.breakout.breakoutIndex); i <= end; i++) {
+          const val = av[i]
+          if (val == null) continue
+          const vx = indexToX(i)
+          const vy = priceToY(val)
+          if (!started) {
+            ctx.moveTo(vx, vy)
+            started = true
+          } else {
+            ctx.lineTo(vx, vy)
+          }
+          lastVx = vx
+          lastVy = vy
+        }
+        ctx.stroke()
+        ctx.setLineDash([])
+        if (started) {
+          ctx.fillStyle = '#FBBF24'
+          ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
+          ctx.textAlign = 'right'
+          ctx.fillText('锚定VWAP', Math.min(mainRect.x + mainRect.w - 4, lastVx), lastVy - 5)
+        }
+        ctx.restore()
+      }
       ctx.restore()
+    }
+
+    // Decoupled live tick price guide line (updates independently of closed K-lines)
+    if (typeof liveTickPrice === 'number' && Number.isFinite(liveTickPrice) && liveTickPrice > 0) {
+      const ly = priceToY(liveTickPrice)
+      if (ly >= mainRect.y && ly <= mainRect.y + mainRect.h) {
+        ctx.save()
+        ctx.setLineDash([2, 3])
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)'
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.moveTo(mainRect.x, ly)
+        ctx.lineTo(mainRect.x + mainRect.w, ly)
+        ctx.stroke()
+        ctx.setLineDash([])
+        if (!(indicators.tradePlan && activePlan)) {
+          const ph = 16
+          const py = Math.max(mainRect.y, Math.min(mainRect.y + mainRect.h - ph, ly - ph / 2))
+          ctx.fillStyle = '#D97706'
+          ctx.beginPath()
+          ctx.roundRect(mainRect.x + mainRect.w + 3, py, Math.min(layout.padRight - 6, 74), ph, 3)
+          ctx.fill()
+          ctx.fillStyle = '#FFFFFF'
+          ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
+          ctx.textAlign = 'left'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(fmtPrice(liveTickPrice), mainRect.x + mainRect.w + 7, py + ph / 2)
+          ctx.textBaseline = 'alphabetic'
+        }
+        ctx.restore()
+      }
     }
 
     // 3. BOLL fill & lines
@@ -667,25 +759,24 @@ export function TrendKlineCanvas({
       // 7f. Setup Pill Labels (▲ LONG 77 / ▼ SHORT 75) & Right-Edge Price Tags (STOP / ENTRY / T1 / T2)
       if (pine.labels && pine.labels.length > 0) {
         ctx.save()
+        const rightTagInputs: Array<{
+          anchorY: number
+          height: number
+          text: string
+          bgColor: string
+          textColor: string
+        }> = []
         for (const lb of pine.labels) {
           if (lb.style === 'right_tag') {
             const y = priceToY(lb.price)
             if (y < mainRect.y - 4 || y > mainRect.y + mainRect.h + 4) continue
-            ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
-            const tw = ctx.measureText(lb.text).width
-            const pw = Math.min(layout.padRight - 4, tw + 10)
-            const ph = 18
-            const px = mainRect.x + mainRect.w + 3
-            const py = Math.max(mainRect.y, Math.min(mainRect.y + mainRect.h - ph, y - ph / 2))
-            ctx.fillStyle = lb.bgColor
-            ctx.beginPath()
-            ctx.roundRect(px, py, pw, ph, 3)
-            ctx.fill()
-            ctx.fillStyle = lb.textColor
-            ctx.textAlign = 'left'
-            ctx.textBaseline = 'middle'
-            ctx.fillText(lb.text, px + 5, py + ph / 2)
-            ctx.textBaseline = 'alphabetic'
+            rightTagInputs.push({
+              anchorY: y,
+              height: 18,
+              text: lb.text,
+              bgColor: lb.bgColor,
+              textColor: lb.textColor,
+            })
             continue
           }
           if (lb.index < start || lb.index > end) continue
@@ -722,54 +813,44 @@ export function TrendKlineCanvas({
           ctx.fillText(lb.text, px + pw / 2, py + ph / 2)
           ctx.textBaseline = 'alphabetic'
         }
+        if (rightTagInputs.length > 0) {
+          const placedTags = placePriceTags(rightTagInputs, mainRect.y + 2, mainRect.y + mainRect.h - 2, 3)
+          ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
+          for (const tag of placedTags) {
+            const tw = ctx.measureText(tag.text).width
+            const pw = Math.min(layout.padRight - 5, tw + 10)
+            const ph = tag.height
+            const px = mainRect.x + mainRect.w + 4
+            const py = tag.boxY
+            const midY = py + ph / 2
+            if (Math.abs(midY - tag.anchorY) > 1.5) {
+              ctx.strokeStyle = tag.bgColor
+              ctx.lineWidth = 1
+              ctx.beginPath()
+              ctx.moveTo(mainRect.x + mainRect.w, tag.anchorY)
+              ctx.lineTo(px, midY)
+              ctx.stroke()
+            }
+            ctx.fillStyle = tag.bgColor
+            ctx.beginPath()
+            ctx.roundRect(px, py, pw, ph, 3)
+            ctx.fill()
+            ctx.fillStyle = tag.textColor
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(tag.text, px + 5, midY)
+            ctx.textBaseline = 'alphabetic'
+          }
+        }
         ctx.restore()
       }
     }
 
-    // 8. Actionable Trade Plan Right-Margin Boxes (Entry Zone / Stop Loss / TP1 / TP2)
+    // 8. Actionable Trade Plan Right-Margin Boxes (Entry Zone / Stop Loss / TP1 / TP2, anti-overlap layout)
     if (indicators.tradePlan && activePlan && !hasPineTradeBoxes) {
-      const boxX = mainRect.x + mainRect.w + 4
-      const boxW = layout.padRight - 8
+      const boxX = mainRect.x + mainRect.w + 5
+      const boxW = layout.padRight - 9
       const lineStartX = Math.max(mainRect.x, indexToX(Math.max(start, end - 26)))
-
-      const drawPlanLevel = (
-        price: number,
-        title: string,
-        stroke: string,
-        fillBg: string,
-      ) => {
-        const y = priceToY(price)
-        if (y < mainRect.y - 6 || y > mainRect.y + mainRect.h + 6) return
-        ctx.save()
-        ctx.setLineDash([3, 3])
-        ctx.strokeStyle = stroke
-        ctx.lineWidth = 1.1
-        ctx.beginPath()
-        ctx.moveTo(lineStartX, y)
-        ctx.lineTo(mainRect.x + mainRect.w, y)
-        ctx.stroke()
-        ctx.setLineDash([])
-
-        // Right callout box
-        const bh = 28
-        const by = Math.max(mainRect.y, Math.min(mainRect.y + mainRect.h - bh, y - bh / 2))
-        ctx.fillStyle = fillBg
-        ctx.strokeStyle = stroke
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.roundRect(boxX, by, boxW, bh, 4)
-        ctx.fill()
-        ctx.stroke()
-
-        ctx.fillStyle = stroke
-        ctx.font = 'bold 9.5px Inter, sans-serif'
-        ctx.textAlign = 'left'
-        ctx.fillText(title, boxX + 5, by + 11)
-        ctx.fillStyle = textMain
-        ctx.font = '10px "JetBrains Mono", monospace'
-        ctx.fillText(fmtPrice(price), boxX + 5, by + 23)
-        ctx.restore()
-      }
 
       // Entry zone band
       const yEH = priceToY(activePlan.entryHigh)
@@ -779,149 +860,373 @@ export function TrendKlineCanvas({
       ctx.fillRect(lineStartX, Math.min(yEH, yEL), mainRect.x + mainRect.w - lineStartX, Math.max(3, Math.abs(yEL - yEH)))
       ctx.restore()
 
-      drawPlanLevel(activePlan.stopLoss, '止损价', bearCol, isDark ? 'rgba(246,70,93,0.14)' : 'rgba(246,70,93,0.1)')
-      drawPlanLevel(
-        (activePlan.entryLow + activePlan.entryHigh) / 2,
-        '入场区间',
-        isDark ? '#94A3B8' : '#475569',
-        isDark ? 'rgba(148,163,184,0.14)' : 'rgba(148,163,184,0.15)',
-      )
-      drawPlanLevel(activePlan.tp1, '第一止盈', bullCol, isDark ? 'rgba(0,194,122,0.14)' : 'rgba(0,194,122,0.1)')
-      drawPlanLevel(activePlan.tp2, '第二止盈', '#10B981', isDark ? 'rgba(16,185,129,0.12)' : 'rgba(16,185,129,0.08)')
+      const rawPlanLevels = [
+        { price: activePlan.stopLoss, title: '止损价', stroke: bearCol, fillBg: isDark ? 'rgba(246,70,93,0.14)' : 'rgba(246,70,93,0.1)' },
+        {
+          price: (activePlan.entryLow + activePlan.entryHigh) / 2,
+          title: '入场区间',
+          stroke: isDark ? '#94A3B8' : '#475569',
+          fillBg: isDark ? 'rgba(148,163,184,0.14)' : 'rgba(148,163,184,0.15)',
+        },
+        { price: activePlan.tp1, title: '第一止盈', stroke: bullCol, fillBg: isDark ? 'rgba(0,194,122,0.14)' : 'rgba(0,194,122,0.1)' },
+        { price: activePlan.tp2, title: '第二止盈', stroke: '#10B981', fillBg: isDark ? 'rgba(16,185,129,0.12)' : 'rgba(16,185,129,0.08)' },
+        ...(liveTickPrice != null && Number.isFinite(liveTickPrice)
+          ? [{ price: liveTickPrice, title: '实时价', stroke: '#F59E0B', fillBg: isDark ? 'rgba(217,119,6,0.28)' : 'rgba(217,119,6,0.18)' }]
+          : []),
+      ]
+        .map(lvl => ({ ...lvl, anchorY: priceToY(lvl.price), height: 28 }))
+        .filter(lvl => lvl.anchorY >= mainRect.y - 6 && lvl.anchorY <= mainRect.y + mainRect.h + 6)
+
+      const placedPlanLevels = placePriceTags(rawPlanLevels, mainRect.y + 2, mainRect.y + mainRect.h - 2, 3)
+
+      for (const lvl of placedPlanLevels) {
+        const y = lvl.anchorY
+        const by = lvl.boxY
+        const bh = lvl.height
+        const midY = by + bh / 2
+        ctx.save()
+        ctx.setLineDash([3, 3])
+        ctx.strokeStyle = lvl.stroke
+        ctx.lineWidth = 1.1
+        ctx.beginPath()
+        ctx.moveTo(lineStartX, y)
+        ctx.lineTo(mainRect.x + mainRect.w, y)
+        ctx.stroke()
+        ctx.setLineDash([])
+
+        // Leader connector if box was shifted vertically to prevent overlap
+        if (Math.abs(midY - y) > 1.5) {
+          ctx.strokeStyle = lvl.stroke
+          ctx.lineWidth = 0.9
+          ctx.beginPath()
+          ctx.moveTo(mainRect.x + mainRect.w, y)
+          ctx.lineTo(boxX, midY)
+          ctx.stroke()
+        }
+
+        // Right callout box
+        ctx.fillStyle = lvl.fillBg
+        ctx.strokeStyle = lvl.stroke
+        ctx.lineWidth = 1
+        ctx.beginPath()
+        ctx.roundRect(boxX, by, boxW, bh, 4)
+        ctx.fill()
+        ctx.stroke()
+
+        ctx.fillStyle = lvl.stroke
+        ctx.font = 'bold 9.5px Inter, sans-serif'
+        ctx.textAlign = 'left'
+        ctx.fillText(lvl.title, boxX + 5, by + 11)
+        ctx.fillStyle = textMain
+        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.fillText(fmtPrice(lvl.price), boxX + 5, by + 23)
+        ctx.restore()
+      }
     }
 
-    // 9. User Drawings + Live Rubber-Band Preview
+    // 9. User Drawings + Live Rubber-Band Preview (Timestamp-Anchored, 16 Tools)
     const allDrawings: ChartDrawing[] = [...drawings]
     if (drawingTool !== 'pointer' && draftPoints.length > 0 && hover) {
       const hoverPrice = scaleInfo.yToPrice(hover.y)
       allDrawings.push({
         id: '__draft__',
         tool: drawingTool,
-        points: [...draftPoints, { index: hover.index, price: hoverPrice }],
-        color: '#38BDF8',
+        points: [...draftPoints, createDrawingPoint(bars, hover.index, hoverPrice)],
+        color: DRAWING_TOOL_META[drawingTool].defaultColor ?? '#38BDF8',
       })
+    }
+
+    const plotBox: PlotBox = {
+      left: mainRect.x,
+      right: mainRect.x + mainRect.w,
+      top: mainRect.y,
+      bottom: mainRect.y + mainRect.h,
     }
 
     ctx.save()
     ctx.beginPath()
     ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
     ctx.clip()
+
     for (const d of allDrawings) {
       const pts = d.points
       if (pts.length === 0) continue
+      const isDraft = d.id === '__draft__'
       ctx.strokeStyle = d.color
-      ctx.lineWidth = d.id === '__draft__' ? 1.2 : 1.5
-      if (d.id === '__draft__') ctx.setLineDash([4, 3])
+      ctx.lineWidth = isDraft ? 1.2 : 1.5
+      if (isDraft) ctx.setLineDash([4, 3])
       else ctx.setLineDash([])
 
+      const idx0 = resolvePointIndex(pts[0], bars)
+      const x1 = indexToX(idx0)
+      const y1 = priceToY(pts[0].price)
+
       if (d.tool === 'hline') {
-        const y = priceToY(pts[0].price)
         ctx.beginPath()
-        ctx.moveTo(mainRect.x, y)
-        ctx.lineTo(mainRect.x + mainRect.w, y)
+        ctx.moveTo(mainRect.x, y1)
+        ctx.lineTo(mainRect.x + mainRect.w, y1)
         ctx.stroke()
         ctx.fillStyle = d.color
         ctx.font = '10px "JetBrains Mono", monospace'
         ctx.textAlign = 'right'
-        ctx.fillText(`水平 ${fmtPrice(pts[0].price)}`, mainRect.x + mainRect.w - 6, y - 4)
-      } else if (d.tool === 'trendline' && pts.length >= 2) {
-        ctx.beginPath()
-        ctx.moveTo(indexToX(pts[0].index), priceToY(pts[0].price))
-        ctx.lineTo(indexToX(pts[1].index), priceToY(pts[1].price))
-        ctx.stroke()
-      } else if (d.tool === 'ray' && pts.length >= 2) {
-        const x1 = indexToX(pts[0].index)
-        const y1 = priceToY(pts[0].price)
-        const x2 = indexToX(pts[1].index)
-        const y2 = priceToY(pts[1].price)
-        const dx = x2 - x1
-        const dy = y2 - y1
-        const scale = Math.abs(dx) > 0.1 ? (mainRect.x + mainRect.w - x1) / dx : 1
+        ctx.fillText(`水平 ${fmtPrice(pts[0].price)}`, mainRect.x + mainRect.w - 6, y1 - 4)
+      } else if (d.tool === 'hray') {
         ctx.beginPath()
         ctx.moveTo(x1, y1)
-        ctx.lineTo(dx >= 0 ? mainRect.x + mainRect.w : mainRect.x, y1 + dy * Math.abs(scale))
+        ctx.lineTo(mainRect.x + mainRect.w, y1)
         ctx.stroke()
-      } else if (d.tool === 'rect' && pts.length >= 2) {
-        const x1 = indexToX(pts[0].index)
-        const y1 = priceToY(pts[0].price)
-        const x2 = indexToX(pts[1].index)
-        const y2 = priceToY(pts[1].price)
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.12)'
-        ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
-        ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
-      } else if (d.tool === 'channel' && pts.length >= 2) {
-        const x1 = indexToX(pts[0].index)
-        const y1 = priceToY(pts[0].price)
-        const x2 = indexToX(pts[1].index)
-        const y2 = priceToY(pts[1].price)
+        ctx.fillStyle = d.color
         ctx.beginPath()
-        ctx.moveTo(x1, y1)
-        ctx.lineTo(x2, y2)
+        ctx.arc(x1, y1, 3, 0, Math.PI * 2)
+        ctx.fill()
+        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.textAlign = 'right'
+        ctx.fillText(`射线 ${fmtPrice(pts[0].price)}`, mainRect.x + mainRect.w - 6, y1 - 4)
+      } else if (d.tool === 'vline') {
+        ctx.beginPath()
+        ctx.moveTo(x1, mainRect.y)
+        ctx.lineTo(x1, mainRect.y + mainRect.h)
         ctx.stroke()
-        if (pts.length >= 3) {
-          const x3 = indexToX(pts[2].index)
-          const y3 = priceToY(pts[2].price)
-          // Compute vertical offset at x3 relative to line (x1,y1)-(x2,y2)
-          const t = Math.abs(x2 - x1) > 1 ? (x3 - x1) / (x2 - x1) : 0
-          const lineYAt3 = y1 + (y2 - y1) * t
-          const offY = y3 - lineYAt3
-          ctx.beginPath()
-          ctx.moveTo(x1, y1 + offY)
-          ctx.lineTo(x2, y2 + offY)
-          ctx.stroke()
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.1)'
+        const barTime = pts[0].time ?? bars[Math.max(0, Math.min(bars.length - 1, idx0))]?.time
+        if (barTime) {
+          ctx.fillStyle = d.color
+          ctx.font = '10px "JetBrains Mono", monospace'
+          ctx.textAlign = 'left'
+          ctx.fillText(fmtTimeLabel(barTime, interval), x1 + 4, mainRect.y + 14)
+        }
+      } else if (d.tool === 'cross') {
+        ctx.beginPath()
+        ctx.moveTo(mainRect.x, y1)
+        ctx.lineTo(mainRect.x + mainRect.w, y1)
+        ctx.moveTo(x1, mainRect.y)
+        ctx.lineTo(x1, mainRect.y + mainRect.h)
+        ctx.stroke()
+        ctx.fillStyle = d.color
+        ctx.font = '10px "JetBrains Mono", monospace'
+        ctx.textAlign = 'right'
+        ctx.fillText(fmtPrice(pts[0].price), mainRect.x + mainRect.w - 6, y1 - 4)
+        const barTime = pts[0].time ?? bars[Math.max(0, Math.min(bars.length - 1, idx0))]?.time
+        if (barTime) {
+          ctx.textAlign = 'left'
+          ctx.fillText(fmtTimeLabel(barTime, interval), x1 + 4, mainRect.y + 14)
+        }
+      } else if (pts.length >= 2) {
+        const idx1 = resolvePointIndex(pts[1], bars)
+        const x2 = indexToX(idx1)
+        const y2 = priceToY(pts[1].price)
+
+        if (d.tool === 'trendline') {
           ctx.beginPath()
           ctx.moveTo(x1, y1)
           ctx.lineTo(x2, y2)
-          ctx.lineTo(x2, y2 + offY)
-          ctx.lineTo(x1, y1 + offY)
-          ctx.closePath()
-          ctx.fill()
-        }
-      } else if (d.tool === 'fib' && pts.length >= 2) {
-        const x1 = Math.min(indexToX(pts[0].index), indexToX(pts[1].index))
-        const x2 = Math.max(indexToX(pts[0].index), indexToX(pts[1].index))
-        const p1 = pts[0].price
-        const p2 = pts[1].price
-        ctx.font = '10px "JetBrains Mono", monospace'
-        ctx.textAlign = 'left'
-        for (const lvl of FIB_LEVELS) {
-          const price = p2 + (p1 - p2) * lvl
-          const y = priceToY(price)
-          ctx.strokeStyle = lvl === 0.618 || lvl === 0.5 ? '#F5A623' : 'rgba(56,189,248,0.65)'
-          ctx.beginPath()
-          ctx.moveTo(x1, y)
-          ctx.lineTo(Math.max(x2, x1 + 90), y)
           ctx.stroke()
-          ctx.fillStyle = lvl === 0.618 || lvl === 0.5 ? '#F5A623' : '#93C5FD'
-          ctx.fillText(`${lvl} (${fmtPrice(price)})`, x1 + 4, y - 3)
-        }
-      } else if (d.tool === 'measure' && pts.length >= 2) {
-        const x1 = indexToX(pts[0].index)
-        const y1 = priceToY(pts[0].price)
-        const x2 = indexToX(pts[1].index)
-        const y2 = priceToY(pts[1].price)
-        const diff = pts[1].price - pts[0].price
-        const pct = pts[0].price !== 0 ? (diff / pts[0].price) * 100 : 0
-        const barDiff = Math.abs(pts[1].index - pts[0].index)
-        const isUp = diff >= 0
-        const col = isUp ? bullCol : bearCol
-        ctx.fillStyle = isUp ? 'rgba(0,194,122,0.12)' : 'rgba(246,70,93,0.12)'
-        ctx.strokeStyle = col
-        ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
-        ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+          ctx.fillStyle = d.color
+          ctx.beginPath()
+          ctx.arc(x1, y1, 2.5, 0, Math.PI * 2)
+          ctx.arc(x2, y2, 2.5, 0, Math.PI * 2)
+          ctx.fill()
+        } else if (d.tool === 'ray' || d.tool === 'extended') {
+          const seg = clipLine({ x: x1, y: y1 }, { x: x2, y: y2 }, plotBox, d.tool === 'ray' ? 'ray' : 'extended')
+          if (seg) {
+            ctx.beginPath()
+            ctx.moveTo(seg[0].x, seg[0].y)
+            ctx.lineTo(seg[1].x, seg[1].y)
+            ctx.stroke()
+          }
+          ctx.fillStyle = d.color
+          ctx.beginPath()
+          ctx.arc(x1, y1, 2.5, 0, Math.PI * 2)
+          ctx.arc(x2, y2, 2.5, 0, Math.PI * 2)
+          ctx.fill()
+        } else if (d.tool === 'info' || d.tool === 'trendAngle') {
+          ctx.beginPath()
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x2, y2)
+          ctx.stroke()
+          const angleRad = Math.atan2(-(y2 - y1), x2 - x1)
+          const angleDeg = (angleRad * 180) / Math.PI
+          if (d.tool === 'trendAngle') {
+            // Horizontal reference ray & degree arc
+            const refLen = Math.min(80, Math.max(26, Math.hypot(x2 - x1, y2 - y1) * 0.45))
+            ctx.save()
+            ctx.setLineDash([3, 3])
+            ctx.strokeStyle = 'rgba(148,163,184,0.65)'
+            ctx.beginPath()
+            ctx.moveTo(x1, y1)
+            ctx.lineTo(x1 + (x2 >= x1 ? refLen : -refLen), y1)
+            ctx.stroke()
+            ctx.setLineDash([])
+            ctx.strokeStyle = d.color
+            ctx.beginPath()
+            const arcR = 22
+            const endA = Math.atan2(y2 - y1, x2 - x1)
+            const startA = x2 >= x1 ? 0 : Math.PI
+            ctx.arc(x1, y1, arcR, Math.min(startA, endA), Math.max(startA, endA))
+            ctx.stroke()
+            ctx.fillStyle = d.color
+            ctx.font = 'bold 10px "JetBrains Mono", monospace'
+            ctx.textAlign = 'left'
+            ctx.fillText(`${angleDeg.toFixed(1)}°`, x1 + 26, y1 + (y2 < y1 ? -6 : 14))
+            ctx.restore()
+          } else {
+            const diff = pts[1].price - pts[0].price
+            const pct = pts[0].price !== 0 ? (diff / pts[0].price) * 100 : 0
+            const barDiff = Math.abs(idx1 - idx0)
+            const isUp = diff >= 0
+            const label = `${isUp ? '+' : ''}${fmtPrice(diff)} (${isUp ? '+' : ''}${pct.toFixed(2)}%) · ${barDiff}根K · ${angleDeg.toFixed(0)}°`
+            const mx = (x1 + x2) / 2
+            const my = (y1 + y2) / 2 - 10
+            ctx.save()
+            ctx.setLineDash([])
+            ctx.font = 'bold 10px "JetBrains Mono", monospace'
+            const tw = ctx.measureText(label).width + 10
+            ctx.fillStyle = isDark ? 'rgba(17,19,23,0.92)' : 'rgba(255,255,255,0.94)'
+            ctx.strokeStyle = d.color
+            ctx.lineWidth = 1
+            ctx.fillRect(mx - tw / 2, my - 12, tw, 17)
+            ctx.strokeRect(mx - tw / 2, my - 12, tw, 17)
+            ctx.fillStyle = d.color
+            ctx.textAlign = 'center'
+            ctx.fillText(label, mx, my)
+            ctx.restore()
+          }
+        } else if (d.tool === 'rect') {
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.12)'
+          ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+          ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+        } else if (d.tool === 'channel' || d.tool === 'flat' || d.tool === 'disjoint') {
+          ctx.beginPath()
+          ctx.moveTo(x1, y1)
+          ctx.lineTo(x2, y2)
+          ctx.stroke()
+          if (pts.length >= 3) {
+            const idx2 = resolvePointIndex(pts[2], bars)
+            const x3 = indexToX(idx2)
+            const y3 = priceToY(pts[2].price)
+            const [q1, q2] = channelBoundary(d.tool, { x: x1, y: y1 }, { x: x2, y: y2 }, { x: x3, y: y3 })
+            ctx.beginPath()
+            ctx.moveTo(q1.x, q1.y)
+            ctx.lineTo(q2.x, q2.y)
+            ctx.stroke()
+            ctx.fillStyle = 'rgba(56, 189, 248, 0.1)'
+            ctx.beginPath()
+            ctx.moveTo(x1, y1)
+            ctx.lineTo(x2, y2)
+            ctx.lineTo(q2.x, q2.y)
+            ctx.lineTo(q1.x, q1.y)
+            ctx.closePath()
+            ctx.fill()
+            // Midline dashed guide
+            ctx.save()
+            ctx.setLineDash([3, 3])
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)'
+            ctx.beginPath()
+            ctx.moveTo((x1 + q1.x) / 2, (y1 + q1.y) / 2)
+            ctx.lineTo((x2 + q2.x) / 2, (y2 + q2.y) / 2)
+            ctx.stroke()
+            ctx.restore()
+          }
+        } else if (d.tool === 'regress') {
+          const reg = regressionBand(bars, idx0, idx1)
+          if (reg) {
+            const rx1 = indexToX(reg.firstIndex)
+            const rx2 = indexToX(reg.lastIndex)
+            const ym1 = priceToY(reg.startPrice)
+            const ym2 = priceToY(reg.endPrice)
+            const yu2a = priceToY(reg.startPrice + 2 * reg.stdDev)
+            const yu2b = priceToY(reg.endPrice + 2 * reg.stdDev)
+            const yl2a = priceToY(reg.startPrice - 2 * reg.stdDev)
+            const yl2b = priceToY(reg.endPrice - 2 * reg.stdDev)
+            const yu1a = priceToY(reg.startPrice + reg.stdDev)
+            const yu1b = priceToY(reg.endPrice + reg.stdDev)
+            const yl1a = priceToY(reg.startPrice - reg.stdDev)
+            const yl1b = priceToY(reg.endPrice - reg.stdDev)
 
-        const label = `${isUp ? '+' : ''}${fmtPrice(diff)} (${isUp ? '+' : ''}${pct.toFixed(2)}%) · ${barDiff}根K`
-        const mx = (x1 + x2) / 2
-        const my = Math.min(y1, y2) - 8
-        ctx.font = 'bold 10.5px "JetBrains Mono", monospace'
-        const tw = ctx.measureText(label).width + 12
-        ctx.fillStyle = isDark ? '#111317' : '#FFFFFF'
-        ctx.fillRect(mx - tw / 2, my - 13, tw, 18)
-        ctx.strokeRect(mx - tw / 2, my - 13, tw, 18)
-        ctx.fillStyle = col
-        ctx.textAlign = 'center'
-        ctx.fillText(label, mx, my)
+            // Outer ±2σ fill
+            ctx.fillStyle = 'rgba(167, 139, 250, 0.10)'
+            ctx.beginPath()
+            ctx.moveTo(rx1, yu2a)
+            ctx.lineTo(rx2, yu2b)
+            ctx.lineTo(rx2, yl2b)
+            ctx.lineTo(rx1, yl2a)
+            ctx.closePath()
+            ctx.fill()
+
+            // Outer ±2σ lines
+            ctx.strokeStyle = d.color
+            ctx.beginPath()
+            ctx.moveTo(rx1, yu2a)
+            ctx.lineTo(rx2, yu2b)
+            ctx.moveTo(rx1, yl2a)
+            ctx.lineTo(rx2, yl2b)
+            ctx.stroke()
+
+            // Inner ±1σ dashed lines
+            ctx.save()
+            ctx.setLineDash([3, 3])
+            ctx.strokeStyle = 'rgba(167, 139, 250, 0.55)'
+            ctx.beginPath()
+            ctx.moveTo(rx1, yu1a)
+            ctx.lineTo(rx2, yu1b)
+            ctx.moveTo(rx1, yl1a)
+            ctx.lineTo(rx2, yl1b)
+            ctx.stroke()
+            ctx.restore()
+
+            // Center OLS regression line
+            ctx.strokeStyle = '#E9D5FF'
+            ctx.lineWidth = 1.6
+            ctx.beginPath()
+            ctx.moveTo(rx1, ym1)
+            ctx.lineTo(rx2, ym2)
+            ctx.stroke()
+
+            ctx.fillStyle = '#C4B5FD'
+            ctx.font = 'bold 10px "JetBrains Mono", monospace'
+            ctx.textAlign = 'left'
+            ctx.fillText(`OLS R²=${reg.rSquared.toFixed(2)} (±2σ)`, rx1 + 4, Math.min(yu2a, yu2b) - 4)
+          }
+        } else if (d.tool === 'fib') {
+          const fx1 = Math.min(x1, x2)
+          const fx2 = Math.max(x1, x2)
+          const p1 = pts[0].price
+          const p2 = pts[1].price
+          ctx.font = '10px "JetBrains Mono", monospace'
+          ctx.textAlign = 'left'
+          for (const lvl of FIB_LEVELS) {
+            const price = p2 + (p1 - p2) * lvl
+            const y = priceToY(price)
+            ctx.strokeStyle = lvl === 0.618 || lvl === 0.5 ? '#F5A623' : 'rgba(56,189,248,0.65)'
+            ctx.beginPath()
+            ctx.moveTo(fx1, y)
+            ctx.lineTo(Math.max(fx2, fx1 + 90), y)
+            ctx.stroke()
+            ctx.fillStyle = lvl === 0.618 || lvl === 0.5 ? '#F5A623' : '#93C5FD'
+            ctx.fillText(`${lvl} (${fmtPrice(price)})`, fx1 + 4, y - 3)
+          }
+        } else if (d.tool === 'measure') {
+          const diff = pts[1].price - pts[0].price
+          const pct = pts[0].price !== 0 ? (diff / pts[0].price) * 100 : 0
+          const barDiff = Math.abs(idx1 - idx0)
+          const isUp = diff >= 0
+          const col = isUp ? bullCol : bearCol
+          ctx.fillStyle = isUp ? 'rgba(0,194,122,0.12)' : 'rgba(246,70,93,0.12)'
+          ctx.strokeStyle = col
+          ctx.fillRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+          ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1))
+
+          const label = `${isUp ? '+' : ''}${fmtPrice(diff)} (${isUp ? '+' : ''}${pct.toFixed(2)}%) · ${barDiff}根K`
+          const mx = (x1 + x2) / 2
+          const my = Math.min(y1, y2) - 8
+          ctx.font = 'bold 10.5px "JetBrains Mono", monospace'
+          const tw = ctx.measureText(label).width + 12
+          ctx.fillStyle = isDark ? '#111317' : '#FFFFFF'
+          ctx.fillRect(mx - tw / 2, my - 13, tw, 18)
+          ctx.strokeRect(mx - tw / 2, my - 13, tw, 18)
+          ctx.fillStyle = col
+          ctx.textAlign = 'center'
+          ctx.fillText(label, mx, my)
+        }
       }
     }
     ctx.restore()
@@ -1409,14 +1714,14 @@ export function TrendKlineCanvas({
 
     if (drawingTool !== 'pointer') {
       if (y < layout.mainRect.y || y > layout.mainRect.y + layout.mainRect.h) return
-      const nextPts = [...draftPoints, { index: idx, price }]
-      const needed = drawingTool === 'hline' ? 1 : drawingTool === 'channel' ? 3 : 2
-      if (nextPts.length >= needed) {
+      const meta = DRAWING_TOOL_META[drawingTool]
+      const nextPts = [...draftPoints, createDrawingPoint(bars, idx, price)]
+      if (nextPts.length >= meta.points) {
         onAddDrawing({
           id: `draw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           tool: drawingTool,
           points: nextPts,
-          color: drawingTool === 'fib' ? '#F5A623' : '#38BDF8',
+          color: meta.defaultColor ?? '#38BDF8',
         })
         setDraftPoints([])
       } else {
@@ -1438,10 +1743,14 @@ export function TrendKlineCanvas({
     if (dragRef.current.dragging && drawingTool === 'pointer') {
       const dx = e.clientX - dragRef.current.startX
       const barsShift = Math.round(-dx / Math.max(scaleInfo.stepX, 2))
-      setView(v => ({
-        ...v,
-        start: Math.max(0, Math.min(bars.length - v.count, dragRef.current.origStart + barsShift)),
-      }))
+      setView(v => {
+        const nextStart = Math.max(0, Math.min(bars.length - v.count, dragRef.current.origStart + barsShift))
+        if (nextStart <= 5 && onNeedEarlierHistory && Date.now() - earlierTriggerRef.current > 1500) {
+          earlierTriggerRef.current = Date.now()
+          onNeedEarlierHistory()
+        }
+        return { ...v, start: nextStart }
+      })
     }
   }
 
@@ -1450,7 +1759,7 @@ export function TrendKlineCanvas({
   }
 
   return (
-    <div ref={containerRef} className="relative h-full w-full min-h-[540px] select-none overflow-hidden">
+    <div ref={containerRef} className="relative h-full w-full min-h-[340px] select-none overflow-hidden">
       <canvas
         ref={canvasRef}
         onWheel={handleWheel}
@@ -1501,7 +1810,7 @@ export function TrendKlineCanvas({
       )}
       {drawingTool !== 'pointer' && (
         <div className="pointer-events-none absolute left-3 top-8 rounded-md border border-sky-400/40 bg-base/90 px-2.5 py-1 text-[11px] text-sky-300">
-          画线模式：{drawingTool}（已点 {draftPoints.length} 处 · 按 Esc 退出）
+          画线模式：{DRAWING_TOOL_META[drawingTool].label}（已点 {draftPoints.length}/{DRAWING_TOOL_META[drawingTool].points} 处 · 按 Esc 退出）
         </div>
       )}
     </div>

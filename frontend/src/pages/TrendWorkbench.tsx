@@ -1,19 +1,33 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import {
+  Activity,
+  AlertTriangle,
+  ArrowRightFromLine,
+  BookmarkPlus,
+  Check,
+  ClipboardCheck,
   Code2,
+  Compass,
+  Crosshair,
+  Equal,
+  Flame,
   GitBranch,
   History,
+  Info,
   Layers,
   Minus,
   MousePointer2,
+  MoveDiagonal2,
   MoveUpRight,
   Plus,
   RefreshCw,
   Ruler,
   Search,
+  SeparatorVertical,
   SlidersHorizontal,
+  Split,
   Square,
   Star,
   Trash2,
@@ -21,10 +35,22 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
+import { SHORTCUT_TO_TOOL } from '@/lib/chartDrawingModel'
+import {
+  type UnifiedAssetItem,
+  type UnifiedMarket,
+} from '@/lib/assetCatalog'
 import {
   computeTrendStructure,
   type OhlcvBar,
 } from '@/lib/trendEngine'
+import {
+  createScorecardRecord,
+  evaluateScorecardRecord,
+  loadScorecardRecords,
+  saveScorecardRecords,
+  type DirectionScorecardRecord,
+} from '@/lib/forecastScorecard'
 import {
   evaluatePineScript,
   loadPineScripts,
@@ -37,9 +63,11 @@ import {
   type DrawingTool,
   type IndicatorToggles,
 } from '@/components/trend/TrendKlineCanvas'
+import { UnifiedAssetSearchModal } from '@/components/trend/UnifiedAssetSearchModal'
+import { DirectionScorecardModal } from '@/components/trend/DirectionScorecardModal'
+import { LinkedTimeframesStrip } from '@/components/trend/LinkedTimeframesStrip'
 import { cn } from '@/lib/cn'
 
-type MarketType = 'us' | 'crypto'
 type WatchTab = 'mine' | 'us' | 'crypto'
 
 export interface WatchlistQuickItem {
@@ -54,6 +82,40 @@ interface TrendWorkbenchProps {
   watchlistItems?: WatchlistQuickItem[]
 }
 
+interface LivePriceResponse {
+  symbol: string
+  market: string
+  price: number | null
+  source: string
+  as_of: number
+}
+
+interface TakerFlowResponse {
+  symbol: string
+  market: string
+  window_sec: number
+  buy_usdt: number
+  sell_usdt: number
+  buy_pct: number
+  sell_pct: number
+  trade_count: number
+  book_bid_wall_usdt: number
+  book_ask_wall_usdt: number
+  tiers: {
+    t10k: number
+    t50k: number
+    t250k: number
+    t1m: number
+  }
+  top_whales: Array<{
+    side: 'buy' | 'sell'
+    notional: number
+    price: number
+    time: number
+  }>
+  source: string
+}
+
 const TIMEFRAMES = [
   { id: '1m', label: '1m' },
   { id: '5m', label: '5m' },
@@ -64,6 +126,13 @@ const TIMEFRAMES = [
   { id: '1d', label: '1D' },
   { id: '1w', label: '1W' },
 ]
+
+const MARKET_BADGE: Record<UnifiedMarket, { label: string; cls: string }> = {
+  us: { label: '美股现货', cls: 'border-sky-500/40 bg-sky-500/10 text-sky-300' },
+  xstock: { label: '股票代币', cls: 'border-violet-500/40 bg-violet-500/10 text-violet-300' },
+  perp: { label: '股票永续', cls: 'border-amber-500/40 bg-amber-500/10 text-amber-300' },
+  crypto: { label: '加密现货', cls: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300' },
+}
 
 const US_WATCH: WatchlistQuickItem[] = [
   { symbol: 'NVDA', name: '英伟达' },
@@ -87,35 +156,75 @@ const CRYPTO_WATCH: WatchlistQuickItem[] = [
   { symbol: 'DOGEUSDT', name: '狗狗币' },
 ]
 
-const DRAWING_TOOLS: Array<{ id: DrawingTool; label: string; icon: typeof MousePointer2 }> = [
-  { id: 'pointer', label: '指针 / 十字光标', icon: MousePointer2 },
-  { id: 'trendline', label: '趋势线 (2点)', icon: TrendingUp },
-  { id: 'hline', label: '水平支撑/阻力线', icon: Minus },
-  { id: 'ray', label: '射线 (向右延伸)', icon: MoveUpRight },
-  { id: 'channel', label: '平行通道 (3点)', icon: GitBranch },
-  { id: 'rect', label: '矩形箱体', icon: Square },
-  { id: 'fib', label: '斐波那契回撤', icon: Layers },
-  { id: 'measure', label: '区间测量尺', icon: Ruler },
+const DRAWING_TOOLS: Array<{
+  id: DrawingTool
+  label: string
+  group: 'nav' | 'line' | 'channel' | 'measure'
+  icon: typeof MousePointer2
+}> = [
+  { id: 'pointer', label: '指针 / 十字光标 (Esc)', group: 'nav', icon: MousePointer2 },
+  { id: 'trendline', label: '趋势线 · 2点 (Alt+T)', group: 'line', icon: TrendingUp },
+  { id: 'ray', label: '射线 · 2点', group: 'line', icon: MoveUpRight },
+  { id: 'extended', label: '延长线 · 2点', group: 'line', icon: MoveDiagonal2 },
+  { id: 'info', label: '信息线 · 2点（价差/根数/角度）', group: 'line', icon: Info },
+  { id: 'trendAngle', label: '趋势角度 · 2点', group: 'line', icon: Compass },
+  { id: 'hline', label: '水平线 · 1点 (Alt+H)', group: 'line', icon: Minus },
+  { id: 'hray', label: '水平射线 · 1点 (Alt+J)', group: 'line', icon: ArrowRightFromLine },
+  { id: 'vline', label: '垂直线 · 1点 (Alt+V)', group: 'line', icon: SeparatorVertical },
+  { id: 'cross', label: '十字线 · 1点 (Alt+C)', group: 'line', icon: Crosshair },
+  { id: 'channel', label: '平行通道 · 3点', group: 'channel', icon: GitBranch },
+  { id: 'regress', label: '回归趋势通道 · 2点 (±2σ)', group: 'channel', icon: Activity },
+  { id: 'flat', label: '平顶 / 平底通道 · 3点', group: 'channel', icon: Equal },
+  { id: 'disjoint', label: '不相交通道 · 3点', group: 'channel', icon: Split },
+  { id: 'rect', label: '矩形区间 · 2点', group: 'measure', icon: Square },
+  { id: 'fib', label: '斐波那契回撤 · 2点', group: 'measure', icon: Layers },
+  { id: 'measure', label: '区间测量 · 2点', group: 'measure', icon: Ruler },
 ]
 
-function drawingsStorageKey(market: MarketType, symbol: string, interval: string) {
+function drawingsStorageKey(market: UnifiedMarket, symbol: string, interval: string) {
   return `aura_trend_drawings_${market}_${symbol}_${interval}`
 }
 
 async function fetchTrendKlines(
   symbol: string,
-  market: MarketType,
+  market: UnifiedMarket,
   interval: string,
-): Promise<{ bars: OhlcvBar[]; source: string }> {
-  const res = await fetch(
-    `/api/equity-audit/klines?symbol=${encodeURIComponent(symbol)}&market=${market}&interval=${interval}&limit=260`,
-  )
+  before?: number,
+): Promise<{ bars: OhlcvBar[]; source: string; has_more: boolean }> {
+  const qs = new URLSearchParams({
+    symbol,
+    market,
+    interval,
+    limit: '260',
+  })
+  if (before != null) qs.set('before', String(before))
+  const res = await fetch(`/api/equity-audit/klines?${qs.toString()}`)
   if (!res.ok) {
     const txt = await res.text().catch(() => '')
     throw new Error(txt || `HTTP ${res.status}`)
   }
-  const data = (await res.json()) as { bars: OhlcvBar[]; source?: string }
-  return { bars: data.bars ?? [], source: data.source ?? 'live' }
+  const data = (await res.json()) as { bars?: OhlcvBar[]; source?: string; has_more?: boolean }
+  return {
+    bars: data.bars ?? [],
+    source: data.source ?? 'live',
+    has_more: data.has_more ?? false,
+  }
+}
+
+async function fetchLivePrice(symbol: string, market: UnifiedMarket): Promise<LivePriceResponse> {
+  const res = await fetch(
+    `/api/equity-audit/live-price?symbol=${encodeURIComponent(symbol)}&market=${market}`,
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return (await res.json()) as LivePriceResponse
+}
+
+async function fetchTakerFlow(symbol: string, market: UnifiedMarket): Promise<TakerFlowResponse> {
+  const res = await fetch(
+    `/api/equity-audit/taker-flow?symbol=${encodeURIComponent(symbol)}&market=${market}`,
+  )
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  return (await res.json()) as TakerFlowResponse
 }
 
 function fmtP(v: number | null | undefined): string {
@@ -125,6 +234,13 @@ function fmtP(v: number | null | undefined): string {
   return v.toFixed(4)
 }
 
+function fmtUsdt(v: number | null | undefined): string {
+  if (v == null || !Number.isFinite(v)) return '--'
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`
+  return `$${v.toFixed(0)}`
+}
+
 export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbenchProps) {
   const [searchParams] = useSearchParams()
   const initSym = (searchParams.get('symbol') || '').trim().toUpperCase()
@@ -132,7 +248,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const defaultSym = initSym || firstMine || 'NVDA'
   const initIsCrypto = defaultSym.endsWith('USDT')
 
-  const [market, setMarket] = useState<MarketType>(initIsCrypto ? 'crypto' : 'us')
+  const [market, setMarket] = useState<UnifiedMarket>(initIsCrypto ? 'crypto' : 'us')
   const [watchTab, setWatchTab] = useState<WatchTab>(
     watchlistItems && watchlistItems.length > 0 ? 'mine' : initIsCrypto ? 'crypto' : 'us',
   )
@@ -158,11 +274,26 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
   const [showIndMenu, setShowIndMenu] = useState(false)
   const [showPineModal, setShowPineModal] = useState(false)
+  const [showAssetSearch, setShowAssetSearch] = useState(false)
+  const [showScorecardModal, setShowScorecardModal] = useState(false)
+  const [showMultiTf, setShowMultiTf] = useState(false)
+  const [justRecordedToast, setJustRecordedToast] = useState(false)
+
   const [replayOn, setReplayOn] = useState(false)
   const [replayPos, setReplayPos] = useState<number>(260)
 
   const [pineScripts, setPineScripts] = useState<PineScriptItem[]>(() => loadPineScripts())
   const [editingPineId, setEditingPineId] = useState<string>(() => loadPineScripts()[0]?.id ?? '')
+
+  // Earlier history pagination state per (market, symbol, interval)
+  const [earlierBars, setEarlierBars] = useState<OhlcvBar[]>([])
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  const [hasMoreHistory, setHasMoreHistory] = useState(true)
+
+  // Direction Scorecard state
+  const [scorecardRecords, setScorecardRecords] = useState<DirectionScorecardRecord[]>(() =>
+    loadScorecardRecords(),
+  )
 
   const [drawings, setDrawings] = useState<ChartDrawing[]>([])
   useEffect(() => {
@@ -174,6 +305,13 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     }
   }, [market, symbol, interval])
 
+  // Reset earlier history when asset or timeframe changes
+  useEffect(() => {
+    setEarlierBars([])
+    setHasMoreHistory(true)
+    setLoadingEarlier(false)
+  }, [market, symbol, interval])
+
   const persistDrawings = (next: ChartDrawing[]) => {
     setDrawings(next)
     try {
@@ -183,6 +321,36 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     }
   }
 
+  // Global shortcuts: `/` opens unified asset search; `Alt+T/H/J/V/C` switches drawing tool
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (showPineModal || showAssetSearch || showScorecardModal) return
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
+        return
+      }
+      if (e.key === '/' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault()
+        setShowAssetSearch(true)
+        return
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey) {
+        const mapped = SHORTCUT_TO_TOOL[e.key.toLowerCase()]
+        if (mapped) {
+          e.preventDefault()
+          setDrawingTool(mapped)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [showPineModal, showAssetSearch, showScorecardModal])
+
+  // Offline / refresh-failure resilience: preserve last valid K-lines per (market, symbol, interval)
+  const cacheKey = `${market}:${symbol}:${interval}`
+  const lastGoodCacheRef = useRef<Map<string, { bars: OhlcvBar[]; source: string; fetchedAt: number }>>(new Map())
+  const [cacheTick, setCacheTick] = useState(0)
+
   const klineQuery = useQuery({
     queryKey: ['trend-klines', market, symbol, interval],
     queryFn: () => fetchTrendKlines(symbol, market, interval),
@@ -190,20 +358,104 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     retry: 1,
   })
 
-  const fullBars = klineQuery.data?.bars ?? []
+  useEffect(() => {
+    if (klineQuery.data && klineQuery.data.bars.length > 0) {
+      lastGoodCacheRef.current.set(cacheKey, {
+        bars: klineQuery.data.bars,
+        source: klineQuery.data.source,
+        fetchedAt: Date.now(),
+      })
+      setHasMoreHistory(klineQuery.data.has_more)
+      setCacheTick(t => t + 1)
+    }
+  }, [klineQuery.data, cacheKey])
+
+  const cachedSnap = useMemo(() => {
+    void cacheTick
+    return lastGoodCacheRef.current.get(cacheKey) ?? null
+  }, [cacheKey, cacheTick])
+
+  const hasLiveBars = Boolean(klineQuery.data && klineQuery.data.bars.length > 0)
+  const isOfflineFallback = klineQuery.isError && Boolean(cachedSnap && cachedSnap.bars.length > 0)
+  const latestBars = hasLiveBars ? (klineQuery.data?.bars ?? []) : (cachedSnap?.bars ?? [])
+
+  // Merge earlier paginated bars + latest bars, deduplicated and sorted by ascending timestamp
+  const fullBars = useMemo(() => {
+    if (earlierBars.length === 0) return latestBars
+    const map = new Map<number, OhlcvBar>()
+    for (const b of earlierBars) map.set(b.time, b)
+    for (const b of latestBars) map.set(b.time, b)
+    return Array.from(map.values()).sort((a, b) => a.time - b.time)
+  }, [earlierBars, latestBars])
+
+  const fetchedAtLabel = cachedSnap
+    ? new Date(cachedSnap.fetchedAt).toLocaleTimeString('zh-CN', { hour12: false })
+    : ''
+
+  // Decoupled lightweight live price polling (10s, paused in replay/offline)
+  const livePriceQuery = useQuery({
+    queryKey: ['trend-live-price', market, symbol],
+    queryFn: () => fetchLivePrice(symbol, market),
+    enabled: !replayOn && !isOfflineFallback && fullBars.length > 0,
+    refetchInterval: 10_000,
+    staleTime: 8_000,
+    retry: 0,
+  })
+
+  // Crypto / Equity-Perp 60s Active Taker Flow polling (10s)
+  const isCryptoFlowMarket = market === 'crypto' || market === 'perp'
+  const takerFlowQuery = useQuery({
+    queryKey: ['trend-taker-flow', market, symbol],
+    queryFn: () => fetchTakerFlow(symbol, market),
+    enabled: isCryptoFlowMarket && !replayOn && !isOfflineFallback,
+    refetchInterval: 10_000,
+    staleTime: 8_000,
+    retry: 0,
+  })
+
+  // Load earlier historical bars when panning to left edge or clicking button
+  const handleLoadEarlierHistory = useCallback(async () => {
+    if (loadingEarlier || !hasMoreHistory || fullBars.length === 0) return
+    const oldestTime = fullBars[0].time
+    setLoadingEarlier(true)
+    try {
+      const res = await fetchTrendKlines(symbol, market, interval, oldestTime)
+      const olderOnly = res.bars.filter(b => b.time < oldestTime)
+      if (olderOnly.length === 0) {
+        setHasMoreHistory(false)
+      } else {
+        setEarlierBars(prev => {
+          const map = new Map<number, OhlcvBar>()
+          for (const b of olderOnly) map.set(b.time, b)
+          for (const b of prev) map.set(b.time, b)
+          return Array.from(map.values()).sort((a, b) => a.time - b.time)
+        })
+        setHasMoreHistory(res.has_more)
+      }
+    } catch {
+      // Keep current bars on transient failure
+    } finally {
+      setLoadingEarlier(false)
+    }
+  }, [loadingEarlier, hasMoreHistory, fullBars, symbol, market, interval])
 
   useEffect(() => {
-    if (fullBars.length > 0) {
+    if (fullBars.length > 0 && !replayOn) {
       setReplayPos(fullBars.length)
     }
-  }, [fullBars.length, symbol, interval])
+  }, [fullBars.length, symbol, interval, replayOn])
 
   const displayBars = useMemo(() => {
     if (!replayOn || replayPos >= fullBars.length) return fullBars
     return fullBars.slice(0, Math.max(20, replayPos))
   }, [fullBars, replayOn, replayPos])
 
-  const structure = useMemo(() => computeTrendStructure(displayBars, 3), [displayBars])
+  const replayCutoffSec = replayOn ? (displayBars[displayBars.length - 1]?.time ?? null) : null
+
+  const structure = useMemo(
+    () => computeTrendStructure(displayBars, 3, market, interval),
+    [displayBars, market, interval],
+  )
   const activePlan = planSide === 'long' ? structure.longPlan : structure.shortPlan
 
   const pineResults = useMemo(() => {
@@ -218,11 +470,53 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     return evaluatePineScript(editingPine, displayBars, { symbol, interval })
   }, [editingPine, displayBars, symbol, interval])
 
+  // Evaluate scorecard records against current fullBars when symbol/market/interval matches
+  const evaluatedScorecards = useMemo(() => {
+    return scorecardRecords.map(rec => {
+      const sameSeries = rec.symbol === symbol && rec.market === market && rec.interval === interval
+      return evaluateScorecardRecord(rec, sameSeries ? fullBars : [])
+    })
+  }, [scorecardRecords, fullBars, symbol, market, interval])
+
+  const handleRecordDirection = () => {
+    if (!activePlan || displayBars.length < 15) return
+    const rec = createScorecardRecord({
+      symbol,
+      market,
+      interval,
+      plan: activePlan,
+      regimeState: structure.regime.stateLabel,
+      bars: displayBars,
+    })
+    if (!rec) return
+    const next = [rec, ...scorecardRecords]
+    setScorecardRecords(next)
+    saveScorecardRecords(next)
+    setJustRecordedToast(true)
+    setTimeout(() => setJustRecordedToast(false), 1800)
+  }
+
+  const handleDeleteScorecard = (id: string) => {
+    const next = scorecardRecords.filter(r => r.id !== id)
+    setScorecardRecords(next)
+    saveScorecardRecords(next)
+  }
+
+  const handleClearScorecards = () => {
+    setScorecardRecords([])
+    saveScorecardRecords([])
+  }
+
   const lastBar = displayBars[displayBars.length - 1]
   const prevBar = displayBars[displayBars.length - 2]
+  const liveTickPrice = !replayOn && !isOfflineFallback ? (livePriceQuery.data?.price ?? null) : null
+  const displayPrice = liveTickPrice ?? lastBar?.close
+  const liveTsLabel = livePriceQuery.data?.as_of
+    ? new Date(livePriceQuery.data.as_of * 1000).toLocaleTimeString('zh-CN', { hour12: false })
+    : ''
   const pctChange =
-    lastBar && prevBar && prevBar.close > 0
-      ? ((lastBar.close - prevBar.close) / prevBar.close) * 100
+    displayPrice != null && prevBar && prevBar.close > 0
+      ? ((displayPrice - prevBar.close) / prevBar.close) * 100
       : 0
 
   const rightList: WatchlistQuickItem[] = useMemo(() => {
@@ -231,18 +525,31 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     return US_WATCH
   }, [watchTab, watchlistItems])
 
-  const handleSelectSymbol = (rawSym: string, forceMarket?: MarketType) => {
+  const handleSelectSymbol = (rawSym: string, forceMarket?: UnifiedMarket) => {
     const clean = rawSym.trim().toUpperCase()
-    const isCrypto = forceMarket ? forceMarket === 'crypto' : clean.endsWith('USDT')
-    setMarket(isCrypto ? 'crypto' : 'us')
+    const nextMarket: UnifiedMarket = forceMarket ?? (clean.endsWith('USDT') ? 'crypto' : 'us')
+    setMarket(nextMarket)
     setSymbol(clean)
-    if (isCrypto && (interval === '1d' || interval === '1w')) setInterval('1h')
+    if ((nextMarket === 'crypto' || nextMarket === 'perp') && (interval === '1d' || interval === '1w')) {
+      setInterval('1h')
+    }
+  }
+
+  const handleSelectUnifiedAsset = (item: UnifiedAssetItem) => {
+    setMarket(item.market)
+    setSymbol(item.symbol)
+    if ((item.market === 'crypto' || item.market === 'perp') && (interval === '1d' || interval === '1w')) {
+      setInterval('1h')
+    }
   }
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const clean = searchInput.trim().toUpperCase()
-    if (!clean) return
+    if (!clean) {
+      setShowAssetSearch(true)
+      return
+    }
     if (clean.endsWith('USDT')) {
       handleSelectSymbol(clean, 'crypto')
     } else if (watchTab === 'crypto') {
@@ -270,6 +577,9 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     setEditingPineId(id)
   }
 
+  const marketMeta = MARKET_BADGE[market]
+  const takerFlow = takerFlowQuery.data
+
   return (
     <div
       className={cn(
@@ -279,30 +589,48 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     >
       {/* Top TradingView-style Header Strip */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface px-3 py-2">
-        {/* Left: Symbol + Price + Bias + Timeframes */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2">
-            <span className="font-mono text-sm font-bold text-foreground">{symbol}</span>
-            <span
-              className={cn(
-                'rounded border px-1.5 py-0.5 text-[10px] font-semibold',
-                structure.bias === '偏多'
-                  ? 'border-bull/35 bg-bull/10 text-bull'
-                  : structure.bias === '偏空'
-                    ? 'border-danger/35 bg-danger/10 text-danger'
-                    : 'border-border bg-elevated text-secondary',
-              )}
-            >
-              {structure.bias}
+        {/* Left: Unified Asset Search Trigger + Symbol + Market Badge + Live Price + Bias + Timeframes */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowAssetSearch(true)}
+            title="统一资产搜索（按 / 键快速打开）"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border bg-base px-2 text-xs hover:border-accent/50"
+          >
+            <Search className="h-3.5 w-3.5 text-accent" />
+            <span className="font-mono font-bold text-foreground">{symbol}</span>
+            <span className={cn('rounded border px-1 py-0.5 text-[9.5px] font-medium', marketMeta.cls)}>
+              {marketMeta.label}
             </span>
-          </div>
+            <kbd className="hidden rounded border border-border bg-elevated px-1 font-mono text-[9.5px] text-muted sm:inline">
+              /
+            </kbd>
+          </button>
 
-          <div className="flex items-baseline gap-1.5 border-l border-border pl-2.5">
-            <span className="font-mono text-sm font-bold text-foreground">{fmtP(lastBar?.close)}</span>
+          <span
+            className={cn(
+              'rounded border px-1.5 py-0.5 text-[10px] font-semibold',
+              structure.bias === '偏多'
+                ? 'border-bull/35 bg-bull/10 text-bull'
+                : structure.bias === '偏空'
+                  ? 'border-danger/35 bg-danger/10 text-danger'
+                  : 'border-border bg-elevated text-secondary',
+            )}
+          >
+            {structure.bias}
+          </span>
+
+          <div className="flex items-baseline gap-1.5 border-l border-border pl-2">
+            <span className="font-mono text-sm font-bold text-foreground">{fmtP(displayPrice)}</span>
             <span className={cn('font-mono text-[11px] font-semibold', pctChange >= 0 ? 'text-bull' : 'text-danger')}>
               {pctChange >= 0 ? '+' : ''}
               {pctChange.toFixed(2)}%
             </span>
+            {liveTickPrice != null && liveTsLabel && (
+              <span className="hidden font-mono text-[10px] text-amber-400/90 lg:inline" title="轻量实时价（与 K 线解耦每 10 秒刷新）">
+                实时 {liveTsLabel}
+              </span>
+            )}
           </div>
 
           <div className="h-4 w-px bg-border" />
@@ -315,7 +643,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 type="button"
                 onClick={() => setInterval(tf.id)}
                 className={cn(
-                  'rounded px-2 py-1 font-mono text-[11px] font-medium transition',
+                  'rounded px-1.5 py-1 font-mono text-[11px] font-medium transition',
                   interval === tf.id
                     ? 'bg-accent/20 text-accent font-semibold'
                     : 'text-secondary hover:bg-elevated hover:text-foreground',
@@ -327,7 +655,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
           </div>
         </div>
 
-        {/* Right: Long/Short Plan + Indicators + Pine Editor + Replay + Refresh */}
+        {/* Right: Long/Short Plan + Multi-TF + Scorecard + Indicators + Pine + Replay + History + Refresh */}
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="inline-flex rounded-md border border-border bg-base p-0.5 text-[11px]">
             <button
@@ -352,13 +680,38 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => setShowMultiTf(v => !v)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-medium transition',
+              showMultiTf
+                ? 'border-accent/50 bg-accent/15 text-accent'
+                : 'border-border bg-elevated text-secondary hover:text-foreground',
+            )}
+            title="展开 1H / 4H / 1D 防未来函数多周期联动面板"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span>多周期</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowScorecardModal(true)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-elevated px-2 text-[11.5px] font-medium text-secondary transition hover:border-accent/40 hover:text-foreground"
+            title="打开 12 根 K 线方向成绩单与防篡改审计"
+          >
+            <ClipboardCheck className="h-3.5 w-3.5 text-accent" />
+            <span>成绩单 ({scorecardRecords.length})</span>
+          </button>
+
           {/* Indicators Popover */}
           <div className="relative">
             <button
               type="button"
               onClick={() => setShowIndMenu(v => !v)}
               className={cn(
-                'inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11.5px] font-medium transition',
+                'inline-flex h-7 items-center gap-1.5 rounded-md border px-2 text-[11.5px] font-medium transition',
                 showIndMenu
                   ? 'border-accent/50 bg-accent/15 text-accent'
                   : 'border-border bg-elevated text-foreground hover:border-accent/40',
@@ -380,7 +733,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">主图叠加</div>
                   {(
                     [
-                      ['structure', '缠论笔 + 中枢 + 买卖点'],
+                      ['structure', '缠论双层中枢 + 突破VWAP + 买卖点'],
                       ['tradePlan', '入场/止损/止盈计划框'],
                       ['ma', 'MA 均线 (5/10/20/60)'],
                       ['ema', 'EMA 均线 (12/26/50)'],
@@ -428,10 +781,10 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
           <button
             type="button"
             onClick={() => setShowPineModal(true)}
-            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2.5 text-[11.5px] font-semibold text-accent transition hover:bg-accent/20"
+            className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2 text-[11.5px] font-semibold text-accent transition hover:bg-accent/20"
           >
             <Code2 className="h-3.5 w-3.5" />
-            <span>Pine 编辑器 ({pineScripts.filter(s => s.enabled).length})</span>
+            <span>Pine ({pineScripts.filter(s => s.enabled).length})</span>
           </button>
 
           <button
@@ -464,6 +817,16 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
           <button
             type="button"
+            onClick={() => void handleLoadEarlierHistory()}
+            disabled={loadingEarlier || !hasMoreHistory || fullBars.length === 0}
+            title="向更早历史翻页加载 K 线（向左拖动图表边缘也会自动触发）"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border bg-elevated px-2 text-[11px] text-secondary hover:text-foreground disabled:opacity-40"
+          >
+            <span>{loadingEarlier ? '加载中...' : hasMoreHistory ? `更早历史 (${fullBars.length}K)` : `已到最早 (${fullBars.length}K)`}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void klineQuery.refetch()}
             className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-elevated text-secondary hover:text-foreground"
             title="刷新行情"
@@ -473,28 +836,110 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
         </div>
       </div>
 
+      {/* Confluence & Regime Sub-Strip + Optional Crypto 60s Active Taker Flow */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-base/80 px-3 py-1.5 text-[11px]">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="inline-flex items-center gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-sky-300">
+            <span>市场环境</span>
+            <strong className="font-semibold">{structure.regime.stateLabel}</strong>
+            {structure.regime.adx != null && (
+              <span className="font-mono text-[10px] text-sky-200/80">ADX {structure.regime.adx.toFixed(1)}</span>
+            )}
+            {structure.regime.volatilityPercentile != null && (
+              <span className="font-mono text-[10px] text-sky-200/80">
+                波动分位 {structure.regime.volatilityPercentile}%
+              </span>
+            )}
+          </span>
+
+          <span className="inline-flex items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-secondary">
+            <span className="font-mono text-foreground">{structure.rvol.label}</span>
+          </span>
+
+          <span className="hidden items-center gap-1 rounded border border-border bg-surface px-2 py-0.5 text-secondary md:inline-flex">
+            <span>笔中枢 {structure.strokeHubs.length}</span>
+            <span className="text-border">/</span>
+            <span className="text-amber-300">线段中枢 {structure.segmentHubs.length}</span>
+          </span>
+
+          {structure.breakout && (
+            <span className="inline-flex items-center gap-1 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-300">
+              <span>锚定突破 VWAP（{structure.breakout.direction === 'up' ? '向上突破' : '向下跌破'}）</span>
+            </span>
+          )}
+        </div>
+
+        {/* Crypto / Equity-Perp 60s Active Taker Flow + Separate Orderbook Wall */}
+        {isCryptoFlowMarket && takerFlow && (
+          <div className="flex flex-wrap items-center gap-2.5 text-[10.5px]">
+            <div className="flex items-center gap-1.5">
+              <Flame className="h-3.5 w-3.5 text-amber-400" />
+              <span className="text-muted">60s 主动成交</span>
+              <span className="font-mono font-semibold text-bull">买 {takerFlow.buy_pct.toFixed(0)}%</span>
+              <div className="h-1.5 w-16 overflow-hidden rounded-full bg-danger/70">
+                <div
+                  className="h-full bg-bull transition-all"
+                  style={{ width: `${Math.max(0, Math.min(100, takerFlow.buy_pct))}%` }}
+                />
+              </div>
+              <span className="font-mono font-semibold text-danger">卖 {takerFlow.sell_pct.toFixed(0)}%</span>
+              <span className="hidden font-mono text-secondary xl:inline">
+                ({fmtUsdt(takerFlow.buy_usdt)} / {fmtUsdt(takerFlow.sell_usdt)})
+              </span>
+            </div>
+
+            <span className="hidden h-3 w-px bg-border sm:inline" />
+
+            <span className="hidden font-mono text-secondary sm:inline" title="仅统计当前价 ±0.5% 内的盘口静态挂单，不与主动吃单混淆">
+              近价挂单(±0.5%): <strong className="text-bull">{fmtUsdt(takerFlow.book_bid_wall_usdt)}</strong> /{' '}
+              <strong className="text-danger">{fmtUsdt(takerFlow.book_ask_wall_usdt)}</strong>
+            </span>
+
+            <span className="hidden font-mono text-amber-300 2xl:inline">
+              大单 ≥1万:{takerFlow.tiers.t10k} · 5万:{takerFlow.tiers.t50k} · 25万:{takerFlow.tiers.t250k} · 100万:{takerFlow.tiers.t1m}
+            </span>
+          </div>
+        )}
+      </div>
+
+      {/* Optional Multi-Timeframe Linked Strip (Lookahead-Safe in Replay Mode) */}
+      {showMultiTf && (
+        <LinkedTimeframesStrip
+          symbol={symbol}
+          market={market}
+          activeInterval={interval}
+          replayCutoffSec={replayCutoffSec}
+          onSelectInterval={tf => setInterval(tf)}
+        />
+      )}
+
       {/* Main 3-Zone TradingView Body: Left Vertical Drawing Rail + Center Chart + Right Watchlist */}
       <div className="flex min-h-0 flex-1">
-        {/* Zone 1: Left Vertical Drawing Toolbar (44px TradingView style) */}
-        <div className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-border bg-surface py-2">
-          <div className="flex flex-col items-center gap-1">
-            {DRAWING_TOOLS.map(tool => {
+        {/* Zone 1: Left Vertical Drawing Toolbar (44px TradingView style, 16 tools grouped) */}
+        <div className="flex w-11 shrink-0 flex-col items-center justify-between border-r border-border bg-surface py-1.5">
+          <div className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto px-1">
+            {DRAWING_TOOLS.map((tool, idx) => {
               const Icon = tool.icon
+              const prevGroup = idx > 0 ? DRAWING_TOOLS[idx - 1].group : tool.group
+              const showDivider = idx > 0 && tool.group !== prevGroup
               return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  title={tool.label}
-                  onClick={() => setDrawingTool(tool.id)}
-                  className={cn(
-                    'flex h-8 w-8 items-center justify-center rounded-lg transition',
-                    drawingTool === tool.id
-                      ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-400/50'
-                      : 'text-secondary hover:bg-elevated hover:text-foreground',
-                  )}
-                >
-                  <Icon className="h-4 w-4" />
-                </button>
+                <div key={tool.id} className="flex flex-col items-center">
+                  {showDivider && <div className="my-1 h-px w-6 bg-border/80" />}
+                  <button
+                    type="button"
+                    title={tool.label}
+                    aria-label={tool.label}
+                    onClick={() => setDrawingTool(tool.id)}
+                    className={cn(
+                      'flex h-7 w-7 items-center justify-center rounded-md transition',
+                      drawingTool === tool.id
+                        ? 'bg-sky-500/20 text-sky-400 ring-1 ring-sky-400/50'
+                        : 'text-secondary hover:bg-elevated hover:text-foreground',
+                    )}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               )
             })}
           </div>
@@ -524,13 +969,13 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
         {/* Zone 2: Center Chart + Bottom Plan Strip */}
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="relative min-h-0 flex-1">
-            {klineQuery.isLoading && (
+            {klineQuery.isLoading && fullBars.length === 0 && (
               <div className="flex h-full min-h-[480px] items-center justify-center gap-2 text-xs text-secondary">
                 <RefreshCw className="h-4 w-4 animate-spin text-accent" />
                 <span>正在加载 {symbol} ({interval}) K 线与趋势结构...</span>
               </div>
             )}
-            {klineQuery.isError && (
+            {klineQuery.isError && fullBars.length === 0 && (
               <div className="flex h-full min-h-[480px] flex-col items-center justify-center gap-2 text-xs text-danger">
                 <span>行情拉取失败: {(klineQuery.error as Error).message}</span>
                 <button
@@ -542,7 +987,24 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 </button>
               </div>
             )}
-            {!klineQuery.isLoading && !klineQuery.isError && (
+            {isOfflineFallback && (
+              <div className="absolute left-3 right-3 top-2 z-20 flex items-center justify-between gap-2 rounded-md border border-amber-400/40 bg-amber-950/90 px-3 py-1.5 text-[11px] text-amber-200 shadow-lg backdrop-blur-sm">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    行情刷新失败 · 已保留上次 K 线（获取于 <strong className="font-mono">{fetchedAtLabel}</strong>）· 已暂停新信号
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void klineQuery.refetch()}
+                  className="shrink-0 rounded border border-amber-400/50 bg-amber-500/20 px-2 py-0.5 font-medium text-amber-100 hover:bg-amber-500/30"
+                >
+                  刷新行情
+                </button>
+              </div>
+            )}
+            {fullBars.length > 0 && (
               <TrendKlineCanvas
                 bars={displayBars}
                 interval={interval}
@@ -554,6 +1016,8 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 drawings={drawings}
                 onAddDrawing={d => persistDrawings([...drawings, d])}
                 onFinishDrawingTool={() => setDrawingTool('pointer')}
+                onNeedEarlierHistory={() => void handleLoadEarlierHistory()}
+                liveTickPrice={liveTickPrice}
               />
             )}
           </div>
@@ -562,7 +1026,9 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
           {activePlan && (
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-3.5 py-2 text-[11.5px]">
               <div className="flex flex-wrap items-center gap-4">
-                <span className="font-medium text-foreground">{activePlan.statusLabel}</span>
+                <span className="font-medium text-foreground">
+                  {isOfflineFallback ? '已暂停新信号（断线缓存 K 线）' : activePlan.statusLabel}
+                </span>
                 <span className="text-secondary">
                   入场 <strong className="font-mono text-foreground">{fmtP(activePlan.entryLow)}–{fmtP(activePlan.entryHigh)}</strong>
                 </span>
@@ -576,12 +1042,29 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                   盈亏比 <strong className="font-mono text-accent">1:{activePlan.rrRatio}</strong>
                 </span>
               </div>
-              <Link
-                to={`/trade?symbol=${encodeURIComponent(symbol)}`}
-                className="inline-flex h-6 items-center rounded bg-accent px-2.5 text-[11px] font-semibold text-[#03130C] hover:brightness-110"
-              >
-                去下单 →
-              </Link>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRecordDirection}
+                  disabled={isOfflineFallback}
+                  title="冻结当前入场/止损/止盈与 OHLCV 指纹，进入 12 根 K 线成绩单跟踪"
+                  className={cn(
+                    'inline-flex h-6 items-center gap-1 rounded border px-2.5 text-[11px] font-semibold transition disabled:opacity-40',
+                    justRecordedToast
+                      ? 'border-bull/50 bg-bull/20 text-bull'
+                      : 'border-sky-500/40 bg-sky-500/15 text-sky-300 hover:bg-sky-500/25',
+                  )}
+                >
+                  {justRecordedToast ? <Check className="h-3 w-3" /> : <BookmarkPlus className="h-3 w-3" />}
+                  <span>{justRecordedToast ? '已记录' : '记方向'}</span>
+                </button>
+                <Link
+                  to={`/trade?symbol=${encodeURIComponent(symbol)}`}
+                  className="inline-flex h-6 items-center rounded bg-accent px-2.5 text-[11px] font-semibold text-[#03130C] hover:brightness-110"
+                >
+                  去下单 →
+                </Link>
+              </div>
             </div>
           )}
         </div>
@@ -628,7 +1111,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 type="text"
                 value={searchInput}
                 onChange={e => setSearchInput(e.target.value)}
-                placeholder="搜代码如 NVDA / BTC 回车"
+                placeholder="搜代码或按 / 查全市场"
                 className="h-7 w-full rounded-md border border-border bg-base pl-7 pr-2 text-[11.5px] text-foreground placeholder:text-muted outline-none focus:border-accent"
               />
             </form>
@@ -675,6 +1158,22 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
           </div>
         </aside>
       </div>
+
+      {/* Unified Asset Search Command Palette (/) */}
+      <UnifiedAssetSearchModal
+        open={showAssetSearch}
+        onClose={() => setShowAssetSearch(false)}
+        onSelect={handleSelectUnifiedAsset}
+      />
+
+      {/* Direction Scorecard & Audit Modal */}
+      <DirectionScorecardModal
+        open={showScorecardModal}
+        onClose={() => setShowScorecardModal(false)}
+        records={evaluatedScorecards}
+        onDelete={handleDeleteScorecard}
+        onClearAll={handleClearScorecards}
+      />
 
       {/* Pine Script v5 Modal Editor */}
       {showPineModal && (
