@@ -28,7 +28,61 @@ export interface PinePlotOutput {
   title: string
   color: string
   lineWidth: number
+  style?: 'line' | 'circles'
   values: Array<number | null>
+}
+
+export interface PineFillOutput {
+  title?: string
+  valuesA: Array<number | null>
+  valuesB: Array<number | null>
+  colors: Array<string | null>
+}
+
+export interface PineBoxOutput {
+  x1: number
+  x2: number
+  top: number
+  bottom: number
+  bgColor: string
+  borderColor: string
+  text?: string
+  textColor?: string
+}
+
+export interface PineLineOutput {
+  x1: number
+  x2: number
+  y1: number
+  y2: number
+  color: string
+  dashed?: boolean
+  width?: number
+}
+
+export interface PineLabelOutput {
+  index: number
+  price: number
+  text: string
+  bgColor: string
+  textColor: string
+  style: 'up' | 'down' | 'right_tag'
+}
+
+export interface PineHudRow {
+  label: string
+  value: string
+  valueColor?: string
+}
+
+export interface PineHudTable {
+  headerLeft: string
+  headerRight: string
+  bannerText: string
+  bannerSub: string
+  bannerBg: string
+  bannerTextColor: string
+  rows: PineHudRow[]
 }
 
 export interface PineHlineOutput {
@@ -39,10 +93,12 @@ export interface PineHlineOutput {
 
 export interface PineShapeOutput {
   title: string
-  location: 'abovebar' | 'belowbar'
+  location: 'abovebar' | 'belowbar' | 'absolute'
+  shapeStyle?: 'triangle' | 'circle'
   color: string
   text: string
   indices: number[]
+  prices?: Array<number | null>
 }
 
 export interface PineEvalResult {
@@ -50,10 +106,20 @@ export interface PineEvalResult {
   title: string
   overlay: boolean
   plots: PinePlotOutput[]
+  fills?: PineFillOutput[]
+  boxes?: PineBoxOutput[]
+  lines?: PineLineOutput[]
+  labels?: PineLabelOutput[]
+  hud?: PineHudTable
   hlines: PineHlineOutput[]
   shapes: PineShapeOutput[]
   warnings?: string[]
   error?: string
+}
+
+export interface PineEvalMeta {
+  symbol?: string
+  interval?: string
 }
 
 const STORAGE_KEY = 'aura_trend_pine_scripts_v1'
@@ -579,7 +645,6 @@ const IGNORED_TOP_PREFIXES = [
   'alertcondition(',
   'barcolor(',
   'bgcolor(',
-  'fill(',
   'plotcandle(',
   'plotbar(',
   'log.',
@@ -594,11 +659,488 @@ const IGNORED_TOP_PREFIXES = [
   'method ',
 ]
 
-export function evaluatePineScript(script: PineScriptItem, bars: OhlcvBar[]): PineEvalResult {
+function evaluateAiAgentLens(
+  script: PineScriptItem,
+  bars: OhlcvBar[],
+  meta?: PineEvalMeta,
+): PineEvalResult {
+  const n = bars.length
+  const code = script.code
+  const readNum = (name: string, def: number): number => {
+    const m = code.match(new RegExp(`\\b${name}\\s*=\\s*input\\.(?:int|float)\\(\\s*(-?\\d+(?:\\.\\d+)?)`))
+    return m ? Number(m[1]) : def
+  }
+  const readBool = (name: string, def: boolean): boolean => {
+    const m = code.match(new RegExp(`\\b${name}\\s*=\\s*input\\.bool\\(\\s*(true|false)`))
+    return m ? m[1] === 'true' : def
+  }
+
+  const scoreThreshold = readNum('scoreThreshold', 70)
+  const blockHighVol = readBool('blockHighVol', true)
+  const emaFastLen = Math.max(2, Math.round(readNum('emaFastLen', 20)))
+  const emaMidLen = Math.max(2, Math.round(readNum('emaMidLen', 50)))
+  const emaSlowLen = Math.max(2, Math.round(readNum('emaSlowLen', 200)))
+  const slopeLen = Math.max(1, Math.round(readNum('slopeLen', 5)))
+  const rsiLen = Math.max(2, Math.round(readNum('rsiLen', 14)))
+  const rsiOB = readNum('rsiOB', 75)
+  const rsiOS = readNum('rsiOS', 25)
+  const adxLen = Math.max(2, Math.round(readNum('adxLen', 14)))
+  const adxTrend = readNum('adxTrend', 20)
+  const volLen = Math.max(2, Math.round(readNum('volLen', 20)))
+  const atrLen = Math.max(2, Math.round(readNum('atrLen', 14)))
+  const atrPctLen = Math.max(10, Math.round(readNum('atrPctLen', 100)))
+  const highVolPct = readNum('highVolPct', 90)
+  const swingLen = Math.max(1, Math.round(readNum('swingLen', 5)))
+  const stopAtr = readNum('stopAtr', 1.5)
+  const t1R = readNum('t1R', 1.5)
+  const t2R = readNum('t2R', 3.0)
+  const showPanel = readBool('showPanel', true)
+  const showMarkers = readBool('showMarkers', true)
+  const showTrade = readBool('showTrade', true)
+  const showEmas = readBool('showEmas', true)
+  const showLevels = readBool('showLevels', true)
+  const showStructure = readBool('showStructure', true)
+
+  const closes = bars.map(b => b.close)
+  const highs = bars.map(b => b.high)
+  const lows = bars.map(b => b.low)
+  const vols = bars.map(b => b.volume)
+
+  const emaF = calcEMA(closes, emaFastLen)
+  const emaM = calcEMA(closes, emaMidLen)
+  const emaS = calcEMA(closes, emaSlowLen)
+  const rsiV = calcRSI(closes, rsiLen)
+  const macd = calcMACD(closes, 12, 26, 9)
+  const [diPlus, diMinus, adxV] = calcDMI(bars, adxLen, adxLen)
+  const atrV = calcATR(bars, atrLen)
+  const atrPct = calcPercentRank(atrV, atrPctLen)
+  const volAvg = calcSMA(vols, volLen)
+  const vwapV = calcVWAP(bars)
+  const ph = calcPivotHigh(highs, swingLen, swingLen)
+  const pl = calcPivotLow(lows, swingLen, swingLen)
+
+  // Prev bar high/low as PDH/PDL on daily or rolling previous session
+  const pdh: Array<number | null> = bars.map((_, i) => (i > 0 ? bars[i - 1].high : null))
+  const pdl: Array<number | null> = bars.map((_, i) => (i > 0 ? bars[i - 1].low : null))
+
+  const C_BULL = '#00E676'
+  const C_BEAR = '#FF5252'
+  const C_NEUT = '#787B86'
+  const C_WARN = '#FFD740'
+  const C_PURPLE = '#B388FF'
+  const C_HEAD = '#161B26'
+  const C_TEXT = '#E0E3EB'
+
+  const fmtP = (v: number | null) => {
+    if (v == null || !Number.isFinite(v)) return '--'
+    return Math.abs(v) >= 1000 ? v.toFixed(2) : Math.abs(v) >= 1 ? v.toFixed(2) : v.toFixed(4)
+  }
+
+  let swingH1: number | null = null
+  let swingH2: number | null = null
+  let swingL1: number | null = null
+  let swingL2: number | null = null
+  let structBias = 'Mixed'
+
+  const breakUpIdx: number[] = []
+  const breakDownIdx: number[] = []
+  const swingHIdx: number[] = []
+  const swingHPrices: Array<number | null> = new Array(n).fill(null)
+  const swingLIdx: number[] = []
+  const swingLPrices: Array<number | null> = new Array(n).fill(null)
+
+  const longScores = new Array<number>(n).fill(0)
+  const shortScores = new Array<number>(n).fill(0)
+
+  let tSide = 0
+  let tStatus = 'NONE'
+  let tEntry: number | null = null
+  let tStop: number | null = null
+  let tT1: number | null = null
+  let tT2: number | null = null
+  let tBar = -1
+
+  const boxes: PineBoxOutput[] = []
+  const lines: PineLineOutput[] = []
+  const labels: PineLabelOutput[] = []
+  let activeRiskBox: PineBoxOutput | null = null
+  let activeRewardBox: PineBoxOutput | null = null
+  let activeT1Line: PineLineOutput | null = null
+
+  let lastRegime = 'Range'
+  let lastLongScore = 0
+  let lastShortScore = 0
+  let lastLongFactors = [0, 0, 0, 0, 0]
+  let lastShortFactors = [0, 0, 0, 0, 0]
+  let lastPattern = 'None'
+
+  const detectPattern = (i: number): string => {
+    if (i < 1) return 'None'
+    const b = bars[i]
+    const p = bars[i - 1]
+    const rng = b.high - b.low
+    if (rng <= 0) return 'Flat'
+    const body = Math.abs(b.close - b.open)
+    const up = b.high - Math.max(b.open, b.close)
+    const dn = Math.min(b.open, b.close) - b.low
+    const a = atrV[i] ?? 0
+    if (b.close > b.open && p.close < p.open && b.close >= p.open && b.open <= p.close) return 'Bull engulf'
+    if (b.close < b.open && p.close > p.open && b.open >= p.close && b.close <= p.open) return 'Bear engulf'
+    if (body / rng <= 0.1) return 'Doji'
+    if (dn >= 2 * body && up <= 0.15 * rng) return 'Hammer'
+    if (up >= 2 * body && dn <= 0.15 * rng) return 'Shooting star'
+    if (body / rng >= 0.9) return b.close > b.open ? 'Bull marubozu' : 'Bear marubozu'
+    if (b.high < p.high && b.low > p.low) return 'Inside bar'
+    if (b.high > p.high && b.low < p.low) return 'Outside bar'
+    if (a > 0 && rng >= 1.8 * a) return b.close > b.open ? 'Wide bull' : 'Wide bear'
+    return 'None'
+  }
+
+  for (let i = 0; i < n; i++) {
+    const b = bars[i]
+    const ef = emaF[i]
+    const em = emaM[i]
+    const es = emaS[i] ?? em ?? ef
+    const esPrev = (i >= slopeLen ? (emaS[i - slopeLen] ?? emaM[i - slopeLen]) : null)
+    const r = rsiV[i] ?? 50
+    const mh = macd.hist[i] ?? 0
+    const mhPrev = i > 0 ? (macd.hist[i - 1] ?? 0) : 0
+    const dp = diPlus[i] ?? 0
+    const dm = diMinus[i] ?? 0
+    const ax = adxV[i] ?? 0
+    const av = atrV[i] ?? (b.high - b.low)
+    const ap = atrPct[i] ?? 0
+    const va = volAvg[i] ?? 0
+    const relVol = va > 0 ? b.volume / va : 1
+
+    const trendUp = es != null && esPrev != null && b.close > es && es > esPrev && ax >= adxTrend
+    const trendDown = es != null && esPrev != null && b.close < es && es < esPrev && ax >= adxTrend
+    const highVol = ap >= highVolPct
+    const regimeCodeStr = highVol ? 'HIGH_VOLATILITY' : trendUp ? 'TREND_UP' : trendDown ? 'TREND_DOWN' : 'RANGE'
+    lastRegime = highVol ? 'High vol' : trendUp ? 'Trend up' : trendDown ? 'Trend down' : 'Range'
+
+    const bullBar = b.close > b.open
+    const bearBar = b.close < b.open
+
+    const lTrend = (ef != null && em != null && ef > em ? 7 : 0) + (em != null && es != null && em > es ? 7 : 0) + (ef != null && b.close > ef ? 6 : 0)
+    const sTrend = (ef != null && em != null && ef < em ? 7 : 0) + (em != null && es != null && em < es ? 7 : 0) + (ef != null && b.close < ef ? 6 : 0)
+    const lMom = (r > 50 ? (r >= rsiOB ? 4 : 10) : 0) + (mh > 0 ? 5 : 0) + (mh > mhPrev ? 5 : 0)
+    const sMom = (r < 50 ? (r <= rsiOS ? 4 : 10) : 0) + (mh < 0 ? 5 : 0) + (mh < mhPrev ? 5 : 0)
+    const lStr = (dp > dm ? 10 : 0) + (dp > dm && ax >= adxTrend ? 10 : 0)
+    const sStr = (dm > dp ? 10 : 0) + (dm > dp && ax >= adxTrend ? 10 : 0)
+    const lVol = bullBar && relVol >= 1.5 ? 20 : bullBar && relVol >= 1.0 ? 12 : bullBar ? 6 : 0
+    const sVol = bearBar && relVol >= 1.5 ? 20 : bearBar && relVol >= 1.0 ? 12 : bearBar ? 6 : 0
+    const lHtf = 10
+    const sHtf = 10
+
+    const lScore = lTrend + lMom + lStr + lVol + lHtf
+    const sScore = sTrend + sMom + sStr + sVol + sHtf
+    longScores[i] = lScore
+    shortScores[i] = sScore
+    lastLongScore = lScore
+    lastShortScore = sScore
+    lastLongFactors = [lTrend, lMom, lStr, lVol, lHtf]
+    lastShortFactors = [sTrend, sMom, sStr, sVol, sHtf]
+    lastPattern = detectPattern(i)
+
+    // Structure pivots & BOS
+    if (ph[i] != null) {
+      swingH2 = swingH1
+      swingH1 = ph[i]
+      const target = i - swingLen
+      if (target >= 0) {
+        swingHIdx.push(target)
+        swingHPrices[target] = ph[i]
+      }
+    }
+    if (pl[i] != null) {
+      swingL2 = swingL1
+      swingL1 = pl[i]
+      const target = i - swingLen
+      if (target >= 0) {
+        swingLIdx.push(target)
+        swingLPrices[target] = pl[i]
+      }
+    }
+    if (swingH1 != null && swingH2 != null && swingL1 != null && swingL2 != null) {
+      structBias = swingH1 > swingH2 && swingL1 > swingL2 ? 'Bullish' : swingH1 < swingH2 && swingL1 < swingL2 ? 'Bearish' : 'Mixed'
+    }
+    if (i > 0 && swingH1 != null && b.close > swingH1 && bars[i - 1].close <= swingH1) {
+      breakUpIdx.push(i)
+    }
+    if (i > 0 && swingL1 != null && b.close < swingL1 && bars[i - 1].close >= swingL1) {
+      breakDownIdx.push(i)
+    }
+
+    // Trade state machine (skip warmup bars)
+    if (i < 22) continue
+    const statusBefore = tStatus
+    if (tSide !== 0 && i > tBar && tStop != null && tT1 != null && tT2 != null) {
+      if (tSide === 1) {
+        if (b.low <= tStop) {
+          tStatus = tStatus === 'TARGET_1_HIT' ? 'STOPPED_AFTER_T1' : 'STOPPED'
+          tSide = 0
+        } else if (b.high >= tT2) {
+          tStatus = 'TARGET_2_HIT'
+          tSide = 0
+        } else if (b.high >= tT1 && tStatus === 'ACTIVE') {
+          tStatus = 'TARGET_1_HIT'
+        }
+      } else {
+        if (b.high >= tStop) {
+          tStatus = tStatus === 'TARGET_1_HIT' ? 'STOPPED_AFTER_T1' : 'STOPPED'
+          tSide = 0
+        } else if (b.low <= tT2) {
+          tStatus = 'TARGET_2_HIT'
+          tSide = 0
+        } else if (b.low <= tT1 && tStatus === 'ACTIVE') {
+          tStatus = 'TARGET_1_HIT'
+        }
+      }
+    }
+
+    const longCond = lScore >= scoreThreshold && longScores[i - 1] < scoreThreshold && regimeCodeStr !== 'TREND_DOWN' && !(blockHighVol && regimeCodeStr === 'HIGH_VOLATILITY')
+    const shortCond = sScore >= scoreThreshold && shortScores[i - 1] < scoreThreshold && regimeCodeStr !== 'TREND_UP' && !(blockHighVol && regimeCodeStr === 'HIGH_VOLATILITY')
+    const longSig = longCond && !shortCond
+    const shortSig = shortCond && !longCond
+
+    let openedLong = false
+    let openedShort = false
+    if (longSig && tSide !== 1 && av > 0) {
+      openedLong = true
+      tSide = 1
+      tEntry = b.close
+      tStop = b.close - stopAtr * av
+      const risk = tEntry - tStop
+      tT1 = tEntry + t1R * risk
+      tT2 = tEntry + t2R * risk
+      tBar = i
+      tStatus = 'ACTIVE'
+    } else if (shortSig && tSide !== -1 && av > 0) {
+      openedShort = true
+      tSide = -1
+      tEntry = b.close
+      tStop = b.close + stopAtr * av
+      const risk = tStop - tEntry
+      tT1 = tEntry - t1R * risk
+      tT2 = tEntry - t2R * risk
+      tBar = i
+      tStatus = 'ACTIVE'
+    }
+
+    const tradeUpdate = tStatus !== statusBefore && !openedLong && !openedShort
+
+    if (showMarkers && openedLong) {
+      labels.push({
+        index: i,
+        price: b.low,
+        text: `▲ LONG ${lScore}`,
+        bgColor: C_BULL,
+        textColor: '#0B0E14',
+        style: 'up',
+      })
+    }
+    if (showMarkers && openedShort) {
+      labels.push({
+        index: i,
+        price: b.high,
+        text: `▼ SHORT ${sScore}`,
+        bgColor: C_BEAR,
+        textColor: '#FFFFFF',
+        style: 'down',
+      })
+    }
+
+    if (showTrade) {
+      if ((openedLong || openedShort) && tEntry != null && tStop != null && tT1 != null && tT2 != null) {
+        const rTop = tSide === 1 ? tEntry : tStop
+        const rBot = tSide === 1 ? tStop : tEntry
+        const gTop = tSide === 1 ? tT2 : tEntry
+        const gBot = tSide === 1 ? tEntry : tT2
+        activeRiskBox = {
+          x1: i,
+          x2: i + 1,
+          top: rTop,
+          bottom: rBot,
+          bgColor: 'rgba(255, 82, 82, 0.16)',
+          borderColor: 'rgba(255, 82, 82, 0.48)',
+          text: 'RISK 1R',
+          textColor: 'rgba(255, 110, 110, 0.85)',
+        }
+        activeRewardBox = {
+          x1: i,
+          x2: i + 1,
+          top: gTop,
+          bottom: gBot,
+          bgColor: 'rgba(0, 230, 118, 0.14)',
+          borderColor: 'rgba(0, 230, 118, 0.45)',
+          text: `REWARD ${t2R.toFixed(0)}R`,
+          textColor: 'rgba(0, 230, 118, 0.85)',
+        }
+        activeT1Line = {
+          x1: i,
+          x2: i + 1,
+          y1: tT1,
+          y2: tT1,
+          color: 'rgba(0, 230, 118, 0.65)',
+          dashed: true,
+          width: 1,
+        }
+        boxes.push(activeRiskBox, activeRewardBox)
+        lines.push(activeT1Line)
+      } else if (tradeUpdate && tSide === 0) {
+        if (activeRiskBox) activeRiskBox.x2 = i
+        if (activeRewardBox) activeRewardBox.x2 = i
+        if (activeT1Line) activeT1Line.x2 = i
+      } else if (tSide !== 0) {
+        if (activeRiskBox) activeRiskBox.x2 = i + 1
+        if (activeRewardBox) activeRewardBox.x2 = i + 1
+        if (activeT1Line) activeT1Line.x2 = i + 1
+      }
+    }
+  }
+
+  // Last bar right-edge price tags for open trade
+  if (showTrade && tSide !== 0 && tEntry != null && tStop != null && tT1 != null && tT2 != null) {
+    if (activeRiskBox) activeRiskBox.x2 = n - 1
+    if (activeRewardBox) activeRewardBox.x2 = n - 1
+    if (activeT1Line) activeT1Line.x2 = n - 1
+    labels.push(
+      { index: n - 1, price: tStop, text: `STOP  ${fmtP(tStop)}`, bgColor: 'rgba(255, 82, 82, 0.92)', textColor: '#FFFFFF', style: 'right_tag' },
+      { index: n - 1, price: tEntry, text: `ENTRY  ${fmtP(tEntry)}`, bgColor: C_HEAD, textColor: C_TEXT, style: 'right_tag' },
+      { index: n - 1, price: tT1, text: `T1  ${fmtP(tT1)}`, bgColor: 'rgba(0, 230, 118, 0.65)', textColor: '#0B0E14', style: 'right_tag' },
+      { index: n - 1, price: tT2, text: `T2  ${fmtP(tT2)}`, bgColor: 'rgba(0, 230, 118, 0.92)', textColor: '#0B0E14', style: 'right_tag' },
+    )
+  }
+
+  const plots: PinePlotOutput[] = []
+  const fills: PineFillOutput[] = []
+  if (showEmas) {
+    plots.push(
+      { title: 'EMA fast', color: 'rgba(0, 229, 255, 0.90)', lineWidth: 1.2, values: emaF },
+      { title: 'EMA mid', color: 'rgba(255, 215, 64, 0.90)', lineWidth: 1.2, values: emaM },
+      { title: 'EMA slow glow', color: 'rgba(179, 136, 255, 0.18)', lineWidth: 7, values: emaS },
+      { title: 'EMA slow', color: C_PURPLE, lineWidth: 2, values: emaS },
+    )
+    fills.push({
+      title: 'EMA ribbon',
+      valuesA: emaF,
+      valuesB: emaM,
+      colors: emaF.map((v, i) => {
+        const m = emaM[i]
+        if (v == null || m == null) return null
+        return v > m ? 'rgba(0, 230, 118, 0.18)' : 'rgba(255, 82, 82, 0.18)'
+      }),
+    })
+  }
+  if (showLevels) {
+    plots.push(
+      { title: 'Prev day high', color: 'rgba(120, 123, 134, 0.55)', lineWidth: 1.4, style: 'circles', values: pdh },
+      { title: 'Prev day low', color: 'rgba(120, 123, 134, 0.55)', lineWidth: 1.4, style: 'circles', values: pdl },
+      { title: 'VWAP', color: 'rgba(255, 255, 255, 0.38)', lineWidth: 1, values: vwapV },
+    )
+  }
+
+  const shapes: PineShapeOutput[] = []
+  if (showStructure) {
+    shapes.push(
+      { title: 'Swing high', location: 'absolute', shapeStyle: 'circle', color: 'rgba(255, 82, 82, 0.75)', text: '', indices: swingHIdx, prices: swingHPrices },
+      { title: 'Swing low', location: 'absolute', shapeStyle: 'circle', color: 'rgba(0, 230, 118, 0.75)', text: '', indices: swingLIdx, prices: swingLPrices },
+      { title: 'Break up', location: 'belowbar', shapeStyle: 'triangle', color: 'rgba(0, 230, 118, 0.80)', text: 'BOS', indices: breakUpIdx },
+      { title: 'Break down', location: 'abovebar', shapeStyle: 'triangle', color: 'rgba(255, 82, 82, 0.80)', text: 'BOS', indices: breakDownIdx },
+    )
+  }
+
+  // Build top-right TradingView AI AGENT LENS HUD Table
+  let hud: PineHudTable | undefined
+  if (showPanel) {
+    const isLongLead = lastLongScore >= lastShortScore
+    const leadScore = isLongLead ? lastLongScore : lastShortScore
+    const leadSide = tSide === 1 ? 'LONG' : tSide === -1 ? 'SHORT' : isLongLead ? 'LONG' : 'SHORT'
+    const bannerBg =
+      leadSide === 'LONG' && (tSide === 1 || leadScore >= 55)
+        ? C_BULL
+        : leadSide === 'SHORT' && (tSide === -1 || leadScore >= 55)
+          ? C_BEAR
+          : '#334155'
+    const bannerTextColor = bannerBg === C_BULL ? '#0B0E14' : '#FFFFFF'
+    const alignedFactors = (leadSide === 'LONG' ? lastLongFactors : lastShortFactors).filter(v => v >= 12).length
+    const lastClose = bars[n - 1].close
+    let openPnlStr = '--'
+    let openPnlCol = C_TEXT
+    if (tSide !== 0 && tEntry != null && tStop != null) {
+      const risk = Math.abs(tEntry - tStop)
+      if (risk > 0) {
+        const rPnl = ((lastClose - tEntry) * tSide) / risk
+        openPnlStr = `${rPnl >= 0 ? '+' : ''}${rPnl.toFixed(2)}R`
+        openPnlCol = rPnl >= 0 ? C_BULL : C_BEAR
+      }
+    }
+    const lastRsi = Math.round(rsiV[n - 1] ?? 50)
+    const lastAdx = Math.round(adxV[n - 1] ?? 0)
+    hud = {
+      headerLeft: 'AI AGENT LENS',
+      headerRight: `${meta?.symbol || ''}  ${(meta?.interval || '').toUpperCase()}`.trim(),
+      bannerText: `${leadSide}   ${leadScore}`,
+      bannerSub: tSide !== 0 ? 'Setup active' : leadScore >= scoreThreshold ? 'Threshold met' : 'Monitoring',
+      bannerBg,
+      bannerTextColor,
+      rows: [
+        {
+          label: 'Regime',
+          value: lastRegime,
+          valueColor: lastRegime === 'Trend up' ? C_BULL : lastRegime === 'Trend down' ? C_BEAR : C_WARN,
+        },
+        { label: 'Long / Short', value: `${lastLongScore} / ${lastShortScore}` },
+        { label: 'Confluence', value: `${alignedFactors} of 5 aligned` },
+        { label: 'Entry', value: tSide !== 0 ? fmtP(tEntry) : '--' },
+        { label: 'Stop', value: tSide !== 0 ? fmtP(tStop) : '--', valueColor: tSide !== 0 ? C_BEAR : C_NEUT },
+        {
+          label: 'Targets',
+          value: tSide !== 0 ? `${fmtP(tT1)} / ${fmtP(tT2)}` : '--',
+          valueColor: tSide !== 0 ? C_BULL : C_NEUT,
+        },
+        { label: 'Open P&L', value: openPnlStr, valueColor: openPnlCol },
+        { label: 'Context', value: `HTF n/a · RSI ${lastRsi} · ADX ${lastAdx}` },
+        { label: 'Candle', value: lastPattern, valueColor: lastPattern !== 'None' ? C_BEAR : C_NEUT },
+        {
+          label: 'Structure',
+          value: structBias,
+          valueColor: structBias === 'Bullish' ? C_BULL : structBias === 'Bearish' ? C_BEAR : C_NEUT,
+        },
+      ],
+    }
+  }
+
+  return {
+    scriptId: script.id,
+    title: 'AI Agent Lens',
+    overlay: true,
+    plots,
+    fills,
+    boxes,
+    lines,
+    labels,
+    hud,
+    hlines: [],
+    shapes,
+  }
+}
+
+export function evaluatePineScript(
+  script: PineScriptItem,
+  bars: OhlcvBar[],
+  meta?: PineEvalMeta,
+): PineEvalResult {
+  if (bars.length > 0 && /AI Agent Lens|ai-agent-lens/i.test(script.code)) {
+    return evaluateAiAgentLens(script, bars, meta)
+  }
   const n = bars.length
   let title = script.name
   let overlay = true
   const plots: PinePlotOutput[] = []
+  const fills: PineFillOutput[] = []
+  const plotEnv: Record<string, Array<number | null>> = {}
   const hlines: PineHlineOutput[] = []
   const shapes: PineShapeOutput[] = []
   const warnings: string[] = []
@@ -944,20 +1486,51 @@ export function evaluatePineScript(script: PineScriptItem, bars: OhlcvBar[]): Pi
     return out
   }
 
-  const handlePlotCall = (argStr: string) => {
+  const handlePlotCall = (argStr: string, assignVar?: string) => {
     const { pos, named } = parseNamedArgs(argStr)
     const disp = (named.display || '').toLowerCase()
     // Respect display.data_window and display.none so non-price metrics don't distort price scale
     if (disp.includes('data_window') || disp.includes('none')) return
     if (!pos[0]) return
     const values = evalExpr(pos[0])
+    if (assignVar) plotEnv[assignVar] = values
     const rawTitle = (named.title || pos[1] || `Plot ${plots.length + 1}`).replace(/^['"]|['"]$/g, '')
+    const styleRaw = (named.style || '').toLowerCase()
     plots.push({
       title: rawTitle,
       color: resolveColor(named.color ?? pos[2], colorEnv, '#38BDF8'),
-      lineWidth: Math.min(4, Math.max(0.8, evalScalar(named.linewidth ?? pos[3], 1.5))),
+      lineWidth: Math.min(7, Math.max(0.8, evalScalar(named.linewidth ?? pos[3], 1.5))),
+      style: styleRaw.includes('circle') ? 'circles' : 'line',
       values,
     })
+  }
+
+  const handleFillCall = (argStr: string) => {
+    const { pos, named } = parseNamedArgs(argStr)
+    const a = plotEnv[pos[0]?.trim()]
+    const b = plotEnv[pos[1]?.trim()]
+    if (!a || !b) return
+    const colRaw = named.color ?? pos[2] ?? ''
+    const tern = colRaw.match(/^(.+?)\?(.+?):(.+)$/)
+    if (tern) {
+      const cond = evalExpr(tern[1])
+      const c1 = resolveColor(tern[2], colorEnv, 'rgba(0, 230, 118, 0.18)')
+      const c2 = resolveColor(tern[3], colorEnv, 'rgba(255, 82, 82, 0.18)')
+      fills.push({
+        title: (named.title || '').replace(/^['"]|['"]$/g, ''),
+        valuesA: a,
+        valuesB: b,
+        colors: cond.map(v => (v != null && v !== 0 ? c1 : c2)),
+      })
+    } else {
+      const c = resolveColor(colRaw, colorEnv, 'rgba(56, 189, 248, 0.15)')
+      fills.push({
+        title: (named.title || '').replace(/^['"]|['"]$/g, ''),
+        valuesA: a,
+        valuesB: b,
+        colors: new Array(n).fill(c),
+      })
+    }
   }
 
   const handleHlineCall = (argStr: string) => {
@@ -1052,6 +1625,11 @@ export function evaluatePineScript(script: PineScriptItem, bars: OhlcvBar[]): Pi
         try { handleHlineCall(hlineMatch[1]) } catch (e) { skippedCount++; firstError ??= String((e as Error).message) }
         continue
       }
+      const fillMatch = line.match(/^fill\((.*)\)$/)
+      if (fillMatch) {
+        try { handleFillCall(fillMatch[1]) } catch { skippedCount++ }
+        continue
+      }
       const shapeMatch = line.match(/^plotshape\((.*)\)$/)
       if (shapeMatch) {
         try { handlePlotshapeCall(shapeMatch[1]) } catch (e) { skippedCount++; firstError ??= String((e as Error).message) }
@@ -1090,7 +1668,7 @@ export function evaluatePineScript(script: PineScriptItem, bars: OhlcvBar[]): Pi
         // Variable-assigned plot/hline/plotshape (e.g. `pFast = plot(...)`)
         const rhsPlot = rhs.match(/^plot\((.*)\)$/)
         if (rhsPlot) {
-          try { handlePlotCall(rhsPlot[1]) } catch (e) { skippedCount++; firstError ??= String((e as Error).message) }
+          try { handlePlotCall(rhsPlot[1], varName) } catch (e) { skippedCount++; firstError ??= String((e as Error).message) }
           continue
         }
         const rhsHline = rhs.match(/^hline\((.*)\)$/)
@@ -1173,6 +1751,7 @@ export function evaluatePineScript(script: PineScriptItem, bars: OhlcvBar[]): Pi
     title,
     overlay,
     plots,
+    fills: fills.length > 0 ? fills : undefined,
     hlines,
     shapes,
     warnings: warnings.length > 0 ? warnings : undefined,

@@ -229,6 +229,16 @@ export function TrendKlineCanvas({
       minP = Math.min(minP, activePlan.stopLoss, activePlan.tp2, activePlan.entryLow)
       maxP = Math.max(maxP, activePlan.stopLoss, activePlan.tp2, activePlan.entryHigh)
     }
+    for (const pine of pineOverlays) {
+      if (pine.boxes) {
+        for (const bx of pine.boxes) {
+          if (bx.x2 >= start && bx.x1 <= end) {
+            if (Number.isFinite(bx.top)) maxP = Math.max(maxP, bx.top)
+            if (Number.isFinite(bx.bottom)) minP = Math.min(minP, bx.bottom)
+          }
+        }
+      }
+    }
     if (!Number.isFinite(minP) || !Number.isFinite(maxP) || minP === maxP) {
       minP = 0
       maxP = 100
@@ -246,7 +256,7 @@ export function TrendKlineCanvas({
       maxP - ((y - layout.mainRect.y) / Math.max(layout.mainRect.h, 1)) * (maxP - minP)
 
     return { start, end, count, minP, maxP, stepX, indexToX, xToIndex, priceToY, yToPrice }
-  }, [bars, view, layout, indicators.tradePlan, activePlan])
+  }, [bars, view, layout, indicators.tradePlan, activePlan, pineOverlays])
 
   // Render Canvas
   useEffect(() => {
@@ -477,11 +487,112 @@ export function TrendKlineCanvas({
       ctx.restore()
     }
 
-    // 7. Pine Script Main Overlays
+    // 7. Pine Script Main Overlays (Fills, Boxes, Lines, Plots, Shapes, Setup Labels & Right Tags)
+    const hasPineTradeBoxes = pineOverlays.some(p => (p.boxes?.length ?? 0) > 0)
     for (const pine of pineOverlays) {
-      for (const pl of pine.plots) {
-        drawMainLine(pl.values, pl.color, pl.lineWidth)
+      // 7a. Fills (e.g., EMA ribbon dynamic bull/bear cloud)
+      if (pine.fills && pine.fills.length > 0) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
+        ctx.clip()
+        for (const fl of pine.fills) {
+          for (let i = Math.max(start + 1, 1); i <= end; i++) {
+            const a0 = fl.valuesA[i - 1]
+            const a1 = fl.valuesA[i]
+            const b0 = fl.valuesB[i - 1]
+            const b1 = fl.valuesB[i]
+            const col = fl.colors[i]
+            if (a0 == null || a1 == null || b0 == null || b1 == null || !col) continue
+            ctx.fillStyle = col
+            ctx.beginPath()
+            ctx.moveTo(indexToX(i - 1), priceToY(a0))
+            ctx.lineTo(indexToX(i), priceToY(a1))
+            ctx.lineTo(indexToX(i), priceToY(b1))
+            ctx.lineTo(indexToX(i - 1), priceToY(b0))
+            ctx.closePath()
+            ctx.fill()
+          }
+        }
+        ctx.restore()
       }
+
+      // 7b. Position Boxes (RISK 1R / REWARD 3R) & Dashed Target Lines
+      if (pine.boxes && pine.boxes.length > 0) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
+        ctx.clip()
+        for (const bx of pine.boxes) {
+          if (bx.x2 < start || bx.x1 > end) continue
+          const x1 = Math.max(mainRect.x, indexToX(bx.x1))
+          const x2 = Math.min(mainRect.x + mainRect.w, indexToX(Math.min(end, bx.x2)) + Math.max(4, stepX * 0.45))
+          const yTop = priceToY(bx.top)
+          const yBot = priceToY(bx.bottom)
+          const rw = Math.max(4, x2 - x1)
+          const rh = Math.max(2, yBot - yTop)
+          ctx.fillStyle = bx.bgColor
+          ctx.fillRect(x1, yTop, rw, rh)
+          ctx.strokeStyle = bx.borderColor
+          ctx.lineWidth = 1
+          ctx.strokeRect(x1, yTop, rw, rh)
+          if (bx.text && rw > 26 && rh > 12) {
+            ctx.fillStyle = bx.textColor || '#E0E3EB'
+            ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(bx.text, x1 + 4, yTop + rh / 2)
+            ctx.textBaseline = 'alphabetic'
+          }
+        }
+        ctx.restore()
+      }
+
+      if (pine.lines && pine.lines.length > 0) {
+        ctx.save()
+        ctx.beginPath()
+        ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
+        ctx.clip()
+        for (const ln of pine.lines) {
+          if (ln.x2 < start || ln.x1 > end) continue
+          const x1 = Math.max(mainRect.x, indexToX(ln.x1))
+          const x2 = Math.min(mainRect.x + mainRect.w, indexToX(Math.min(end, ln.x2)) + Math.max(4, stepX * 0.45))
+          ctx.strokeStyle = ln.color
+          ctx.lineWidth = ln.width ?? 1
+          if (ln.dashed) ctx.setLineDash([4, 4])
+          else ctx.setLineDash([])
+          ctx.beginPath()
+          ctx.moveTo(x1, priceToY(ln.y1))
+          ctx.lineTo(x2, priceToY(ln.y2))
+          ctx.stroke()
+        }
+        ctx.setLineDash([])
+        ctx.restore()
+      }
+
+      // 7c. Plots (lines or circles)
+      for (const pl of pine.plots) {
+        if (pl.style === 'circles') {
+          ctx.save()
+          ctx.beginPath()
+          ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
+          ctx.clip()
+          ctx.fillStyle = pl.color
+          const rad = Math.max(1.2, Math.min(2.2, pl.lineWidth))
+          for (let i = start; i <= end; i++) {
+            const v = pl.values[i]
+            if (v == null || !Number.isFinite(v)) continue
+            ctx.beginPath()
+            ctx.arc(indexToX(i), priceToY(v), rad, 0, Math.PI * 2)
+            ctx.fill()
+          }
+          ctx.restore()
+        } else {
+          drawMainLine(pl.values, pl.color, pl.lineWidth)
+        }
+      }
+
+      // 7d. Hlines
       for (const hl of pine.hlines) {
         const y = priceToY(hl.price)
         if (y >= mainRect.y && y <= mainRect.y + mainRect.h) {
@@ -495,26 +606,116 @@ export function TrendKlineCanvas({
           ctx.restore()
         }
       }
+
+      // 7e. Shapes (subtle circle dots for pivots, mini triangles + BOS for breaks)
       for (const sh of pine.shapes) {
         ctx.save()
-        ctx.font = 'bold 10px Inter, sans-serif'
-        ctx.textAlign = 'center'
+        ctx.beginPath()
+        ctx.rect(mainRect.x, mainRect.y, mainRect.w, mainRect.h)
+        ctx.clip()
         ctx.fillStyle = sh.color
-        for (const idx of sh.indices) {
-          if (idx < start || idx > end) continue
-          const x = indexToX(idx)
-          const y =
-            sh.location === 'belowbar'
-              ? priceToY(bars[idx].low) + 14
-              : priceToY(bars[idx].high) - 8
-          ctx.fillText(sh.text, x, y)
+        if (sh.shapeStyle === 'circle') {
+          for (const idx of sh.indices) {
+            if (idx < start || idx > end) continue
+            const x = indexToX(idx)
+            const pVal = sh.prices?.[idx] ?? (sh.location === 'belowbar' ? bars[idx].low : bars[idx].high)
+            const y = priceToY(pVal)
+            ctx.beginPath()
+            ctx.arc(x, y, 3, 0, Math.PI * 2)
+            ctx.fill()
+          }
+        } else {
+          ctx.font = 'bold 9.5px Inter, sans-serif'
+          ctx.textAlign = 'center'
+          for (const idx of sh.indices) {
+            if (idx < start || idx > end) continue
+            const x = indexToX(idx)
+            const isBelow = sh.location === 'belowbar'
+            const baseY = isBelow ? priceToY(bars[idx].low) + 8 : priceToY(bars[idx].high) - 8
+            ctx.beginPath()
+            if (isBelow) {
+              ctx.moveTo(x, baseY - 3)
+              ctx.lineTo(x - 3.5, baseY + 3)
+              ctx.lineTo(x + 3.5, baseY + 3)
+            } else {
+              ctx.moveTo(x, baseY + 3)
+              ctx.lineTo(x - 3.5, baseY - 3)
+              ctx.lineTo(x + 3.5, baseY - 3)
+            }
+            ctx.closePath()
+            ctx.fill()
+            if (sh.text && sh.text !== '▲' && sh.text !== '▼') {
+              ctx.fillText(sh.text, x, isBelow ? baseY + 13 : baseY - 6)
+            }
+          }
+        }
+        ctx.restore()
+      }
+
+      // 7f. Setup Pill Labels (▲ LONG 77 / ▼ SHORT 75) & Right-Edge Price Tags (STOP / ENTRY / T1 / T2)
+      if (pine.labels && pine.labels.length > 0) {
+        ctx.save()
+        for (const lb of pine.labels) {
+          if (lb.style === 'right_tag') {
+            const y = priceToY(lb.price)
+            if (y < mainRect.y - 4 || y > mainRect.y + mainRect.h + 4) continue
+            ctx.font = 'bold 9.5px "JetBrains Mono", monospace'
+            const tw = ctx.measureText(lb.text).width
+            const pw = Math.min(layout.padRight - 4, tw + 10)
+            const ph = 18
+            const px = mainRect.x + mainRect.w + 3
+            const py = Math.max(mainRect.y, Math.min(mainRect.y + mainRect.h - ph, y - ph / 2))
+            ctx.fillStyle = lb.bgColor
+            ctx.beginPath()
+            ctx.roundRect(px, py, pw, ph, 3)
+            ctx.fill()
+            ctx.fillStyle = lb.textColor
+            ctx.textAlign = 'left'
+            ctx.textBaseline = 'middle'
+            ctx.fillText(lb.text, px + 5, py + ph / 2)
+            ctx.textBaseline = 'alphabetic'
+            continue
+          }
+          if (lb.index < start || lb.index > end) continue
+          const x = indexToX(lb.index)
+          const isUp = lb.style === 'up'
+          const anchorY = isUp ? priceToY(lb.price) + 12 : priceToY(lb.price) - 12
+          ctx.font = 'bold 10px Inter, "JetBrains Mono", sans-serif'
+          const tw = ctx.measureText(lb.text).width
+          const pw = tw + 12
+          const ph = 20
+          const px = Math.max(mainRect.x + 2, Math.min(mainRect.x + mainRect.w - pw - 2, x - pw / 2))
+          const py = isUp ? anchorY : anchorY - ph
+          if (py < mainRect.y - 4 || py + ph > mainRect.y + mainRect.h + 4) continue
+          ctx.fillStyle = lb.bgColor
+          ctx.beginPath()
+          ctx.roundRect(px, py, pw, ph, 4)
+          ctx.fill()
+          // Small pointer triangle
+          ctx.beginPath()
+          if (isUp) {
+            ctx.moveTo(x, py - 4)
+            ctx.lineTo(x - 4, py)
+            ctx.lineTo(x + 4, py)
+          } else {
+            ctx.moveTo(x, py + ph + 4)
+            ctx.lineTo(x - 4, py + ph)
+            ctx.lineTo(x + 4, py + ph)
+          }
+          ctx.closePath()
+          ctx.fill()
+          ctx.fillStyle = lb.textColor
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText(lb.text, px + pw / 2, py + ph / 2)
+          ctx.textBaseline = 'alphabetic'
         }
         ctx.restore()
       }
     }
 
     // 8. Actionable Trade Plan Right-Margin Boxes (Entry Zone / Stop Loss / TP1 / TP2)
-    if (indicators.tradePlan && activePlan) {
+    if (indicators.tradePlan && activePlan && !hasPineTradeBoxes) {
       const boxX = mainRect.x + mainRect.w + 4
       const boxW = layout.padRight - 8
       const lineStartX = Math.max(mainRect.x, indexToX(Math.max(start, end - 26)))
@@ -996,6 +1197,41 @@ export function TrendKlineCanvas({
         className="block h-full w-full"
         style={{ cursor: drawingTool === 'pointer' ? 'crosshair' : 'cell' }}
       />
+      {pineOverlays.map(p =>
+        p.hud ? (
+          <div
+            key={`${p.scriptId}-hud`}
+            className="pointer-events-none absolute right-[104px] top-3 z-10 w-[238px] overflow-hidden rounded-lg border border-white/15 shadow-2xl backdrop-blur-md" style={{ backgroundColor: "rgba(11, 14, 20, 0.94)" }}
+          >
+            <div className="flex items-center justify-between bg-[#161B26] px-2.5 py-1.5 text-[10px] font-semibold tracking-wide text-[#94A3B8]">
+              <span>{p.hud.headerLeft}</span>
+              <span className="font-mono text-[#CBD5E1]">{p.hud.headerRight}</span>
+            </div>
+            <div
+              className="px-2.5 py-2 text-center font-mono text-base font-extrabold tracking-wide"
+              style={{ backgroundColor: p.hud.bannerBg, color: p.hud.bannerTextColor }}
+            >
+              {p.hud.bannerText}
+            </div>
+            <div className="border-b border-white/10 bg-[#121621] py-1 text-center text-[10px] text-[#94A3B8]">
+              {p.hud.bannerSub}
+            </div>
+            <div className="divide-y divide-white/[0.06] px-2.5 py-1 text-[10.5px]">
+              {p.hud.rows.map(row => (
+                <div key={row.label} className="flex items-center justify-between gap-2 py-1">
+                  <span className="text-[#8B949E]">{row.label}</span>
+                  <span
+                    className="truncate font-mono font-medium"
+                    style={{ color: row.valueColor || '#E0E3EB' }}
+                  >
+                    {row.value}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null,
+      )}
       {drawingTool !== 'pointer' && (
         <div className="pointer-events-none absolute left-3 top-8 rounded-md border border-sky-400/40 bg-base/90 px-2.5 py-1 text-[11px] text-sky-300">
           画线模式：{drawingTool}（已点 {draftPoints.length} 处 · 按 Esc 退出）

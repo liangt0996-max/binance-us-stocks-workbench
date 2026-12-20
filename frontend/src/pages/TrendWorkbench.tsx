@@ -209,14 +209,14 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const pineResults = useMemo(() => {
     return pineScripts
       .filter(s => s.enabled)
-      .map(s => evaluatePineScript(s, displayBars))
-  }, [pineScripts, displayBars])
+      .map(s => evaluatePineScript(s, displayBars, { symbol, interval }))
+  }, [pineScripts, displayBars, symbol, interval])
 
   const editingPine = pineScripts.find(s => s.id === editingPineId) ?? pineScripts[0] ?? null
   const editingPinePreview = useMemo(() => {
     if (!editingPine) return null
-    return evaluatePineScript(editingPine, displayBars)
-  }, [editingPine, displayBars])
+    return evaluatePineScript(editingPine, displayBars, { symbol, interval })
+  }, [editingPine, displayBars, symbol, interval])
 
   const lastBar = displayBars[displayBars.length - 1]
   const prevBar = displayBars[displayBars.length - 2]
