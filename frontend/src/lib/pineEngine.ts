@@ -195,6 +195,24 @@ hline(0, title="零轴", color=#6B7280)
 hline(5, title="超买+5%", color=#F6465D)
 hline(-5, title="超卖-5%", color=#00C27A)`,
   },
+  {
+    id: 'pine-adaptive-rsi-div',
+    name: '自适应RSI区域 + 背离 (RS背离 · 副图)',
+    enabled: false,
+    code: "//@version=6\nindicator(title = \"我的自适应RSI区域 + 背离\", shorttitle = \"RS背离\", format = format.price, precision = 2, max_lines_count = 500, max_labels_count = 500)\n\n// 1. 自适应 RSI 设置\nrsiGroup = \"01. 自适应 RSI 设置\"\nLength = input.int(14, minval = 2, title = \"RSI长度\", group = rsiGroup)\nRSIType = input.string(\"蜡烛\", \"RSI显示方式\", options = [\"线\", \"柱\", \"蜡烛\"], group = rsiGroup)\ncolor_RSI = input.color(color.gray, \"RSI基础颜色\", group = rsiGroup)\n\n// 2. 区域与颜色设置\nzoneGroup = \"02. 区域与颜色设置\"\nSupRes = input.bool(true, \"显示支撑 / 阻力区域\", group = zoneGroup)\ncolor_SR = input.color(color.new(color.gray, 50), \"支撑 / 阻力区域颜色\", group = zoneGroup)\nOO = input.bool(true, \"显示超卖 / 超买区域\", group = zoneGroup)\ncolor_R = input.color(#D92323, \"超卖区域颜色\", group = zoneGroup)\ncolor_G = input.color(#33A645, \"超买区域颜色\", group = zoneGroup)\nOO_coloring = input.bool(true, \"RSI进入极值区时变色\", group = zoneGroup)\ncolor_GI = input.color(#33E643, \"RSI超卖颜色\", group = zoneGroup)\ncolor_RI = input.color(#F22738, \"RSI超买颜色\", group = zoneGroup)\n\n// 3. Logit RSI 平滑设置\nsmoothing_group = \"03. RSI平滑设置\"\nrsiSourceInput = input.string(\"收盘价\", \"RSI平滑输入源\", options = [\"收盘价\", \"(高 + 低) / 2\", \"(高 + 低 + 收) / 3\", \"(高 + 低 + 收 + 收) / 4\"], group = smoothing_group)\nmaTypeInput = input.string(\"无\", \"均线类型\", options = [\"无\", \"SMA\", \"SMA + 布林带\", \"EMA\", \"SMMA (RMA)\", \"WMA\", \"VWMA\"], group = smoothing_group)\nmaLengthInput = input.int(21, \"均线长度\", minval = 1, group = smoothing_group)\ncolor_LMA = input.color(#F2BD1D, \"均线颜色\", group = smoothing_group)\nbbMultInput = input.float(2.0, \"布林带标准差倍数\", minval = 0, maxval = 10, step = 0.1, group = smoothing_group)\ncolor_LBB = input.color(#F27405, \"布林带颜色\", group = smoothing_group)\n\n// 4. 背离与买卖点设置\ndivGroup = \"04. 背离与买卖点设置\"\nshowDivLines = input.bool(true, \"显示背离连线\", group = divGroup)\nshowSignals = input.bool(true, \"显示买卖点标签\", group = divGroup)\npivotLeft = input.int(5, \"左侧拐点确认K数\", minval = 1, group = divGroup)\npivotRight = input.int(5, \"右侧拐点确认K数\", minval = 1, group = divGroup)\ndivRsiSource = input.string(\"RSI影线\", \"背离RSI来源\", options = [\"RSI收盘\", \"RSI影线\"], group = divGroup)\nsignalFilter = input.string(\"支撑 / 阻力过滤\", \"买卖点过滤方式\", options = [\"不过滤\", \"支撑 / 阻力过滤\", \"超买 / 超卖过滤\"], group = divGroup)\nmaxPivotGap = input.int(80, \"两个拐点最大间隔K数\", minval = 5, group = divGroup)\nbullDivColor = input.color(color.lime, \"底背离颜色\", group = divGroup)\nbearDivColor = input.color(color.red, \"顶背离颜色\", group = divGroup)\nbuyText = input.string(\"买\", \"买点文字\", group = divGroup)\nsellText = input.string(\"卖\", \"卖点文字\", group = divGroup)",
+  },
+  {
+    id: 'pine-apirine-slow-rsi',
+    name: 'Apirine Slow RSI [LazyBear] + 背离 (副图)',
+    enabled: false,
+    code: "//@version=6\nindicator(\n    \"Apirine Slow RSI [LazyBear] + OB/OS + Divergence\",\n    shorttitle=\"ASRSI_LB_DIV\",\n    overlay=false,\n    precision=3,\n    max_lines_count=500,\n    max_labels_count=500\n)\n\ngroupRsi = \"1. Slow RSI 参数\"\nperiods = input.int(\n    6,\n    title=\"Smoothing\",\n    group=groupRsi\n)\nsmooth = input.int(14, title=\"RSI Length\", group=groupRsi)\nobLevel = input.float(67.07, title=\"Overbought\", group=groupRsi)\nosLevel = input.float(32.93, title=\"Oversold\", group=groupRsi)\npivotL = input.int(5, title=\"Pivot Left\", group=groupRsi)\npivotR = input.int(5, title=\"Pivot Right\", group=groupRsi)\n\n// Custom LazyBear Wilder's smoothing function (recursive var + nz)\nr_wsma(x, y) =>\n    var float out = na\n    out := na(out[1]) ? ta.sma(x, y) : (out[1] * (y - 1) + x) / y\n    out\n\nr1 = ta.ema(close, periods)\nr2 = close > r1 ? close - r1 : 0.0\nr3 = close < r1 ? r1 - close : 0.0\nr4 = r_wsma(r2, smooth)\nr5 = r_wsma(r3, smooth)\nrr = r5 == 0 ? 100.0 : 100.0 - (100.0 / (1.0 + (r4 / r5)))\n\nsrsiColor = rr >= obLevel ? #F23645 : rr <= osLevel ? #00E676 : #38BDF8\n\nhOb = hline(obLevel, title=\"OB\", color=color.new(#F23645, 40))\nhMid = hline(50.0, title=\"Mid\", color=color.new(color.gray, 60))\nhOs = hline(osLevel, title=\"OS\", color=color.new(#00E676, 40))\nfill(hOb, hOs, color=color.new(#38BDF8, 92))\n\nplot(rr, title=\"Slow RSI\", color=srsiColor, linewidth=2)\n\n// Regular Divergence with var state machine + line.new + label.new\npl = ta.pivotlow(low, pivotL, pivotR)\nph = ta.pivothigh(high, pivotL, pivotR)\n\nvar float prevLowP = na\nvar float prevLowR = na\nvar int prevLowBar = na\n\nvar float prevHighP = na\nvar float prevHighR = na\nvar int prevHighBar = na\n\nif not na(pl)\n    cBar = bar_index - pivotR\n    cRsi = rr[pivotR]\n    if not na(prevLowBar) and cBar - prevLowBar <= 80 and pl < prevLowP and cRsi > prevLowR and cRsi <= 45\n        line.new(x1=prevLowBar, y1=prevLowR, x2=cBar, y2=cRsi, color=#00E676, width=2)\n        label.new(x=cBar, y=cRsi, text=\"底背离\", style=label.style_label_up, color=#00E676, textcolor=color.black)\n    prevLowP := pl\n    prevLowR := cRsi\n    prevLowBar := cBar\n\nif not na(ph)\n    cBar = bar_index - pivotR\n    cRsi = rr[pivotR]\n    if not na(prevHighBar) and cBar - prevHighBar <= 80 and ph > prevHighP and cRsi < prevHighR and cRsi >= 55\n        line.new(x1=prevHighBar, y1=prevHighR, x2=cBar, y2=cRsi, color=#F23645, width=2)\n        label.new(x=cBar, y=cRsi, text=\"顶背离\", style=label.style_label_down, color=#F23645, textcolor=color.white)\n    prevHighP := ph\n    prevHighR := cRsi\n    prevHighBar := cBar",
+  },
+  {
+    id: 'pine-ai-agent-lens',
+    name: 'AI Agent Lens (主图信号 + HUD)',
+    enabled: false,
+    code: "//@version=6\n// AI Agent Lens: a TradingView indicator built for AI agents.\nindicator(\"AI Agent Lens\", shorttitle = \"AI Lens\", overlay = true)\n\nemaFastLen = input.int(20, \"EMA fast\")\nemaSlowLen = input.int(50, \"EMA slow\")\nemaTrendLen = input.int(200, \"EMA trend\")\nrsiLen = input.int(14, \"RSI length\")\nadxLen = input.int(14, \"ADX length\")\natrLen = input.int(14, \"ATR length\")\nswingLen = input.int(5, \"Swing length\")\nminScore = input.int(65, \"Min setup score\")\nstopMult = input.float(1.5, \"Stop ATR mult\")\nt1R = input.float(1.5, \"Target 1 R\")\nt2R = input.float(3.0, \"Target 2 R\")\nshowEmas = input.bool(true, \"Show EMAs\")\nshowVwap = input.bool(true, \"Show VWAP\")\nshowLevels = input.bool(true, \"Show Prev Day H/L\")\nshowStructure = input.bool(true, \"Show Swings & BOS\")\nshowSetups = input.bool(true, \"Show Setup Badges\")\nshowTradeMap = input.bool(true, \"Show Risk/Reward Boxes\")\nshowHud = input.bool(true, \"Show HUD Table\")",
+  },
 ]
 
 export function loadPineScripts(): PineScriptItem[] {
@@ -202,7 +220,11 @@ export function loadPineScripts(): PineScriptItem[] {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return DEFAULT_PINE_SCRIPTS
     const parsed = JSON.parse(raw)
-    if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      const existingIds = new Set(parsed.map((x: PineScriptItem) => x.id))
+      const missingDefaults = DEFAULT_PINE_SCRIPTS.filter(d => !existingIds.has(d.id))
+      return missingDefaults.length > 0 ? [...parsed, ...missingDefaults] : parsed
+    }
   } catch {
     // ignore
   }
