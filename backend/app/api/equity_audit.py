@@ -1380,13 +1380,7 @@ def equity_audit_events_config(req: EventConfigRequest) -> dict[str, Any]:
         patch["enabled"] = req.enabled
     if req.jin10_api_key is not None and req.jin10_api_key != "__KEEP__":
         patch["jin10_api_key"] = req.jin10_api_key
-    saved = event_save_config(Path(_app_settings.data_dir), patch)
-    return {
-        "channels": saved["channels"],
-        "max_daily_calls": saved["max_daily_calls"],
-        "enabled": saved["enabled"],
-        "jin10_configured": bool(saved.get("jin10_api_key")),
-    }
+    return event_save_config(Path(_app_settings.data_dir), patch)
 
 
 async def _execute_event_job(job_id: str, req: EventRunRequest) -> None:

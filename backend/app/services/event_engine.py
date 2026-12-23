@@ -577,14 +577,17 @@ def _fetch_jin10_mcp_sync(api_key: str) -> dict[str, Any]:
             "params": {"name": name, "arguments": {}},
         }).encode("utf-8")
         req = urllib.request.Request(JIN10_MCP_URL, data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=8.0) as resp:
+        with urllib.request.urlopen(req, timeout=20.0) as resp:
             rpc = _parse_mcp_body(resp.read().decode("utf-8"))
         txt = ((rpc.get("result") or {}).get("content") or [{}])[0].get("text") or "{}"
         parsed = json.loads(txt)
         return ((parsed.get("data") or {}).get("items")) or []
 
     try:
-        flash_raw = _rpc("list_flash", 1)
+        try:
+            flash_raw = _rpc("list_flash", 1)
+        except Exception:
+            flash_raw = _rpc("list_flash", 3)
         items: list[dict[str, Any]] = []
         now = time.time()
         for r in flash_raw:
@@ -1001,8 +1004,14 @@ async def run_event_cycle(
     raw_items = (eqn_res.get("items") or []) + (jin10_res.get("items") or [])
     new_accepted = _ingest_news_batch(state, raw_items, allowed, now)
 
-    # Feed coalesced batch (new items or latest news memory when force=True)
-    raw_for_ai = new_accepted if new_accepted else state.get("news_history", [])[-6:]
+    # Feed coalesced batch: always merge newly accepted items with recent manual/high-signal memory
+    hist_tail = state.get("news_history", [])[-8:]
+    merged_map: dict[str, dict[str, Any]] = {}
+    for item in hist_tail + new_accepted:
+        k = str(item.get("no") or item.get("evidence_id") or item.get("title") or "")
+        if k:
+            merged_map[k] = item
+    raw_for_ai = list(merged_map.values())
     batch = coalesce_digest_batch(raw_for_ai)
     sched = evaluate_ai_schedule(state, batch, now, force=force)
     ai_status = get_ai_provider_status()
@@ -1032,9 +1041,17 @@ async def run_event_cycle(
             ],
         }
         sys_msg = (
-            "你是事件状态机 v3.0 决策器，只输出合法 JSON："
-            '{"market_bias":"一句话","regime_updates":[],"event_updates":[],"watch_updates":[],"decisions":[]}。'
-            "evidence_ids 必须仅引用输入中存在的 evidence_id；无明确赔率>=1.5且置信度>=0.68 时 decisions 返回空数组。"
+            "你是事件状态机 v3.0 决策器，必须且只输出合法 JSON，严格使用以下字段名：\n"
+            "{\n"
+            '  "market_bias": "一句话概括当前盘面+事件综合偏置",\n'
+            '  "regime_updates": [{"regime_id":"英文短ID","title":"主线标题","status":"developing|active|stalemate|ended","direction":"risk_on|risk_off|neutral","category":"宏观|AI|加密|地缘|其他","grey_rhino":false,"effect":"support|oppose","summary":"一句逻辑","invalidation":"失效条件","evidence_ids":["N..."]}],\n'
+            '  "event_updates": [{"event_id":"英文短ID","title":"事件标题","stage":"emerging|active|fading|tail|resolved|invalidated","tier":"structural|sector|pulse","symbols":["NVDA"],"reason":"一句因果与影响","evidence_ids":["N..."]}],\n'
+            '  "watch_updates": [{"symbol":"NVDA","direction":"up|down","thesis":"观察条件"}],\n'
+            '  "decisions": [{"symbol":"NVDA","side":"long|short","horizon":"swing|intraday","confidence":0.72,"entry_low":0,"entry_high":0,"structure_price":0,"stop_price":0,"take_profit_price":0,"reason":"一句理由","evidence_ids":["N..."]}]\n'
+            "}\n"
+            "硬规则：1) 如果 news_batch 里有 T0/T1 或与 target_symbol 相关的事件（含 manual 注入），必须在 event_updates（和/或 regime_updates）中建档，不要留空！\n"
+            "2) evidence_ids 只能引用输入 news_batch 中真实存在的 evidence_id。\n"
+            "3) decisions 仅在置信度>=0.68、净盈亏比>=1.5 且止损不小于 ATR 地板时才填写，否则返回 []。"
         )
         try:
             raw_txt = await asyncio.wait_for(

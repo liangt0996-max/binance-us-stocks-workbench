@@ -145,7 +145,7 @@ interface EventStateResponse {
   last_bias: string
   last_ai_at: number
   funnel: Record<string, number>
-  news_sources: Record<string, { ok?: boolean; count?: number; error?: string; updated_at?: number }>
+  news_sources: Record<string, { available?: boolean; reason?: string; last_at?: number; ok?: boolean; count?: number; error?: string }>
   macro_regimes: EventRecord[]
   reserve: EventRecord[]
   events: EventRecord[]
@@ -339,10 +339,13 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
   const handleSaveConfig = async () => {
     setSavingCfg(true)
     setError(null)
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => ctrl.abort(), 10_000)
     try {
       const res = await fetch('/api/equity-audit/events/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
         body: JSON.stringify({
           channels: cfgChannels,
           max_daily_calls: Number(cfgMaxCalls) || 24,
@@ -354,11 +357,23 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
         const txt = await res.text().catch(() => '')
         throw new Error(txt || `HTTP ${res.status}`)
       }
-      showToast('情报源与预算配置已保存')
+      const saved = (await res.json()) as {
+        channels: string
+        max_daily_calls: number
+        enabled: boolean
+        jin10_configured: boolean
+      }
+      setCfgJin10Key(saved.jin10_configured ? '__KEEP__' : '')
+      showToast(saved.jin10_configured ? '配置已保存（金十 MCP Key 已生效）' : '情报源与预算配置已保存')
       void fetchState()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存配置失败')
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('保存请求超时（>10s），请刷新页面检查配置是否已写入服务端。')
+      } else {
+        setError(err instanceof Error ? err.message : '保存配置失败')
+      }
     } finally {
+      window.clearTimeout(timer)
       setSavingCfg(false)
     }
   }
@@ -578,12 +593,12 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
                           key={k}
                           className={cn(
                             'rounded border px-1.5 py-0.5 font-mono',
-                            v.ok
+                            (v.available ?? v.ok)
                               ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
                               : 'border-border bg-surface text-muted',
                           )}
                         >
-                          {k}: {v.ok ? `${v.count ?? 0}条` : (v.error || '未连接')}
+                          {k}: {(v.available ?? v.ok) ? (v.reason || `${v.count ?? 0}条`) : (v.reason || v.error || '未连接')}
                         </span>
                       ))}
                     </div>
