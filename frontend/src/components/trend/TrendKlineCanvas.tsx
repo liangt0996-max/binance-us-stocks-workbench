@@ -43,16 +43,42 @@ export interface IndicatorToggles {
   kdj: boolean
 }
 
+export interface IndicatorParams {
+  ma: [number, number, number, number]
+  ema: [number, number, number]
+  boll: { period: number; mult: number }
+  supertrend: { period: number; mult: number }
+  volMa: number
+  macd: { fast: number; slow: number; signal: number }
+  rsi: number
+  kdj: number
+}
+
+export const DEFAULT_INDICATOR_PARAMS: IndicatorParams = {
+  ma: [5, 10, 20, 60],
+  ema: [12, 26, 50],
+  boll: { period: 20, mult: 2 },
+  supertrend: { period: 10, mult: 3 },
+  volMa: 5,
+  macd: { fast: 12, slow: 26, signal: 9 },
+  rsi: 14,
+  kdj: 9,
+}
+
 interface TrendKlineCanvasProps {
   bars: OhlcvBar[]
   interval: string
   structure: TrendStructure
   activePlan: TradePlan | null
   indicators: IndicatorToggles
+  indicatorParams?: IndicatorParams
   pineResults: PineEvalResult[]
   drawingTool: DrawingTool
   drawings: ChartDrawing[]
   onAddDrawing: (d: ChartDrawing) => void
+  onDeleteDrawing?: (id: string) => void
+  selectedDrawingId?: string | null
+  onSelectDrawing?: (id: string | null) => void
   onFinishDrawingTool?: () => void
   onNeedEarlierHistory?: () => void
   liveTickPrice?: number | null
@@ -83,14 +109,25 @@ export function TrendKlineCanvas({
   structure,
   activePlan,
   indicators,
+  indicatorParams,
   pineResults,
   drawingTool,
   drawings,
   onAddDrawing,
+  onDeleteDrawing,
+  selectedDrawingId: externalSelectedId,
+  onSelectDrawing,
   onFinishDrawingTool,
   onNeedEarlierHistory,
   liveTickPrice,
 }: TrendKlineCanvasProps) {
+  const params = indicatorParams ?? DEFAULT_INDICATOR_PARAMS
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null)
+  const selectedDrawingId = externalSelectedId !== undefined ? externalSelectedId : internalSelectedId
+  const setSelectedId = (id: string | null) => {
+    if (onSelectDrawing) onSelectDrawing(id)
+    else setInternalSelectedId(id)
+  }
   const containerRef = useRef<HTMLDivElement | null>(null)
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [size, setSize] = useState({ width: 960, height: 620 })
@@ -128,9 +165,28 @@ export function TrendKlineCanvas({
   }, [bars.length, bars[0]?.time])
 
   // Clear draft when tool changes or Esc pressed
+  // Clear draft on tool switch
   useEffect(() => {
     setDraftPoints([])
   }, [drawingTool])
+
+  // Keyboard Delete / Backspace removes currently selected drawing
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId && onDeleteDrawing) {
+        e.preventDefault()
+        onDeleteDrawing(selectedDrawingId)
+        setSelectedId(null)
+      }
+      if (e.key === 'Escape' && selectedDrawingId && drawingTool === 'pointer') {
+        setSelectedId(null)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [selectedDrawingId, onDeleteDrawing, drawingTool])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -161,23 +217,29 @@ export function TrendKlineCanvas({
   const computed = useMemo(() => {
     const closes = bars.map(b => b.close)
     const vols = bars.map(b => b.volume)
+    const safeInt = (n: number, fb: number, lo = 2, hi = 300) =>
+      Number.isFinite(n) ? Math.min(hi, Math.max(lo, Math.round(n))) : fb
+    const safeMult = (n: number, fb: number, lo = 0.2, hi = 10) =>
+      Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fb
     return {
-      ma5: indicators.ma ? calcSMA(closes, 5) : null,
-      ma10: indicators.ma ? calcSMA(closes, 10) : null,
-      ma20: indicators.ma ? calcSMA(closes, 20) : null,
-      ma60: indicators.ma ? calcSMA(closes, 60) : null,
-      ema12: indicators.ema ? calcEMA(closes, 12) : null,
-      ema26: indicators.ema ? calcEMA(closes, 26) : null,
-      ema50: indicators.ema ? calcEMA(closes, 50) : null,
-      boll: indicators.boll ? calcBOLL(closes, 20, 2) : null,
+      ma5: indicators.ma ? calcSMA(closes, safeInt(params.ma[0], 5)) : null,
+      ma10: indicators.ma ? calcSMA(closes, safeInt(params.ma[1], 10)) : null,
+      ma20: indicators.ma ? calcSMA(closes, safeInt(params.ma[2], 20)) : null,
+      ma60: indicators.ma ? calcSMA(closes, safeInt(params.ma[3], 60)) : null,
+      ema12: indicators.ema ? calcEMA(closes, safeInt(params.ema[0], 12)) : null,
+      ema26: indicators.ema ? calcEMA(closes, safeInt(params.ema[1], 26)) : null,
+      ema50: indicators.ema ? calcEMA(closes, safeInt(params.ema[2], 50)) : null,
+      boll: indicators.boll ? calcBOLL(closes, safeInt(params.boll.period, 20), safeMult(params.boll.mult, 2)) : null,
       vwap: indicators.vwap ? calcVWAP(bars) : null,
-      supertrend: indicators.supertrend ? calcSuperTrend(bars, 10, 3) : null,
-      volMa5: indicators.vol ? calcSMA(vols, 5) : null,
-      macd: indicators.macd ? calcMACD(closes, 12, 26, 9) : null,
-      rsi: indicators.rsi ? calcRSI(closes, 14) : null,
-      kdj: indicators.kdj ? calcKDJ(bars, 9) : null,
+      supertrend: indicators.supertrend ? calcSuperTrend(bars, safeInt(params.supertrend.period, 10), safeMult(params.supertrend.mult, 3)) : null,
+      volMa5: indicators.vol ? calcSMA(vols, safeInt(params.volMa, 5)) : null,
+      macd: indicators.macd
+        ? calcMACD(closes, safeInt(params.macd.fast, 12), safeInt(params.macd.slow, 26), safeInt(params.macd.signal, 9))
+        : null,
+      rsi: indicators.rsi ? calcRSI(closes, safeInt(params.rsi, 14)) : null,
+      kdj: indicators.kdj ? calcKDJ(bars, safeInt(params.kdj, 9)) : null,
     }
-  }, [bars, indicators, liveTickPrice])
+  }, [bars, indicators, params, liveTickPrice])
 
   const pineOverlays = useMemo(() => pineResults.filter(p => p.overlay && !p.error), [pineResults])
   const pineSubPanes = useMemo(() => pineResults.filter(p => !p.overlay && !p.error), [pineResults])
@@ -192,10 +254,10 @@ export function TrendKlineCanvas({
     const usableH = Math.max(220, size.height - padTop - padBottom)
 
     const subDefs: Array<{ key: string; label: string; weight: number; pine?: PineEvalResult }> = []
-    if (indicators.vol) subDefs.push({ key: 'vol', label: '成交量', weight: 0.16 })
-    if (indicators.macd) subDefs.push({ key: 'macd', label: 'MACD(12,26,9)', weight: 0.2 })
-    if (indicators.rsi) subDefs.push({ key: 'rsi', label: 'RSI(14)', weight: 0.18 })
-    if (indicators.kdj) subDefs.push({ key: 'kdj', label: 'KDJ(9,3,3)', weight: 0.18 })
+    if (indicators.vol) subDefs.push({ key: 'vol', label: `成交量 (MA${Math.round(params.volMa)})`, weight: 0.16 })
+    if (indicators.macd) subDefs.push({ key: 'macd', label: `MACD(${params.macd.fast},${params.macd.slow},${params.macd.signal})`, weight: 0.2 })
+    if (indicators.rsi) subDefs.push({ key: 'rsi', label: `RSI(${params.rsi})`, weight: 0.18 })
+    if (indicators.kdj) subDefs.push({ key: 'kdj', label: `KDJ(${params.kdj},3,3)`, weight: 0.18 })
     const hasRichPineSub = pineSubPanes.some(
       p =>
         (p.candles?.length ?? 0) > 0 ||
@@ -228,7 +290,7 @@ export function TrendKlineCanvas({
     })
 
     return { padLeft, padRight, padTop, padBottom, plotW, mainRect, subRects }
-  }, [size, indicators, pineSubPanes, activePlan])
+  }, [size, indicators, params, pineSubPanes, activePlan])
 
   // Visible slice & main Y-scale
   const scaleInfo = useMemo(() => {
@@ -952,9 +1014,11 @@ export function TrendKlineCanvas({
       const pts = d.points
       if (pts.length === 0) continue
       const isDraft = d.id === '__draft__'
-      ctx.strokeStyle = d.color
-      ctx.lineWidth = isDraft ? 1.2 : 1.5
+      const isSelected = !isDraft && d.id === selectedDrawingId
+      ctx.strokeStyle = isSelected ? '#FFFFFF' : d.color
+      ctx.lineWidth = isSelected ? 2.6 : isDraft ? 1.2 : 1.5
       if (isDraft) ctx.setLineDash([4, 3])
+      else if (isSelected) ctx.setLineDash([6, 3])
       else ctx.setLineDash([])
 
       const idx0 = resolvePointIndex(pts[0], bars)
@@ -1690,7 +1754,7 @@ export function TrendKlineCanvas({
       }
       ctx.restore()
     }
-  }, [size, bars, interval, layout, scaleInfo, computed, indicators, structure, activePlan, pineOverlays, drawings, drawingTool, draftPoints, hover])
+  }, [size, bars, interval, layout, scaleInfo, computed, indicators, params, structure, activePlan, pineOverlays, drawings, drawingTool, draftPoints, hover, selectedDrawingId])
 
   // Mouse handlers
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
@@ -1703,6 +1767,77 @@ export function TrendKlineCanvas({
       const nextStart = Math.max(0, Math.min(bars.length - nextCount, rightEdge - nextCount))
       return { start: nextStart, count: nextCount }
     })
+  }
+
+  const distToSegment = (px: number, py: number, x1: number, y1: number, x2: number, y2: number) => {
+    const dx = x2 - x1
+    const dy = y2 - y1
+    const lenSq = dx * dx + dy * dy
+    if (lenSq < 1e-6) return Math.hypot(px - x1, py - y1)
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq))
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+  }
+
+  const hitTestDrawing = (px: number, py: number): string | null => {
+    const mr = layout.mainRect
+    if (py < mr.y || py > mr.y + mr.h) return null
+    const tol = 10
+    // Search top-most (last drawn) first
+    for (let i = drawings.length - 1; i >= 0; i--) {
+      const d = drawings[i]
+      const pts = d.points
+      if (pts.length === 0) continue
+      const idx0 = resolvePointIndex(pts[0], bars)
+      const x1 = scaleInfo.indexToX(idx0)
+      const y1 = scaleInfo.priceToY(pts[0].price)
+
+      if (d.tool === 'hline') {
+        if (Math.abs(py - y1) <= tol) return d.id
+        continue
+      }
+      if (d.tool === 'hray') {
+        if (px >= x1 - tol && Math.abs(py - y1) <= tol) return d.id
+        continue
+      }
+      if (d.tool === 'vline') {
+        if (Math.abs(px - x1) <= tol) return d.id
+        continue
+      }
+      if (d.tool === 'cross') {
+        if (Math.abs(px - x1) <= tol || Math.abs(py - y1) <= tol) return d.id
+        continue
+      }
+      if (pts.length >= 2) {
+        const idx1 = resolvePointIndex(pts[1], bars)
+        const x2 = scaleInfo.indexToX(idx1)
+        const y2 = scaleInfo.priceToY(pts[1].price)
+        if (d.tool === 'measure' || d.tool === 'rect' || d.tool === 'fib') {
+          const left = Math.min(x1, x2) - 4
+          const right = Math.max(x1, x2) + 4
+          const top = Math.min(y1, y2) - 18 // include top label pill of measure box
+          const bottom = Math.max(y1, y2) + 4
+          if (px >= left && px <= right && py >= top && py <= bottom) return d.id
+          continue
+        }
+        if (distToSegment(px, py, x1, y1, x2, y2) <= tol) return d.id
+        if (d.tool === 'ray' || d.tool === 'extended') {
+          const seg = clipLine(
+            { x: x1, y: y1 },
+            { x: x2, y: y2 },
+            { left: mr.x, right: mr.x + mr.w, top: mr.y, bottom: mr.y + mr.h },
+            d.tool === 'ray' ? 'ray' : 'extended',
+          )
+          if (seg && distToSegment(px, py, seg[0].x, seg[0].y, seg[1].x, seg[1].y) <= tol) return d.id
+        }
+        if (pts.length >= 3) {
+          const idx2 = resolvePointIndex(pts[2], bars)
+          const y3 = scaleInfo.priceToY(pts[2].price)
+          const x3 = scaleInfo.indexToX(idx2)
+          if (Math.abs(py - y3) <= tol || distToSegment(px, py, x1, y1, x3, y3) <= tol) return d.id
+        }
+      }
+    }
+    return null
   }
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
@@ -1730,6 +1865,14 @@ export function TrendKlineCanvas({
       return
     }
 
+    const hitId = hitTestDrawing(x, y)
+    if (hitId) {
+      setSelectedId(hitId)
+      return
+    }
+    if (selectedDrawingId) {
+      setSelectedId(null)
+    }
     dragRef.current = { dragging: true, startX: e.clientX, origStart: view.start }
   }
 
@@ -1808,6 +1951,36 @@ export function TrendKlineCanvas({
           </div>
         ) : null,
       )}
+      {selectedDrawingId && drawingTool === 'pointer' && (() => {
+        const sel = drawings.find(d => d.id === selectedDrawingId)
+        if (!sel) return null
+        const label = DRAWING_TOOL_META[sel.tool]?.label ?? sel.tool
+        return (
+          <div className="absolute left-1/2 top-3 z-20 flex -translate-x-1/2 items-center gap-2 rounded-lg border border-sky-400/50 bg-[#0D131F]/95 px-3 py-1.5 text-[11px] shadow-xl backdrop-blur">
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: sel.color }} />
+            <span className="font-medium text-foreground">已选中：{label}</span>
+            {onDeleteDrawing && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDeleteDrawing(sel.id)
+                  setSelectedId(null)
+                }}
+                className="rounded border border-danger/50 bg-danger/15 px-2 py-0.5 font-semibold text-danger hover:bg-danger/25"
+              >
+                删除此划线 (Del)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSelectedId(null)}
+              className="rounded border border-border px-1.5 py-0.5 text-secondary hover:text-foreground"
+            >
+              取消
+            </button>
+          </div>
+        )
+      })()}
       {drawingTool !== 'pointer' && (
         <div className="pointer-events-none absolute left-3 top-8 rounded-md border border-sky-400/40 bg-base/90 px-2.5 py-1 text-[11px] text-sky-300">
           画线模式：{DRAWING_TOOL_META[drawingTool].label}（已点 {draftPoints.length}/{DRAWING_TOOL_META[drawingTool].points} 处 · 按 Esc 退出）

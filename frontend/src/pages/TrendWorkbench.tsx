@@ -17,6 +17,8 @@ import {
   History,
   Info,
   Layers,
+  List,
+  RotateCcw,
   Minus,
   MousePointer2,
   MoveDiagonal2,
@@ -36,7 +38,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react'
-import { SHORTCUT_TO_TOOL } from '@/lib/chartDrawingModel'
+import { DRAWING_TOOL_META, SHORTCUT_TO_TOOL } from '@/lib/chartDrawingModel'
 import {
   type UnifiedAssetItem,
   type UnifiedMarket,
@@ -59,9 +61,11 @@ import {
   type PineScriptItem,
 } from '@/lib/pineEngine'
 import {
+  DEFAULT_INDICATOR_PARAMS,
   TrendKlineCanvas,
   type ChartDrawing,
   type DrawingTool,
+  type IndicatorParams,
   type IndicatorToggles,
 } from '@/components/trend/TrendKlineCanvas'
 import { UnifiedAssetSearchModal } from '@/components/trend/UnifiedAssetSearchModal'
@@ -192,6 +196,79 @@ function drawingsStorageKey(market: UnifiedMarket, symbol: string, interval: str
   return `aura_trend_drawings_${market}_${symbol}_${interval}`
 }
 
+const INDICATOR_PARAMS_STORAGE_KEY = 'aura_trend_indicator_params_v1'
+
+function clampInt(v: unknown, fallback: number, min = 1, max = 500): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Math.round(n)))
+}
+
+function clampFloat(v: unknown, fallback: number, min = 0.1, max = 20): number {
+  const n = typeof v === 'number' ? v : Number(v)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(min, Math.min(max, Number(n.toFixed(2))))
+}
+
+function loadIndicatorParams(): IndicatorParams {
+  try {
+    const raw = localStorage.getItem(INDICATOR_PARAMS_STORAGE_KEY)
+    if (!raw) return DEFAULT_INDICATOR_PARAMS
+    const parsed = JSON.parse(raw) as Partial<IndicatorParams>
+    const d = DEFAULT_INDICATOR_PARAMS
+    return {
+      ma: Array.isArray(parsed.ma) && parsed.ma.length === 4
+        ? [
+            clampInt(parsed.ma[0], d.ma[0]),
+            clampInt(parsed.ma[1], d.ma[1]),
+            clampInt(parsed.ma[2], d.ma[2]),
+            clampInt(parsed.ma[3], d.ma[3]),
+          ]
+        : [...d.ma] as [number, number, number, number],
+      ema: Array.isArray(parsed.ema) && parsed.ema.length === 3
+        ? [
+            clampInt(parsed.ema[0], d.ema[0]),
+            clampInt(parsed.ema[1], d.ema[1]),
+            clampInt(parsed.ema[2], d.ema[2]),
+          ]
+        : [...d.ema] as [number, number, number],
+      boll: {
+        period: clampInt(parsed.boll?.period, d.boll.period, 2, 200),
+        mult: clampFloat(parsed.boll?.mult, d.boll.mult, 0.2, 10),
+      },
+      supertrend: {
+        period: clampInt(parsed.supertrend?.period, d.supertrend.period, 2, 100),
+        mult: clampFloat(parsed.supertrend?.mult, d.supertrend.mult, 0.2, 15),
+      },
+      volMa: clampInt(parsed.volMa, d.volMa, 1, 200),
+      macd: {
+        fast: clampInt(parsed.macd?.fast, d.macd.fast, 1, 100),
+        slow: clampInt(parsed.macd?.slow, d.macd.slow, 2, 200),
+        signal: clampInt(parsed.macd?.signal, d.macd.signal, 1, 100),
+      },
+      rsi: clampInt(parsed.rsi, d.rsi, 2, 100),
+      kdj: clampInt(parsed.kdj, d.kdj, 2, 100),
+    }
+  } catch {
+    return DEFAULT_INDICATOR_PARAMS
+  }
+}
+
+function summarizeDrawing(d: ChartDrawing): string {
+  const pts = d.points
+  if (pts.length === 0) return ''
+  const p0 = pts[0].price
+  if (pts.length === 1) return Number.isFinite(p0) ? fmtP(p0) : ''
+  const p1 = pts[pts.length - 1].price
+  if (!Number.isFinite(p0) || !Number.isFinite(p1)) return ''
+  const pct = p0 !== 0 ? ((p1 - p0) / Math.abs(p0)) * 100 : 0
+  if (d.tool === 'measure') {
+    const sign = pct >= 0 ? '+' : ''
+    return `${fmtP(p0)}→${fmtP(p1)} (${sign}${pct.toFixed(1)}%)`
+  }
+  return `${fmtP(p0)} → ${fmtP(p1)}`
+}
+
 async function fetchTrendKlines(
   symbol: string,
   market: UnifiedMarket,
@@ -279,7 +356,23 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     kdj: false,
   })
 
+  const [indicatorParams, setIndicatorParams] = useState<IndicatorParams>(() => loadIndicatorParams())
+  const [expandedParamKey, setExpandedParamKey] = useState<string | null>(null)
   const [showIndMenu, setShowIndMenu] = useState(false)
+  const [showDrawingList, setShowDrawingList] = useState(false)
+  const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null)
+
+  const updateIndicatorParams = useCallback((updater: (prev: IndicatorParams) => IndicatorParams) => {
+    setIndicatorParams(prev => {
+      const next = updater(prev)
+      try {
+        localStorage.setItem(INDICATOR_PARAMS_STORAGE_KEY, JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }, [])
   const [showPineModal, setShowPineModal] = useState(false)
   const [showAssetSearch, setShowAssetSearch] = useState(false)
   const [showScorecardModal, setShowScorecardModal] = useState(false)
@@ -311,6 +404,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
     } catch {
       setDrawings([])
     }
+    setSelectedDrawingId(null)
   }, [market, symbol, interval])
 
   // Reset earlier history when asset or timeframe changes
@@ -328,6 +422,22 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
       // ignore
     }
   }
+
+  const handleDeleteDrawing = useCallback(
+    (id: string) => {
+      setDrawings(prev => {
+        const next = prev.filter(d => d.id !== id)
+        try {
+          localStorage.setItem(drawingsStorageKey(market, symbol, interval), JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return next
+      })
+      setSelectedDrawingId(prev => (prev === id ? null : prev))
+    },
+    [market, symbol, interval],
+  )
 
   // Global shortcuts: `/` opens unified asset search; `Alt+T/H/J/V/C` switches drawing tool
   useEffect(() => {
@@ -730,56 +840,323 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
             </button>
 
             {showIndMenu && (
-              <div className="absolute right-0 top-8 z-40 w-64 rounded-xl border border-border bg-surface p-3 shadow-2xl space-y-2.5">
+              <div className="absolute right-0 top-8 z-40 max-h-[75vh] w-72 overflow-y-auto rounded-xl border border-border bg-surface p-3 shadow-2xl space-y-2.5">
                 <div className="flex items-center justify-between border-b border-border pb-1.5">
-                  <span className="text-xs font-semibold text-foreground">主副图指标与结构</span>
-                  <button type="button" onClick={() => setShowIndMenu(false)} className="text-muted hover:text-foreground">
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                  <span className="text-xs font-semibold text-foreground">主副图指标与参数</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateIndicatorParams(() => DEFAULT_INDICATOR_PARAMS)}
+                      title="恢复所有指标默认参数"
+                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-secondary hover:bg-elevated hover:text-foreground"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      恢复默认
+                    </button>
+                    <button type="button" onClick={() => setShowIndMenu(false)} className="text-muted hover:text-foreground">
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-1.5">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">主图叠加</div>
                   {(
                     [
-                      ['structure', '缠论双层中枢 + 突破VWAP + 买卖点'],
-                      ['tradePlan', '入场/止损/止盈计划框'],
-                      ['ma', 'MA 均线 (5/10/20/60)'],
-                      ['ema', 'EMA 均线 (12/26/50)'],
-                      ['boll', 'BOLL 布林带 (20,2)'],
-                      ['vwap', 'VWAP 成交量加权均价'],
-                      ['supertrend', 'SuperTrend 趋势线'],
-                    ] as Array<[keyof IndicatorToggles, string]>
-                  ).map(([k, lbl]) => (
-                    <label key={k} className="flex cursor-pointer items-center justify-between text-xs text-secondary hover:text-foreground">
-                      <span>{lbl}</span>
-                      <input
-                        type="checkbox"
-                        checked={indicators[k]}
-                        onChange={e => setIndicators(prev => ({ ...prev, [k]: e.target.checked }))}
-                        className="h-3.5 w-3.5 accent-[#00C27A]"
-                      />
-                    </label>
+                      ['structure', '缠论双层中枢 + 突破VWAP + 买卖点', false],
+                      ['tradePlan', '入场/止损/止盈计划框', false],
+                      ['ma', `MA 均线 (${indicatorParams.ma.join('/')})`, true],
+                      ['ema', `EMA 均线 (${indicatorParams.ema.join('/')})`, true],
+                      ['boll', `BOLL 布林带 (${indicatorParams.boll.period},${indicatorParams.boll.mult})`, true],
+                      ['vwap', 'VWAP 成交量加权均价', false],
+                      ['supertrend', `SuperTrend (${indicatorParams.supertrend.period},${indicatorParams.supertrend.mult})`, true],
+                    ] as Array<[keyof IndicatorToggles, string, boolean]>
+                  ).map(([k, lbl, hasParams]) => (
+                    <div key={k} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs text-secondary hover:text-foreground">
+                        <label className="flex flex-1 cursor-pointer items-center justify-between gap-2">
+                          <span className="truncate">{lbl}</span>
+                          <input
+                            type="checkbox"
+                            checked={indicators[k]}
+                            onChange={e => setIndicators(prev => ({ ...prev, [k]: e.target.checked }))}
+                            className="h-3.5 w-3.5 shrink-0 accent-[#00C27A]"
+                          />
+                        </label>
+                        {hasParams && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedParamKey(prev => (prev === k ? null : k))}
+                            className={cn(
+                              'shrink-0 rounded border px-1.5 py-0.5 text-[10px] transition',
+                              expandedParamKey === k
+                                ? 'border-accent/50 bg-accent/15 text-accent'
+                                : 'border-border bg-elevated/60 text-muted hover:text-foreground',
+                            )}
+                          >
+                            参数
+                          </button>
+                        )}
+                      </div>
+
+                      {expandedParamKey === k && k === 'ma' && (
+                        <div className="grid grid-cols-4 gap-1 rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          {indicatorParams.ma.map((val, idx) => (
+                            <label key={idx} className="flex flex-col gap-0.5 text-[10px] text-muted">
+                              <span>MA{idx + 1}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={val}
+                                onChange={e => {
+                                  const nextVal = clampInt(e.target.value, val, 1, 500)
+                                  updateIndicatorParams(prev => {
+                                    const arr = [...prev.ma] as [number, number, number, number]
+                                    arr[idx] = nextVal
+                                    return { ...prev, ma: arr }
+                                  })
+                                }}
+                                className="w-full rounded border border-border bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'ema' && (
+                        <div className="grid grid-cols-3 gap-1.5 rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          {indicatorParams.ema.map((val, idx) => (
+                            <label key={idx} className="flex flex-col gap-0.5 text-[10px] text-muted">
+                              <span>EMA{idx + 1}</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={500}
+                                value={val}
+                                onChange={e => {
+                                  const nextVal = clampInt(e.target.value, val, 1, 500)
+                                  updateIndicatorParams(prev => {
+                                    const arr = [...prev.ema] as [number, number, number]
+                                    arr[idx] = nextVal
+                                    return { ...prev, ema: arr }
+                                  })
+                                }}
+                                className="w-full rounded border border-border bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                              />
+                            </label>
+                          ))}
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'boll' && (
+                        <div className="grid grid-cols-2 gap-1.5 rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>周期</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={200}
+                              value={indicatorParams.boll.period}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                boll: { ...prev.boll, period: clampInt(e.target.value, prev.boll.period, 2, 200) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>倍数</span>
+                            <input
+                              type="number"
+                              min={0.2}
+                              max={10}
+                              step={0.1}
+                              value={indicatorParams.boll.mult}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                boll: { ...prev.boll, mult: clampFloat(e.target.value, prev.boll.mult, 0.2, 10) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'supertrend' && (
+                        <div className="grid grid-cols-2 gap-1.5 rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>ATR周期</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={100}
+                              value={indicatorParams.supertrend.period}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                supertrend: { ...prev.supertrend, period: clampInt(e.target.value, prev.supertrend.period, 2, 100) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>乘数</span>
+                            <input
+                              type="number"
+                              min={0.2}
+                              max={15}
+                              step={0.1}
+                              value={indicatorParams.supertrend.mult}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                supertrend: { ...prev.supertrend, mult: clampFloat(e.target.value, prev.supertrend.mult, 0.2, 15) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
                 <div className="space-y-1.5 border-t border-border pt-2">
                   <div className="text-[10px] font-semibold uppercase tracking-wider text-muted">副图面板</div>
                   {(
                     [
-                      ['vol', '成交量 (VOL)'],
-                      ['macd', 'MACD (12, 26, 9)'],
-                      ['rsi', 'RSI (14)'],
-                      ['kdj', 'KDJ (9, 3, 3)'],
+                      ['vol', `成交量 (MA${indicatorParams.volMa})`],
+                      ['macd', `MACD (${indicatorParams.macd.fast}, ${indicatorParams.macd.slow}, ${indicatorParams.macd.signal})`],
+                      ['rsi', `RSI (${indicatorParams.rsi})`],
+                      ['kdj', `KDJ (${indicatorParams.kdj}, 3, 3)`],
                     ] as Array<[keyof IndicatorToggles, string]>
                   ).map(([k, lbl]) => (
-                    <label key={k} className="flex cursor-pointer items-center justify-between text-xs text-secondary hover:text-foreground">
-                      <span>{lbl}</span>
-                      <input
-                        type="checkbox"
-                        checked={indicators[k]}
-                        onChange={e => setIndicators(prev => ({ ...prev, [k]: e.target.checked }))}
-                        className="h-3.5 w-3.5 accent-[#00C27A]"
-                      />
-                    </label>
+                    <div key={k} className="space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-xs text-secondary hover:text-foreground">
+                        <label className="flex flex-1 cursor-pointer items-center justify-between gap-2">
+                          <span className="truncate">{lbl}</span>
+                          <input
+                            type="checkbox"
+                            checked={indicators[k]}
+                            onChange={e => setIndicators(prev => ({ ...prev, [k]: e.target.checked }))}
+                            className="h-3.5 w-3.5 shrink-0 accent-[#00C27A]"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => setExpandedParamKey(prev => (prev === k ? null : k))}
+                          className={cn(
+                            'shrink-0 rounded border px-1.5 py-0.5 text-[10px] transition',
+                            expandedParamKey === k
+                              ? 'border-accent/50 bg-accent/15 text-accent'
+                              : 'border-border bg-elevated/60 text-muted hover:text-foreground',
+                          )}
+                        >
+                          参数
+                        </button>
+                      </div>
+
+                      {expandedParamKey === k && k === 'vol' && (
+                        <div className="rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex items-center justify-between gap-2 text-[10px] text-muted">
+                            <span>成交量均线周期</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={200}
+                              value={indicatorParams.volMa}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                volMa: clampInt(e.target.value, prev.volMa, 1, 200),
+                              }))}
+                              className="w-16 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'macd' && (
+                        <div className="grid grid-cols-3 gap-1.5 rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>快线</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={indicatorParams.macd.fast}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                macd: { ...prev.macd, fast: clampInt(e.target.value, prev.macd.fast, 1, 100) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>慢线</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={200}
+                              value={indicatorParams.macd.slow}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                macd: { ...prev.macd, slow: clampInt(e.target.value, prev.macd.slow, 2, 200) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-0.5 text-[10px] text-muted">
+                            <span>信号</span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={100}
+                              value={indicatorParams.macd.signal}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                macd: { ...prev.macd, signal: clampInt(e.target.value, prev.macd.signal, 1, 100) },
+                              }))}
+                              className="w-full rounded border border-border bg-surface px-1 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'rsi' && (
+                        <div className="rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex items-center justify-between gap-2 text-[10px] text-muted">
+                            <span>RSI 周期</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={100}
+                              value={indicatorParams.rsi}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                rsi: clampInt(e.target.value, prev.rsi, 2, 100),
+                              }))}
+                              className="w-16 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+
+                      {expandedParamKey === k && k === 'kdj' && (
+                        <div className="rounded-md border border-border/80 bg-elevated/50 p-1.5">
+                          <label className="flex items-center justify-between gap-2 text-[10px] text-muted">
+                            <span>KDJ 周期</span>
+                            <input
+                              type="number"
+                              min={2}
+                              max={100}
+                              value={indicatorParams.kdj}
+                              onChange={e => updateIndicatorParams(prev => ({
+                                ...prev,
+                                kdj: clampInt(e.target.value, prev.kdj, 2, 100),
+                              }))}
+                              className="w-16 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[11px] text-foreground focus:border-accent focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -992,7 +1369,108 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
             })}
           </div>
 
-          <div className="flex flex-col items-center gap-1 border-t border-border pt-2">
+          <div className="relative flex flex-col items-center gap-1 border-t border-border pt-2">
+            <button
+              type="button"
+              onClick={() => setShowDrawingList(v => !v)}
+              title={`管理画线 (${drawings.length})`}
+              aria-label={`管理画线 (${drawings.length})`}
+              className={cn(
+                'relative flex h-8 w-8 items-center justify-center rounded-lg transition',
+                showDrawingList
+                  ? 'bg-accent/20 text-accent ring-1 ring-accent/50'
+                  : 'text-secondary hover:bg-elevated hover:text-foreground',
+              )}
+            >
+              <List className="h-4 w-4" />
+              {drawings.length > 0 && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full bg-accent px-1 font-mono text-[9px] font-bold text-black">
+                  {drawings.length}
+                </span>
+              )}
+            </button>
+
+            {showDrawingList && (
+              <div className="absolute bottom-0 left-11 z-40 w-64 rounded-xl border border-border bg-surface p-2.5 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between border-b border-border pb-1.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    已画对象 ({drawings.length})
+                  </span>
+                  <div className="flex items-center gap-1">
+                    {drawings.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          persistDrawings([])
+                          setSelectedDrawingId(null)
+                        }}
+                        className="rounded px-1.5 py-0.5 text-[10px] text-danger hover:bg-danger/15"
+                      >
+                        清空
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setShowDrawingList(false)}
+                      className="text-muted hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+                {drawings.length === 0 ? (
+                  <div className="py-4 text-center text-[11px] text-muted">
+                    当前周期暂无画线
+                  </div>
+                ) : (
+                  <div className="max-h-60 space-y-1 overflow-y-auto pr-0.5">
+                    {drawings.map((d, idx) => {
+                      const active = d.id === selectedDrawingId
+                      return (
+                        <div
+                          key={d.id}
+                          onClick={() => setSelectedDrawingId(active ? null : d.id)}
+                          className={cn(
+                            'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2 py-1.5 text-[11px] transition',
+                            active
+                              ? 'border-accent/60 bg-accent/15 text-foreground'
+                              : 'border-border/60 bg-elevated/40 text-secondary hover:border-border hover:text-foreground',
+                          )}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: d.color }}
+                              />
+                              <span className="truncate font-medium text-foreground">
+                                #{idx + 1} {DRAWING_TOOL_META[d.tool]?.label ?? d.tool}
+                              </span>
+                            </div>
+                            <div className="truncate pl-3.5 font-mono text-[10px] text-muted">
+                              {summarizeDrawing(d)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            title="删除此划线"
+                            aria-label={`删除 ${DRAWING_TOOL_META[d.tool]?.label ?? d.tool}`}
+                            onClick={e => {
+                              e.stopPropagation()
+                              handleDeleteDrawing(d.id)
+                            }}
+                            className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-danger/80 hover:bg-danger/20 hover:text-danger"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               disabled={drawings.length === 0}
@@ -1005,7 +1483,10 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
             <button
               type="button"
               disabled={drawings.length === 0}
-              onClick={() => persistDrawings([])}
+              onClick={() => {
+                persistDrawings([])
+                setSelectedDrawingId(null)
+              }}
               title={`清空全部画线 (${drawings.length})`}
               className="flex h-8 w-8 items-center justify-center rounded-lg text-danger/80 hover:bg-danger/15 hover:text-danger disabled:opacity-30"
             >
@@ -1059,10 +1540,14 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 structure={structure}
                 activePlan={activePlan}
                 indicators={indicators}
+                indicatorParams={indicatorParams}
                 pineResults={pineResults}
                 drawingTool={drawingTool}
                 drawings={drawings}
                 onAddDrawing={d => persistDrawings([...drawings, d])}
+                onDeleteDrawing={handleDeleteDrawing}
+                selectedDrawingId={selectedDrawingId}
+                onSelectDrawing={setSelectedDrawingId}
                 onFinishDrawingTool={() => setDrawingTool('pointer')}
                 onNeedEarlierHistory={() => void handleLoadEarlierHistory()}
                 liveTickPrice={liveTickPrice}
