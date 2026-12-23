@@ -1303,3 +1303,160 @@ async def equity_audit_studio_signals(req: StudioSignalsRequest) -> dict[str, An
 @router.post("/studio/daily-review")
 async def equity_audit_studio_daily_review() -> dict[str, Any]:
     return await studio_daily_review(Path(_app_settings.data_dir))
+
+
+# ==============================================================================
+# Event State Machine (Phase 1 + Phase 2): POLICY Envelope, Cross-Market Session,
+# Equation News + Official Jin10 MCP, Dual-Layer Token Bucket & Async Job Polling
+# ==============================================================================
+from app.services.event_engine import (
+    compute_bar_structure as event_compute_bar_structure,
+    get_public_event_state as event_get_public_state,
+    ingest_manual_headline as event_ingest_manual_headline,
+    reset_event_state as event_reset_state,
+    run_event_cycle as event_run_cycle,
+    save_event_config as event_save_config,
+)
+
+_EVENT_JOBS: dict[str, dict[str, Any]] = {}
+
+
+class EventConfigRequest(BaseModel):
+    channels: str | None = None
+    max_daily_calls: int | None = Field(default=None, ge=1, le=200)
+    enabled: bool | None = None
+    jin10_api_key: str | None = None
+
+
+class EventRunRequest(BaseModel):
+    symbol: str = Field(default="BTCUSDT", min_length=1, max_length=24)
+    market: str = Field(default="crypto", min_length=1, max_length=16)
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    limit: int = Field(default=120, ge=30, le=300)
+    force: bool = True
+
+
+class EventIngestRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=240)
+    symbol: str = Field(default="", max_length=24)
+    channel: str = Field(default="manual", max_length=32)
+
+
+def _safe_fetch_bars_for_event(symbol: str, market: str, interval: str, limit: int = 120) -> list[dict[str, Any]]:
+    try:
+        k_res = equity_audit_klines(symbol.upper(), market.lower(), interval, limit)
+        bars = k_res.get("bars") or []
+        return bars if isinstance(bars, list) else []
+    except Exception:
+        return []
+
+
+@router.get("/events/state")
+async def equity_audit_events_state(
+    symbol: str = "BTCUSDT",
+    market: str = "crypto",
+    interval: str = "1h",
+) -> dict[str, Any]:
+    sym = symbol.upper().strip()
+    mkt = market.lower().strip()
+    bars = await asyncio.to_thread(_safe_fetch_bars_for_event, sym, mkt, interval, 120)
+    structure = event_compute_bar_structure(bars, symbol=sym, market=mkt) if len(bars) >= 20 else None
+    return event_get_public_state(
+        Path(_app_settings.data_dir),
+        symbol=sym,
+        market=mkt,
+        structure=structure,
+    )
+
+
+@router.post("/events/config")
+def equity_audit_events_config(req: EventConfigRequest) -> dict[str, Any]:
+    patch: dict[str, Any] = {}
+    if req.channels is not None:
+        patch["channels"] = req.channels
+    if req.max_daily_calls is not None:
+        patch["max_daily_calls"] = req.max_daily_calls
+    if req.enabled is not None:
+        patch["enabled"] = req.enabled
+    if req.jin10_api_key is not None and req.jin10_api_key != "__KEEP__":
+        patch["jin10_api_key"] = req.jin10_api_key
+    saved = event_save_config(Path(_app_settings.data_dir), patch)
+    return {
+        "channels": saved["channels"],
+        "max_daily_calls": saved["max_daily_calls"],
+        "enabled": saved["enabled"],
+        "jin10_configured": bool(saved.get("jin10_api_key")),
+    }
+
+
+async def _execute_event_job(job_id: str, req: EventRunRequest) -> None:
+    sym = req.symbol.upper().strip()
+    mkt = req.market.lower().strip()
+    try:
+        _EVENT_JOBS[job_id]["stage"] = f"正在拉取 {sym} ({req.interval}) K 线坐标..."
+        bars = await asyncio.to_thread(_safe_fetch_bars_for_event, sym, mkt, req.interval, req.limit)
+        _EVENT_JOBS[job_id]["stage"] = "正在抓取方程式新闻 / 金十 MCP 并执行实体过滤与 AI 研判..."
+        result = await event_run_cycle(
+            Path(_app_settings.data_dir),
+            symbol=sym,
+            market=mkt,
+            interval=req.interval,
+            bars=bars,
+            force=req.force,
+        )
+        _EVENT_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "done",
+            "stage": "完成",
+            "result": result,
+            "error": None,
+        }
+    except Exception as exc:
+        _EVENT_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "error",
+            "stage": "失败",
+            "result": None,
+            "error": str(exc),
+        }
+
+
+@router.post("/events/run")
+async def equity_audit_events_run(req: EventRunRequest) -> dict[str, Any]:
+    job_id = _studio_uuid.uuid4().hex[:10]
+    _EVENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "running",
+        "stage": "任务已提交，准备拉取行情与情报...",
+        "result": None,
+        "error": None,
+    }
+    if len(_EVENT_JOBS) > 40:
+        for old_key in list(_EVENT_JOBS.keys())[:-20]:
+            _EVENT_JOBS.pop(old_key, None)
+    asyncio.create_task(_execute_event_job(job_id, req))
+    return {"job_id": job_id, "status": "running", "stage": _EVENT_JOBS[job_id]["stage"]}
+
+
+@router.get("/events/job/{job_id}")
+def equity_audit_events_job(job_id: str) -> dict[str, Any]:
+    job = _EVENT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return job
+
+
+@router.post("/events/ingest")
+def equity_audit_events_ingest(req: EventIngestRequest) -> dict[str, Any]:
+    return event_ingest_manual_headline(
+        Path(_app_settings.data_dir),
+        title=req.title,
+        symbol=req.symbol,
+        channel=req.channel,
+    )
+
+
+@router.post("/events/reset")
+def equity_audit_events_reset() -> dict[str, Any]:
+    event_reset_state(Path(_app_settings.data_dir))
+    return {"status": "ok"}

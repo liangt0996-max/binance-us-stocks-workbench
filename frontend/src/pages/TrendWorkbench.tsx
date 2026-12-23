@@ -24,6 +24,7 @@ import {
   MoveDiagonal2,
   MoveUpRight,
   Plus,
+  Radar,
   RefreshCw,
   Ruler,
   Search,
@@ -77,6 +78,7 @@ import {
   type StrategySignalMarker,
   type StudioStrategyRecord,
 } from '@/components/trend/StrategyStudioModal'
+import { EventEngineModal } from '@/components/trend/EventEngineModal'
 import { cn } from '@/lib/cn'
 
 type WatchTab = 'mine' | 'us' | 'crypto'
@@ -383,6 +385,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const [showScorecardModal, setShowScorecardModal] = useState(false)
   const [showGovernanceModal, setShowGovernanceModal] = useState(false)
   const [showStudioModal, setShowStudioModal] = useState(false)
+  const [showEventModal, setShowEventModal] = useState(false)
   const [activeStudioStrategy, setActiveStudioStrategy] = useState<StudioStrategyRecord | null>(null)
   const [studioMarkers, setStudioMarkers] = useState<StrategySignalMarker[]>([])
   const [showMultiTf, setShowMultiTf] = useState(false)
@@ -1188,6 +1191,16 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
           <button
             type="button"
+            onClick={() => setShowEventModal(true)}
+            title="事件状态机（Phase 1 POLICY 风控包络 + Phase 2 方程式新闻 / 金十 MCP 情报漏斗）"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-[11.5px] font-semibold text-amber-300 transition hover:bg-amber-500/20"
+          >
+            <Radar className="h-3.5 w-3.5" />
+            <span>事件状态机</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowGovernanceModal(true)}
             title="P0 硬风控闸门与 4 把熔断 · P1 试验账本与三关晋升"
             className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 text-[11.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
@@ -1763,6 +1776,14 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
           setActiveStudioStrategy(strat)
           setStudioMarkers(markers)
         }}
+      />
+
+      <EventEngineModal
+        open={showEventModal}
+        onClose={() => setShowEventModal(false)}
+        symbol={symbol}
+        market={market}
+        interval={interval}
       />
 
       <GovernanceModal

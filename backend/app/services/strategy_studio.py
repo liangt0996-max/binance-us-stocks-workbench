@@ -29,6 +29,7 @@ from app.services.binance_lsr import (
     fetch_top_lsr_series,
     rolling_lsr_mean,
 )
+from app.services.event_engine import get_market_session_info
 from app.services.night_research import (
     _extract_json_block,
     append_lesson,
@@ -216,6 +217,33 @@ def _lsr_available_default() -> bool:
     return False
 
 
+def _range_pos(vals: list[float], period: int = 48) -> list[float | None]:
+    """Trailing N-bar percentile position in [0, 100]; returns 50.0 when range is flat."""
+    p = max(2, int(period))
+    out: list[float | None] = [None] * len(vals)
+    for i in range(p - 1, len(vals)):
+        win = vals[i - p + 1 : i + 1]
+        lo = min(win)
+        hi = max(win)
+        span = hi - lo
+        out[i] = 50.0 if span <= 1e-12 else max(0.0, min(100.0, (vals[i] - lo) / span * 100.0))
+    return out
+
+
+def _atr_pct(highs: list[float], lows: list[float], closes: list[float], period: int = 14) -> list[float | None]:
+    """ATR expressed as percentage of close price."""
+    raw_atr = _atr(highs, lows, closes, period)
+    out: list[float | None] = [None] * len(closes)
+    for i, a in enumerate(raw_atr):
+        if a is not None and closes[i] > 0:
+            out[i] = (a / closes[i]) * 100.0
+    return out
+
+
+def _session_cap_default() -> float:
+    return 1.0
+
+
 SANDBOX_HELPERS: dict[str, Any] = {
     "sma": _sma,
     "ema": _ema,
@@ -226,6 +254,9 @@ SANDBOX_HELPERS: dict[str, Any] = {
     "atr": _atr,
     "highest": _highest,
     "lowest": _lowest,
+    "range_pos": _range_pos,
+    "atr_pct": _atr_pct,
+    "session_cap": _session_cap_default,
     "lsr_spread": _lsr_spread_default,
     "lsr_available": _lsr_available_default,
 }
@@ -318,6 +349,8 @@ def execute_strategy_signals(
     code: str,
     bars: list[dict[str, Any]],
     lsr_raw: list[float | None] | None = None,
+    symbol: str = "BTCUSDT",
+    market: str = "crypto",
 ) -> list[int]:
     """Execute validated strategy code inside a restricted sandbox namespace."""
     ok, err = validate_strategy_code(code)
@@ -338,6 +371,9 @@ def execute_strategy_signals(
     aligned_lsr = list(lsr_raw) if lsr_raw is not None and len(lsr_raw) == len(bars) else [None] * len(bars)
     run_helpers = {
         **SANDBOX_HELPERS,
+        "range_pos": _range_pos,
+        "atr_pct": _atr_pct,
+        "session_cap": lambda: float(get_market_session_info(symbol, market).get("alloc_cap", 1.0)),
         "lsr_spread": lambda n=24: rolling_lsr_mean(aligned_lsr, n),
         "lsr_available": lambda: any(v is not None for v in aligned_lsr),
     }
@@ -739,7 +775,7 @@ def evaluate_saved_strategy_markers(
     if eff_mkt == "crypto" and "lsr_spread" in target.get("code", ""):
         lsr_data = fetch_top_lsr_series(data_dir, eff_sym, eff_iv, market=eff_mkt, limit=len(bars))
         lsr_raw = align_lsr_raw_to_bars(bars, lsr_data)
-    signals = execute_strategy_signals(target["code"], bars, lsr_raw=lsr_raw)
+    signals = execute_strategy_signals(target["code"], bars, lsr_raw=lsr_raw, symbol=eff_sym, market=eff_mkt)
     markers = extract_signal_markers(bars, signals)
     latest_sig = signals[-2] if len(signals) >= 2 else (signals[-1] if signals else 0)
     return {
@@ -789,7 +825,7 @@ async def generate_and_evaluate_strategy(
             '只能调用 h["sma"](vals,p)、h["ema"](vals,p)、h["rsi"](vals,p)、'
             'h["boll"](vals,p,mult)->(up,mid,lo)、h["macd"](vals,f,s,sig)->(dif,dea,hist)、'
             'h["atr"](highs,lows,closes,p)、h["highest"](vals,p,True)、h["lowest"](vals,p,True)、'
-            'h["rolling_std"](vals,p)、h["lsr_spread"](n=24)（币安永续大户持仓比分歧 log(tp)-log(ta) 滚动均值，>=70%有效点，非crypto/缺失为None）、h["lsr_available"]() 以及 abs/min/max/round/len/int/float/bool/range/zip/enumerate/sum。'
+            'h["rolling_std"](vals,p)、h["range_pos"](vals,n=48)（近N根K线分位[0,100]）、h["atr_pct"](highs,lows,closes,n=14)（ATR占收盘价百分比）、h["session_cap"]()（跨市场时段风险上限系数0.3~1.0）、h["lsr_spread"](n=24)（币安永续大户持仓比分歧 log(tp)-log(ta) 滚动均值，>=70%有效点，非crypto/缺失为None）、h["lsr_available"]() 以及 abs/min/max/round/len/int/float/bool/range/zip/enumerate/sum。'
         )
         import asyncio as _asyncio
         try:
@@ -831,7 +867,7 @@ async def generate_and_evaluate_strategy(
             lsr_status = f"已接入币安大户数据（有效 {lsr_data.get('valid_count', 0)} 点" + (f"，当前 LSR24={latest_val:+.4f}）" if isinstance(latest_val, (int, float)) else "）")
         else:
             lsr_status = f"暂不可用: {lsr_data.get('reason') or '无数据'}"
-    signals = execute_strategy_signals(code, bars, lsr_raw=lsr_raw)
+    signals = execute_strategy_signals(code, bars, lsr_raw=lsr_raw, symbol=symbol, market=market)
     trial_num = count_trials(data_dir) + 1
     metrics = evaluate_signals_split(
         bars,
