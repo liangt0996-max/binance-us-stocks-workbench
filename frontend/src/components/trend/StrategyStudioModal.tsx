@@ -121,6 +121,7 @@ export function StrategyStudioModal({
   const [idea, setIdea] = useState(EXAMPLE_IDEAS[0])
   const [loading, setLoading] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const [stageText, setStageText] = useState<string>('')
   const [reviewing, setReviewing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [latestResult, setLatestResult] = useState<{
@@ -154,13 +155,14 @@ export function StrategyStudioModal({
   const handleGenerate = async () => {
     if (!idea.trim()) return
     setGenerating(true)
+    setStageText('正在提交 5 角色策略生成任务...')
     setError(null)
     try {
       const r = await fetch('/api/equity-audit/studio/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          idea: idea.trim(),
+          idea: idea.trim().slice(0, 4000),
           symbol,
           market,
           interval,
@@ -168,15 +170,46 @@ export function StrategyStudioModal({
           fee_bps: 10,
         }),
       })
-      const data = await r.json()
+      const ct = r.headers.get('content-type') || ''
+      const data = ct.includes('application/json') ? await r.json() : { detail: await r.text() }
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`)
-      setLatestResult({ strategy: data.strategy, markers: data.markers })
-      setState(data.state)
-      onApplyOverlay(data.strategy, data.markers)
+
+      // Legacy synchronous response fallback
+      if (data.strategy && data.markers) {
+        setLatestResult({ strategy: data.strategy, markers: data.markers })
+        setState(data.state)
+        onApplyOverlay(data.strategy, data.markers)
+        return
+      }
+
+      const jobId = data.job_id as string | undefined
+      if (!jobId) throw new Error('后端未返回任务 ID，请刷新后重试')
+
+      setStageText(data.stage || '正在生成沙箱代码与回测...')
+      const deadline = Date.now() + 90_000
+      while (Date.now() < deadline) {
+        await new Promise(res => setTimeout(res, 1200))
+        const jr = await fetch(`/api/equity-audit/studio/job/${encodeURIComponent(jobId)}`)
+        const jct = jr.headers.get('content-type') || ''
+        const jd = jct.includes('application/json') ? await jr.json() : { detail: await jr.text() }
+        if (!jr.ok) throw new Error(jd.detail || `HTTP ${jr.status}`)
+        if (jd.stage) setStageText(jd.stage)
+        if (jd.status === 'done' && jd.result) {
+          setLatestResult({ strategy: jd.result.strategy, markers: jd.result.markers })
+          setState(jd.result.state)
+          onApplyOverlay(jd.result.strategy, jd.result.markers)
+          return
+        }
+        if (jd.status === 'error') {
+          throw new Error(jd.error || '策略生成失败')
+        }
+      }
+      throw new Error('生成任务超时，请重试或缩短策略描述')
     } catch (e) {
       setError((e as Error).message)
     } finally {
       setGenerating(false)
+      setStageText('')
     }
   }
 
@@ -386,7 +419,7 @@ export function StrategyStudioModal({
                     className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-4 py-1.5 text-xs font-semibold text-black transition hover:bg-accent/90 disabled:opacity-50"
                   >
                     {generating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bot className="h-3.5 w-3.5" />}
-                    <span>{generating ? '5 角色协作生成与回测中...' : '生成代码并回测（自动叠加 B/S）'}</span>
+                    <span>{generating ? (stageText || '5 角色协作生成与回测中...') : '生成代码并回测（自动叠加 B/S）'}</span>
                   </button>
                 </div>
               </div>

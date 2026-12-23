@@ -722,14 +722,18 @@ async def generate_and_evaluate_strategy(
             'h["atr"](highs,lows,closes,p)、h["highest"](vals,p,True)、h["lowest"](vals,p,True)、'
             'h["rolling_std"](vals,p) 以及 abs/min/max/round/len/int/float/bool/range/zip/enumerate/sum。'
         )
+        import asyncio as _asyncio
         try:
-            raw = await ai_provider.generate_ai_text(
-                [
-                    {"role": "system", "content": "你是严谨的量化策略研发团队（Scout+Quant+Skeptic），只输出合法 JSON。"},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.2,
-                max_tokens=1200,
+            raw = await _asyncio.wait_for(
+                ai_provider.generate_ai_text(
+                    [
+                        {"role": "system", "content": "你是严谨的量化策略研发团队（Scout+Quant+Skeptic），只输出合法 JSON。"},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.2,
+                    max_tokens=1200,
+                ),
+                timeout=35.0,
             )
             parsed = _extract_json_block(raw)
             if parsed and isinstance(parsed.get("code"), str):
@@ -855,14 +859,18 @@ async def run_daily_coach_review(data_dir: Path) -> dict[str, Any]:
             "请以 Coach 教练角色输出合法 JSON：\n"
             '{"summary": "今日交易状态总结（2句话）", "one_action": "明天唯一要优先验证的 1 条具体改进动作"}'
         )
+        import asyncio as _asyncio
         try:
-            raw = await ai_provider.generate_ai_text(
-                [
-                    {"role": "system", "content": "你是克制的量化交易教练，只提 1 条可证伪改进建议，只输出合法 JSON。"},
-                    {"role": "user", "content": prompt},
-                ],
-                temperature=0.2,
-                max_tokens=400,
+            raw = await _asyncio.wait_for(
+                ai_provider.generate_ai_text(
+                    [
+                        {"role": "system", "content": "你是克制的量化交易教练，只提 1 条可证伪改进建议，只输出合法 JSON。"},
+                        {"role": "user", "content": prompt},
+                    ],
+                    temperature=0.2,
+                    max_tokens=400,
+                ),
+                timeout=25.0,
             )
             parsed = _extract_json_block(raw)
             if parsed and parsed.get("summary") and parsed.get("one_action"):

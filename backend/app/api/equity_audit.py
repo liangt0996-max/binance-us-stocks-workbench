@@ -1146,7 +1146,7 @@ from app.services.strategy_studio import (
 
 
 class StudioGenerateRequest(BaseModel):
-    idea: str = Field(..., min_length=4, max_length=1000)
+    idea: str = Field(..., min_length=4, max_length=4000)
     symbol: str = Field(default="BTCUSDT", min_length=1, max_length=24)
     market: str = Field(default="crypto", min_length=1, max_length=16)
     interval: str = Field(default="1h", min_length=1, max_length=10)
@@ -1175,18 +1175,24 @@ def equity_audit_studio_state() -> dict[str, Any]:
     return studio_get_state(Path(_app_settings.data_dir))
 
 
-@router.post("/studio/generate")
-async def equity_audit_studio_generate(req: StudioGenerateRequest) -> dict[str, Any]:
-    k_res = await asyncio.to_thread(
-        equity_audit_klines,
-        req.symbol.upper(),
-        req.market.lower(),
-        req.interval,
-        req.limit,
-    )
-    bars = k_res.get("bars") or []
+import uuid as _studio_uuid
+
+_STUDIO_JOBS: dict[str, dict[str, Any]] = {}
+
+
+async def _run_studio_generate_job(job_id: str, req: StudioGenerateRequest) -> None:
     try:
-        return await studio_generate_strategy(
+        _STUDIO_JOBS[job_id]["stage"] = f"正在拉取 {req.symbol.upper()} ({req.interval}) K 线数据..."
+        k_res = await asyncio.to_thread(
+            equity_audit_klines,
+            req.symbol.upper(),
+            req.market.lower(),
+            req.interval,
+            req.limit,
+        )
+        bars = k_res.get("bars") or []
+        _STUDIO_JOBS[job_id]["stage"] = "Scout / Quant / Skeptic 正在协作生成沙箱代码与回测..."
+        result = await studio_generate_strategy(
             Path(_app_settings.data_dir),
             idea=req.idea,
             symbol=req.symbol.upper(),
@@ -1195,8 +1201,47 @@ async def equity_audit_studio_generate(req: StudioGenerateRequest) -> dict[str, 
             bars=bars,
             fee_bps=req.fee_bps,
         )
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+        _STUDIO_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "done",
+            "stage": "完成",
+            "result": result,
+            "error": None,
+        }
+    except Exception as exc:
+        _STUDIO_JOBS[job_id] = {
+            "job_id": job_id,
+            "status": "error",
+            "stage": "失败",
+            "result": None,
+            "error": str(exc),
+        }
+
+
+@router.post("/studio/generate")
+async def equity_audit_studio_generate(req: StudioGenerateRequest) -> dict[str, Any]:
+    job_id = _studio_uuid.uuid4().hex[:10]
+    _STUDIO_JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "running",
+        "stage": "任务已提交，准备拉取行情...",
+        "result": None,
+        "error": None,
+    }
+    # Keep job dict bounded
+    if len(_STUDIO_JOBS) > 40:
+        for old_key in list(_STUDIO_JOBS.keys())[:-20]:
+            _STUDIO_JOBS.pop(old_key, None)
+    asyncio.create_task(_run_studio_generate_job(job_id, req))
+    return {"job_id": job_id, "status": "running", "stage": _STUDIO_JOBS[job_id]["stage"]}
+
+
+@router.get("/studio/job/{job_id}")
+def equity_audit_studio_job(job_id: str) -> dict[str, Any]:
+    job = _STUDIO_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return job
 
 
 @router.post("/studio/activate")
