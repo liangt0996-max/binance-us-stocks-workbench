@@ -569,10 +569,31 @@ async def lifespan(app: FastAPI):
         )
     app.state.mining_process_lock = mining_process_lock
     app.state.mining_lock_acquired = lock_acquired
+    import asyncio as _ev_asyncio
+
+    async def _event_scheduler_bg() -> None:
+        from app.services.event_engine import run_scheduler_tick
+        from app.api.equity_audit import _safe_fetch_bars_for_event
+
+        await _ev_asyncio.sleep(15.0)
+        while True:
+            try:
+                await run_scheduler_tick(
+                    Path(settings.data_dir),
+                    fetch_bars_fn=_safe_fetch_bars_for_event,
+                )
+            except Exception as _exc:
+                logger.warning("event scheduler tick error: %s", _exc)
+            await _ev_asyncio.sleep(60.0)
+
+    event_scheduler_task = None
     try:
         async with _application_lifespan(app):
+            event_scheduler_task = _ev_asyncio.create_task(_event_scheduler_bg())
             yield
     finally:
+        if event_scheduler_task is not None:
+            event_scheduler_task.cancel()
         # 用 lock.acquired 而非启动时的 flag: 强制释放接管后同样要在退出时释放
         if mining_process_lock.acquired:
             mining_process_lock.release()

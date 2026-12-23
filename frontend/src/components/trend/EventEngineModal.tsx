@@ -21,12 +21,31 @@ import {
 import { cn } from '@/lib/cn'
 import type { UnifiedMarket } from '@/lib/assetCatalog'
 
+export interface EventWavePlan {
+  id?: string
+  symbol?: string
+  side?: string
+  status?: string
+  horizon?: string
+  entry_zone?: [number, number] | number[]
+  structure_price?: number
+  stop_price?: number
+  take_profit_price?: number
+  rr_net?: number
+  confidence?: number
+  risk_pct?: number
+  reason?: string
+  source_event_id?: string
+  created_at?: number
+}
+
 interface EventEngineModalProps {
   open: boolean
   onClose: () => void
   symbol: string
   market: UnifiedMarket
   interval: string
+  onPlotPlan?: (plan: EventWavePlan) => void
 }
 
 interface EventSessionInfo {
@@ -127,8 +146,20 @@ interface EventStateResponse {
     channels: string
     max_daily_calls: number
     enabled: boolean
+    auto_patrol_enabled?: boolean
+    patrol_interval_min?: number
+    daily_review_enabled?: boolean
+    daily_review_hour_bjt?: number
     jin10_configured: boolean
   }
+  scheduler?: {
+    last_patrol_at?: number
+    last_patrol_status?: string
+    last_daily_review_day?: string
+    last_daily_review_at?: number
+    last_daily_review_summary?: string
+  }
+  rejected_plans?: Array<{ ts?: number; symbol?: string; reason?: string }>
   ai_provider: {
     configured: boolean
     provider?: string
@@ -186,7 +217,7 @@ function fmtPct(v: number | null | undefined, digits = 2): string {
   return `${v.toFixed(digits)}%`
 }
 
-export function EventEngineModal({ open, onClose, symbol, market, interval }: EventEngineModalProps) {
+export function EventEngineModal({ open, onClose, symbol, market, interval, onPlotPlan }: EventEngineModalProps) {
   const [tab, setTab] = useState<ModalTab>('overview')
   const [state, setState] = useState<EventStateResponse | null>(null)
   const [loading, setLoading] = useState(false)
@@ -207,7 +238,13 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
   const [cfgMaxCalls, setCfgMaxCalls] = useState(24)
   const [cfgEnabled, setCfgEnabled] = useState(true)
   const [cfgJin10Key, setCfgJin10Key] = useState('__KEEP__')
+  const [cfgAutoPatrol, setCfgAutoPatrol] = useState(true)
+  const [cfgPatrolMin, setCfgPatrolMin] = useState(60)
+  const [cfgDailyReview, setCfgDailyReview] = useState(true)
+  const [cfgReviewHour, setCfgReviewHour] = useState(8)
   const [savingCfg, setSavingCfg] = useState(false)
+  const [submittingPlanId, setSubmittingPlanId] = useState<string | null>(null)
+  const [tickingReview, setTickingReview] = useState(false)
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -236,6 +273,10 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
       setCfgChannels(data.config.channels || '')
       setCfgMaxCalls(data.config.max_daily_calls || 24)
       setCfgEnabled(Boolean(data.config.enabled))
+      setCfgAutoPatrol(data.config.auto_patrol_enabled !== false)
+      setCfgPatrolMin(data.config.patrol_interval_min || 60)
+      setCfgDailyReview(data.config.daily_review_enabled !== false)
+      setCfgReviewHour(data.config.daily_review_hour_bjt ?? 8)
       setCfgJin10Key(data.config.jin10_configured ? '__KEEP__' : '')
     } catch (e) {
       setError(e instanceof Error ? e.message : '加载事件状态机失败')
@@ -350,6 +391,10 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
           channels: cfgChannels,
           max_daily_calls: Number(cfgMaxCalls) || 24,
           enabled: cfgEnabled,
+          auto_patrol_enabled: cfgAutoPatrol,
+          patrol_interval_min: Number(cfgPatrolMin) || 60,
+          daily_review_enabled: cfgDailyReview,
+          daily_review_hour_bjt: Number(cfgReviewHour),
           jin10_api_key: cfgJin10Key,
         }),
       })
@@ -375,6 +420,59 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
     } finally {
       window.clearTimeout(timer)
       setSavingCfg(false)
+    }
+  }
+
+  const handleApplyPaper = async (plan: EventWavePlan) => {
+    const pid = plan.id || plan.symbol || ''
+    if (!pid || submittingPlanId) return
+    setSubmittingPlanId(pid)
+    setError(null)
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(() => ctrl.abort(), 10_000)
+    try {
+      const res = await fetch('/api/equity-audit/events/apply-paper', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: ctrl.signal,
+        body: JSON.stringify({ plan_id: plan.id, symbol: plan.symbol }),
+      })
+      if (!res.ok) {
+        const txt = await res.text().catch(() => '')
+        throw new Error(txt || `HTTP ${res.status}`)
+      }
+      const data = (await res.json()) as { allowed?: boolean; gate?: { reasons?: string[] } }
+      if (data.allowed) {
+        showToast(`${plan.symbol} 波段计划已通过 P0 风控并写入模拟盘`)
+      } else {
+        setError(`P0 风控拦截：${(data.gate?.reasons || ['未满足硬风控']).join('；')}`)
+      }
+      void fetchState()
+    } catch (err) {
+      setError(err instanceof DOMException && err.name === 'AbortError' ? '提交模拟盘超时（>10s）' : (err instanceof Error ? err.message : '提交模拟盘失败'))
+    } finally {
+      window.clearTimeout(timer)
+      setSubmittingPlanId(null)
+    }
+  }
+
+  const handleTriggerReview = async () => {
+    if (tickingReview) return
+    setTickingReview(true)
+    setError(null)
+    try {
+      const res = await fetch('/api/equity-audit/events/tick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force_patrol: false, force_review: true }),
+      })
+      if (!res.ok) throw new Error(`HTTP ${res.status}`)
+      showToast('已触发每日 Coach 复盘并记录审计流水')
+      void fetchState()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '触发复盘失败')
+    } finally {
+      setTickingReview(false)
     }
   }
 
@@ -811,7 +909,8 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
                           <th className="py-1.5 pr-2">结构位</th>
                           <th className="py-1.5 pr-2">止损价</th>
                           <th className="py-1.5 pr-2">止盈价</th>
-                          <th className="py-1.5 text-right">净 R/R</th>
+                          <th className="py-1.5 pr-2 text-right">净 R/R</th>
+                          <th className="py-1.5 text-right">联动操作</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-border/50 font-mono">
@@ -832,7 +931,28 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
                             <td className="py-2 pr-2 text-secondary">{fmtNum(p.structure_price)}</td>
                             <td className="py-2 pr-2 text-danger">{fmtNum(p.stop_price)}</td>
                             <td className="py-2 pr-2 text-bull">{fmtNum(p.take_profit_price)}</td>
-                            <td className="py-2 text-right font-bold text-foreground">{fmtNum(p.rr_net, 2)}</td>
+                            <td className="py-2 pr-2 text-right font-bold text-foreground">{fmtNum(p.rr_net, 2)}</td>
+                            <td className="py-2 text-right font-sans">
+                              <div className="inline-flex items-center gap-1">
+                                {onPlotPlan && (
+                                  <button
+                                    type="button"
+                                    onClick={() => { onPlotPlan(p); showToast(`已将 ${p.symbol} 计划线画到 K 线图`) }}
+                                    className="rounded border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-300 hover:bg-sky-500/20"
+                                  >
+                                    画到K线
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={submittingPlanId === (p.id || p.symbol) || p.status === 'paper_submitted'}
+                                  onClick={() => void handleApplyPaper(p)}
+                                  className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                                >
+                                  {p.status === 'paper_submitted' ? '已入模拟盘' : (submittingPlanId === (p.id || p.symbol) ? '校验中...' : '提交模拟盘')}
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -840,6 +960,23 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
                   </div>
                 )}
               </div>
+
+              {(state?.rejected_plans ?? []).length > 0 && (
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/5 p-3">
+                  <div className="mb-1.5 text-xs font-semibold text-amber-300">
+                    未成单风控拦截原因（近 {state?.rejected_plans?.length ?? 0} 条）
+                  </div>
+                  <div className="max-h-28 space-y-1 overflow-y-auto text-[11px]">
+                    {state?.rejected_plans?.map((r, idx) => (
+                      <div key={idx} className="flex items-center justify-between gap-2 rounded bg-surface/80 px-2 py-1">
+                        <span className="font-mono font-semibold text-foreground">{r.symbol}</span>
+                        <span className="flex-1 text-secondary">{r.reason}</span>
+                        <span className="shrink-0 text-[10px] text-muted">{fmtTime(r.ts)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid gap-3 md:grid-cols-2">
                 <div className="rounded-xl border border-border bg-elevated/30 p-3">
@@ -943,6 +1080,70 @@ export function EventEngineModal({ open, onClose, symbol, market, interval }: Ev
                   />
                   <span>启用事件状态机情报抓取</span>
                 </label>
+
+                <div className="space-y-2 rounded-lg border border-border/70 bg-surface/60 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={cfgAutoPatrol}
+                        onChange={e => setCfgAutoPatrol(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-amber-400"
+                      />
+                      <span>每小时自动巡检</span>
+                    </label>
+                    <label className="flex items-center gap-1 text-[10.5px] text-secondary">
+                      <span>间隔</span>
+                      <input
+                        type="number"
+                        min={15}
+                        max={720}
+                        value={cfgPatrolMin}
+                        onChange={e => setCfgPatrolMin(Number(e.target.value))}
+                        className="h-6 w-14 rounded border border-border bg-surface px-1.5 font-mono text-[11px] text-foreground"
+                      />
+                      <span>分钟</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground">
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={cfgDailyReview}
+                        onChange={e => setCfgDailyReview(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-emerald-400"
+                      />
+                      <span>每日定时复盘（北京时间）</span>
+                    </label>
+                    <label className="flex items-center gap-1 text-[10.5px] text-secondary">
+                      <span>每天</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={23}
+                        value={cfgReviewHour}
+                        onChange={e => setCfgReviewHour(Number(e.target.value))}
+                        className="h-6 w-12 rounded border border-border bg-surface px-1.5 font-mono text-[11px] text-foreground"
+                      />
+                      <span>:00</span>
+                    </label>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[10px] text-muted">
+                    <span>
+                      上次巡检：{fmtTime(state?.scheduler?.last_patrol_at)} · 上次复盘：{state?.scheduler?.last_daily_review_day || '未运行'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={tickingReview}
+                      onClick={() => void handleTriggerReview()}
+                      className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                    >
+                      {tickingReview ? '复盘中...' : '立即复盘一次'}
+                    </button>
+                  </div>
+                </div>
 
                 <div className="flex items-center gap-2 pt-1">
                   <button

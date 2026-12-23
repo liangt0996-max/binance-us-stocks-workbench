@@ -114,7 +114,11 @@ MACRO_RE = re.compile(
     r"|(美联储|鲍威尔|降息|加息|关税|特朗普|非农|通胀|美债|央行)",
     re.I,
 )
-A_SHARE_NOISE_RE = re.compile(r"(A股|沪指|深成指|创业板|科创板|北交所|涨停|跌停)")
+A_SHARE_NOISE_RE = re.compile(
+    r"(A股|沪指|深成指|创业板|科创板|北交所|涨停|跌停|深交所|上交所|证监会|"
+    r"发行股份购买资产|关联交易草案|募集配套资金|回购股份|股权激励|员工持股计划|"
+    r"回购价格不超过|董事会|股东大会|增资扩股|主动终止上市|湖南黄金|中赋科技|岭南控股|兴森科技|精测电子)"
+)
 JIN10_AD_DROP_RE = re.compile(r"(下载.*壁纸|周历壁纸|金十图示|今日重点关注的财经数据与事件|欢迎进入链接网页)", re.I)
 SOFT_COMMENTARY_RE = re.compile(
     r"(经济学家|分析师|策略师|研报指出|研报称|研报|期货盯盘神器|市场深谈|专属文章|机构：|机构预计|咨询数据|展望报告|每日科技要闻速递|最新24小时局势跟踪)",
@@ -149,7 +153,7 @@ ENTITY_ALIAS_RULES: list[tuple[re.Pattern[str], list[str]]] = [
     (re.compile(r"\b(tencent)\b|腾讯", re.I), ["TENCENT"]),
     (re.compile(r"\b(nasdaq|qqq)\b|纳斯达克|纳指", re.I), ["QQQ"]),
     (re.compile(r"\b(s&p|spy|spx)\b|标普", re.I), ["SPY"]),
-    (re.compile(r"\b(gold|xau|paxg)\b|黄金|金价", re.I), ["XAU"]),
+    (re.compile(r"\b(gold|xau|paxg)\b|金价|现货黄金|国际黄金|COMEX黄金|(?<![湖南山东赤峰中金西部])黄金(?!矿|集团|股|珠宝|饰品|公告|草案)", re.I), ["XAU"]),
     (re.compile(r"\b(silver|xag)\b|白银|银价", re.I), ["XAG"]),
     (re.compile(r"\b(crude|oil|wti|brent|opec)\b|原油|油价|欧佩克", re.I), ["CL"]),
     (re.compile(r"\b(bitcoin|btc)\b|比特币|大饼", re.I), ["BTC"]),
@@ -208,7 +212,11 @@ def load_event_config(data_dir: Path) -> dict[str, Any]:
         "jin10_api_key": "",
         "channels": "main,binance,tradfi,tfmoves,major,korean,elon,cz,hl",
         "max_daily_calls": 56,
-        "enabled": False,
+        "enabled": True,
+        "auto_patrol_enabled": True,
+        "patrol_interval_min": 60,
+        "daily_review_enabled": True,
+        "daily_review_hour_bjt": 8,
     }
     if not p.exists():
         return default
@@ -229,6 +237,14 @@ def save_event_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
         cfg["max_daily_calls"] = max(4, min(200, int(patch["max_daily_calls"])))
     if "enabled" in patch and patch["enabled"] is not None:
         cfg["enabled"] = bool(patch["enabled"])
+    if "auto_patrol_enabled" in patch and patch["auto_patrol_enabled"] is not None:
+        cfg["auto_patrol_enabled"] = bool(patch["auto_patrol_enabled"])
+    if "patrol_interval_min" in patch and patch["patrol_interval_min"] is not None:
+        cfg["patrol_interval_min"] = max(15, min(720, int(patch["patrol_interval_min"])))
+    if "daily_review_enabled" in patch and patch["daily_review_enabled"] is not None:
+        cfg["daily_review_enabled"] = bool(patch["daily_review_enabled"])
+    if "daily_review_hour_bjt" in patch and patch["daily_review_hour_bjt"] is not None:
+        cfg["daily_review_hour_bjt"] = max(0, min(23, int(patch["daily_review_hour_bjt"])))
     if "jin10_api_key" in patch and patch["jin10_api_key"] is not None:
         val = str(patch["jin10_api_key"]).strip()
         if val != "__KEEP__":
@@ -238,6 +254,10 @@ def save_event_config(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
         "channels": cfg["channels"],
         "max_daily_calls": cfg["max_daily_calls"],
         "enabled": cfg["enabled"],
+        "auto_patrol_enabled": cfg["auto_patrol_enabled"],
+        "patrol_interval_min": cfg["patrol_interval_min"],
+        "daily_review_enabled": cfg["daily_review_enabled"],
+        "daily_review_hour_bjt": cfg["daily_review_hour_bjt"],
         "jin10_configured": bool(cfg.get("jin10_api_key")),
     }
 
@@ -475,8 +495,10 @@ def classify_news_item(item: dict[str, Any], allowed_channels: set[str], now: fl
         return False, f"旧闻({int(age_sec // 60)}m前)", "T2_CONTEXT", matched
     if ch == "jin10_flash" and JIN10_AD_DROP_RE.search(text):
         return False, "广告/图示", "T2_CONTEXT", matched
-    if ch == "jin10_flash" and A_SHARE_NOISE_RE.search(text) and not MACRO_RE.search(text) and not matched:
-        return False, "纯A股盘中噪音", "T2_CONTEXT", matched
+    if ch == "jin10_flash" and A_SHARE_NOISE_RE.search(text) and not MACRO_RE.search(text):
+        non_cn = [s for s in matched if s in ("NVDA", "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "AMD", "BTC", "ETH", "SOL", "QQQ", "SPY", "CL")]
+        if not non_cn:
+            return False, "A股公司公告噪音", "T2_CONTEXT", []
 
     is_rev = bool(REVERSAL_RE.search(text))
     is_soft = bool(SOFT_COMMENTARY_RE.search(text))
@@ -665,38 +687,60 @@ def evaluate_ai_schedule(state: dict[str, Any], batch: list[dict[str, Any]], now
     return {"fire": False, "mode": "cooldown", "reason": "微批聚合冷却中"}
 
 
+def _record_reject(state: dict[str, Any], sym: str, reason: str, now: float) -> None:
+    arr = state.setdefault("rejected_plans", [])
+    arr.append({"ts": now, "symbol": sym, "reason": reason[:140]})
+    if len(arr) > 15:
+        del arr[:-15]
+
+
 def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any], now: float) -> bool:
     sym = str(d.get("symbol") or "").upper()
-    action = str(d.get("action") or "observe")
+    action = str(d.get("action") or "")
+    if not action and d.get("side") in ("long", "short"):
+        action = "open_long" if d["side"] == "long" else "open_short"
     if action not in ("open_long", "open_short"):
         return False
     conf = float(d.get("confidence") or 0.0)
     if conf < POLICY["min_confidence"]:
+        _record_reject(state, sym, f"置信度 {conf:.2f} < {POLICY['min_confidence']:.2f}", now)
         return False
     zone = d.get("entry_zone")
+    if not (isinstance(zone, list) and len(zone) == 2):
+        lo_raw = float(d.get("entry_low") or 0.0)
+        hi_raw = float(d.get("entry_high") or lo_raw)
+        if lo_raw > 0 and hi_raw >= lo_raw:
+            zone = [lo_raw, hi_raw]
     stop = float(d.get("stop_price") or 0.0)
     tp = float(d.get("take_profit_price") or 0.0)
     struct_px = float(d.get("structure_price") or 0.0)
     if not (isinstance(zone, list) and len(zone) == 2 and float(zone[0]) > 0 and float(zone[1]) >= float(zone[0])):
+        _record_reject(state, sym, "缺少有效入场区间 entry_zone", now)
         return False
     lo, hi = float(zone[0]), float(zone[1])
     sign = 1.0 if action == "open_long" else -1.0
     if not (stop > 0 and tp > 0 and struct_px > 0):
+        _record_reject(state, sym, "止损/止盈/结构位不完整", now)
         return False
     # Hard structural ordering: long => stop < structure < lo <= hi < tp
     if sign > 0 and not (stop < struct_px < lo and tp > hi):
+        _record_reject(state, sym, "多单价位顺序违规(需 stop < structure < entry < tp)", now)
         return False
     if sign < 0 and not (stop > struct_px > hi and tp < lo):
+        _record_reject(state, sym, "空单价位顺序违规(需 stop > structure > entry > tp)", now)
         return False
     mid_entry = (lo + hi) / 2.0
     atr_pct = float(structure.get("atr1h_pct") or 0.0)
     horizon = str(d.get("horizon") or "swing")
     min_stop_pct = compute_min_struct_stop_pct(sym, atr_pct, horizon)
-    if abs(mid_entry - stop) / mid_entry < min_stop_pct:
+    actual_stop_pct = abs(mid_entry - stop) / mid_entry
+    if actual_stop_pct < min_stop_pct:
+        _record_reject(state, sym, f"止损过窄 {actual_stop_pct*100:.2f}% < ATR地板 {min_stop_pct*100:.2f}%", now)
         return False
     friction = mid_entry * POLICY["friction"]
     rr = (abs(tp - mid_entry) - friction) / (abs(mid_entry - stop) + friction)
     if rr < POLICY["min_rr_ratio"]:
+        _record_reject(state, sym, f"净盈亏比 {rr:.2f} < {POLICY['min_rr_ratio']:.2f}", now)
         return False
 
     plans = state.setdefault("plans", {})
@@ -912,8 +956,14 @@ def get_public_event_state(
             "channels": cfg["channels"],
             "max_daily_calls": cfg["max_daily_calls"],
             "enabled": cfg["enabled"],
+            "auto_patrol_enabled": bool(cfg.get("auto_patrol_enabled", True)),
+            "patrol_interval_min": int(cfg.get("patrol_interval_min", 60)),
+            "daily_review_enabled": bool(cfg.get("daily_review_enabled", True)),
+            "daily_review_hour_bjt": int(cfg.get("daily_review_hour_bjt", 8)),
             "jin10_configured": bool(cfg.get("jin10_api_key")),
         },
+        "scheduler": state.get("scheduler", {}),
+        "rejected_plans": list(reversed(state.get("rejected_plans", [])[-15:])),
         "ai_provider": get_ai_provider_status(),
         "token_bucket": {
             "tier0_hour": len(state["tier0_call_history"]),
@@ -1129,3 +1179,95 @@ async def run_event_cycle(
         "schedule": sched,
         "state": get_public_event_state(data_dir, symbol=symbol, market=market, structure=structure),
     }
+
+
+async def run_scheduler_tick(
+    data_dir: Path,
+    *,
+    fetch_bars_fn: Any = None,
+    force_patrol: bool = False,
+    force_review: bool = False,
+) -> dict[str, Any]:
+    """Check & execute hourly auto-patrol and 08:00 BJT daily Coach review."""
+    now = time.time()
+    bjt_now = datetime.datetime.fromtimestamp(now, tz=datetime.timezone(datetime.timedelta(hours=8)))
+    bjt_day = bjt_now.strftime("%Y-%m-%d")
+    cfg = load_event_config(data_dir)
+    state = load_event_state(data_dir)
+    sched = state.setdefault("scheduler", {})
+    actions: list[str] = []
+
+    # 1. Hourly auto-patrol
+    interval_sec = max(15, int(cfg.get("patrol_interval_min", 60))) * 60
+    last_patrol = float(sched.get("last_patrol_at") or 0.0)
+    if force_patrol or (cfg.get("auto_patrol_enabled", True) and (now - last_patrol) >= interval_sec):
+        bars = []
+        if callable(fetch_bars_fn):
+            try:
+                bars = await asyncio.to_thread(fetch_bars_fn, "BTCUSDT", "crypto", "1h", 120)
+            except Exception:
+                bars = []
+        try:
+            await run_event_cycle(
+                data_dir,
+                symbol="BTCUSDT",
+                market="crypto",
+                interval="1h",
+                bars=bars,
+                force=False,
+            )
+            state = load_event_state(data_dir)
+            sched = state.setdefault("scheduler", {})
+            sched["last_patrol_at"] = now
+            sched["last_patrol_status"] = "ok"
+            state.setdefault("audit", []).append({
+                "ts": now,
+                "type": "auto_patrol",
+                "action": "每小时自动巡检",
+                "symbol": "BTCUSDT",
+                "detail": "定时巡检已完成（BTCUSDT 1h）",
+            })
+            save_event_state(data_dir, state)
+            actions.append("patrol")
+        except Exception as exc:
+            sched["last_patrol_at"] = now
+            sched["last_patrol_status"] = f"error: {type(exc).__name__}"
+            save_event_state(data_dir, state)
+
+    # 2. Daily review at 08:00 BJT
+    target_hour = int(cfg.get("daily_review_hour_bjt", 8))
+    last_day = str(sched.get("last_daily_review_day") or "")
+    due_review = (
+        cfg.get("daily_review_enabled", True)
+        and bjt_now.hour >= target_hour
+        and last_day != bjt_day
+    )
+    if force_review or due_review:
+        try:
+            from app.services.strategy_studio import run_daily_coach_review
+
+            rev = await run_daily_coach_review(data_dir)
+            state = load_event_state(data_dir)
+            sched = state.setdefault("scheduler", {})
+            sched["last_daily_review_day"] = bjt_day
+            sched["last_daily_review_at"] = now
+            summary = str(rev.get("summary") or rev.get("lesson") or "已完成每日复盘")[:160]
+            sched["last_daily_review_summary"] = summary
+            state.setdefault("audit", []).append({
+                "ts": now,
+                "type": "daily_review",
+                "action": f"每日 {target_hour:02d}:00 复盘",
+                "symbol": "PORTFOLIO",
+                "detail": summary,
+            })
+            save_event_state(data_dir, state)
+            actions.append("daily_review")
+        except Exception as exc:
+            state = load_event_state(data_dir)
+            sched = state.setdefault("scheduler", {})
+            sched["last_daily_review_day"] = bjt_day
+            sched["last_daily_review_at"] = now
+            sched["last_daily_review_summary"] = f"复盘异常: {type(exc).__name__}"
+            save_event_state(data_dir, state)
+
+    return {"actions": actions, "scheduler": sched, "bjt_now": bjt_now.strftime("%Y-%m-%d %H:%M")}

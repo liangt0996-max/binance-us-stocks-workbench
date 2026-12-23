@@ -1325,6 +1325,10 @@ class EventConfigRequest(BaseModel):
     channels: str | None = None
     max_daily_calls: int | None = Field(default=None, ge=1, le=200)
     enabled: bool | None = None
+    auto_patrol_enabled: bool | None = None
+    patrol_interval_min: int | None = Field(default=None, ge=15, le=720)
+    daily_review_enabled: bool | None = None
+    daily_review_hour_bjt: int | None = Field(default=None, ge=0, le=23)
     jin10_api_key: str | None = None
 
 
@@ -1378,6 +1382,14 @@ def equity_audit_events_config(req: EventConfigRequest) -> dict[str, Any]:
         patch["max_daily_calls"] = req.max_daily_calls
     if req.enabled is not None:
         patch["enabled"] = req.enabled
+    if req.auto_patrol_enabled is not None:
+        patch["auto_patrol_enabled"] = req.auto_patrol_enabled
+    if req.patrol_interval_min is not None:
+        patch["patrol_interval_min"] = req.patrol_interval_min
+    if req.daily_review_enabled is not None:
+        patch["daily_review_enabled"] = req.daily_review_enabled
+    if req.daily_review_hour_bjt is not None:
+        patch["daily_review_hour_bjt"] = req.daily_review_hour_bjt
     if req.jin10_api_key is not None and req.jin10_api_key != "__KEEP__":
         patch["jin10_api_key"] = req.jin10_api_key
     return event_save_config(Path(_app_settings.data_dir), patch)
@@ -1454,3 +1466,118 @@ def equity_audit_events_ingest(req: EventIngestRequest) -> dict[str, Any]:
 def equity_audit_events_reset() -> dict[str, Any]:
     event_reset_state(Path(_app_settings.data_dir))
     return {"status": "ok"}
+
+
+class EventApplyPaperRequest(BaseModel):
+    plan_id: str | None = None
+    symbol: str | None = None
+    equity_usd: float = Field(default=100000.0, gt=0)
+
+
+class EventTickRequest(BaseModel):
+    force_patrol: bool = False
+    force_review: bool = False
+
+
+@router.post("/events/apply-paper")
+def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, Any]:
+    """Validate an armed wave plan through P0 hard risk gate and log it to paper state."""
+    import time as _time
+    from app.services.event_engine import load_event_state, save_event_state
+    from app.services.auto_trader import load_paper_state, _state_path as _paper_state_path, _atomic_write_json as _paper_write
+
+    data_dir = Path(_app_settings.data_dir)
+    ev_state = load_event_state(data_dir)
+    plans = ev_state.get("plans", {})
+    target = None
+    if req.plan_id:
+        for p in plans.values():
+            if p.get("id") == req.plan_id:
+                target = p
+                break
+    if not target and req.symbol:
+        target = plans.get(req.symbol.upper().strip())
+    if not target:
+        raise HTTPException(status_code=404, detail="未找到对应的已装配波段计划")
+
+    zone = target.get("entry_zone") or [0.0, 0.0]
+    mid_entry = (float(zone[0]) + float(zone[1])) / 2.0
+    stop_px = float(target.get("stop_price") or 0.0)
+    tp_px = float(target.get("take_profit_price") or 0.0)
+    sym = str(target.get("symbol") or "").upper()
+    side = str(target.get("side") or "long")
+
+    # P0 hard risk gate check
+    paper = load_paper_state(data_dir)
+    cur_equity = float(paper.get("equity") or req.equity_usd)
+    cur_positions = list(paper.get("positions") or [])
+    daily_pnl_pct = float(paper.get("daily_pnl_pct") or 0.0)
+    peak_eq = float(paper.get("peak_equity") or cur_equity)
+    dd_pct = max(0.0, (peak_eq - cur_equity) / peak_eq) if peak_eq > 0 else 0.0
+
+    gate = evaluate_pre_trade(
+        symbol=sym,
+        side=side,
+        entry_price=mid_entry,
+        stop_price=stop_px,
+        equity=cur_equity,
+        open_positions=len(cur_positions),
+        daily_pnl_pct=daily_pnl_pct,
+        drawdown_pct=dd_pct,
+    )
+    if not gate.get("allowed", False):
+        ev_state.setdefault("audit", []).append({
+            "ts": _time.time(),
+            "type": "paper_blocked",
+            "action": "P0 风控拦截模拟单",
+            "symbol": sym,
+            "detail": "; ".join(gate.get("reasons") or ["未通过 P0 风控"]),
+        })
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": gate, "plan": target}
+
+    # Record paper order/position atomically
+    now_ts = _time.time()
+    qty = float(gate.get("max_qty") or gate.get("qty") or 0.0)
+    order_id = f"EVP_{int(now_ts)}_{sym}"
+    paper_entry = {
+        "id": order_id,
+        "source": "event_state_machine",
+        "plan_id": target.get("id"),
+        "symbol": sym,
+        "side": side,
+        "entry_price": round(mid_entry, 4),
+        "stop_price": round(stop_px, 4),
+        "take_profit_price": round(tp_px, 4),
+        "qty": round(qty, 6),
+        "status": "open",
+        "opened_at": now_ts,
+        "note": target.get("reason") or "",
+    }
+    paper.setdefault("positions", []).append(paper_entry)
+    paper.setdefault("orders", []).append(paper_entry)
+    _paper_write(_paper_state_path(data_dir), paper)
+
+    target["status"] = "paper_submitted"
+    ev_state.setdefault("audit", []).append({
+        "ts": now_ts,
+        "type": "paper_submitted",
+        "action": "波段计划提交模拟盘",
+        "symbol": sym,
+        "detail": f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f}",
+    })
+    save_event_state(data_dir, ev_state)
+    return {"ok": True, "allowed": True, "order": paper_entry, "gate": gate, "plan": target}
+
+
+@router.post("/events/tick")
+async def equity_audit_events_tick(req: EventTickRequest) -> dict[str, Any]:
+    """Run scheduler check for hourly patrol and 08:00 BJT daily Coach review."""
+    from app.services.event_engine import run_scheduler_tick
+
+    return await run_scheduler_tick(
+        Path(_app_settings.data_dir),
+        fetch_bars_fn=_safe_fetch_bars_for_event,
+        force_patrol=req.force_patrol,
+        force_review=req.force_review,
+    )

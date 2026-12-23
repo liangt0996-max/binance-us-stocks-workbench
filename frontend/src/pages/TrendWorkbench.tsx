@@ -1784,6 +1784,40 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
         symbol={symbol}
         market={market}
         interval={interval}
+        onPlotPlan={(plan) => {
+          const ts = fullBars[fullBars.length - 1]?.time ?? Math.floor(Date.now() / 1000)
+          const added: ChartDrawing[] = []
+          const zone = plan.entry_zone
+          if (Array.isArray(zone) && zone.length >= 2 && Number.isFinite(zone[0])) {
+            const mid = (zone[0] + zone[1]) / 2
+            added.push({
+              id: `ev-entry-${Date.now()}`,
+              tool: 'hline',
+              points: [{ time: ts, price: mid }],
+              color: '#38bdf8',
+            })
+          }
+          if (plan.stop_price && Number.isFinite(plan.stop_price)) {
+            added.push({
+              id: `ev-sl-${Date.now() + 1}`,
+              tool: 'hline',
+              points: [{ time: ts, price: plan.stop_price }],
+              color: '#f43f5e',
+            })
+          }
+          if (plan.take_profit_price && Number.isFinite(plan.take_profit_price)) {
+            added.push({
+              id: `ev-tp-${Date.now() + 2}`,
+              tool: 'hline',
+              points: [{ time: ts, price: plan.take_profit_price }],
+              color: '#10b981',
+            })
+          }
+          if (added.length > 0) {
+            persistDrawings([...drawings, ...added])
+            setShowEventModal(false)
+          }
+        }}
       />
 
       <GovernanceModal
