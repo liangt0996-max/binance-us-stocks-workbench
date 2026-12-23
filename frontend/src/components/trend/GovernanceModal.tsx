@@ -1,5 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, CheckCircle2, ShieldCheck, Trophy, X, XCircle } from 'lucide-react'
+import {
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Trophy,
+  X,
+  XCircle,
+} from 'lucide-react'
 import { cn } from '@/lib/cn'
 
 interface GovernanceModalProps {
@@ -90,6 +101,92 @@ interface PromotionGateResponse {
   }
 }
 
+interface AutoTradeStatusResponse {
+  playbook: {
+    enabled: boolean
+    mode: string
+    symbol: string
+    market: string
+    interval: string
+    champion_rule: string
+    stop_atr_mult: number
+    fee_bps: number
+    poll_interval_sec: number
+    promotions_this_week: number
+    updated_at: string
+  }
+  state: {
+    initial_equity: number
+    cash: number
+    equity: number
+    peak_equity: number
+    drawdown_pct: number
+    brake_scale: number
+    brake_label: string
+    day_pnl_pct: number
+    total_return_pct: number
+    trading_allowed: boolean
+    tripped_count: number
+    tick_count: number
+    last_tick_at: string | null
+    last_action: string
+    last_action_note: string
+    position: null | {
+      symbol: string
+      interval: string
+      rule: string
+      side: string
+      entry_price: number
+      stop_loss: number
+      units: number
+      notional: number
+      opened_at: string
+    }
+    closed_trades: Array<{
+      id: string
+      symbol: string
+      rule: string
+      entry_price: number
+      exit_price: number
+      net_pnl: number
+      mae_r: number
+      mfe_r: number
+      pnl_r: number
+      diagnosis: string
+      closed_at: string
+    }>
+  }
+  last_research: null | {
+    run_at: string
+    ai_used: boolean
+    model: string
+    symbol: string
+    interval: string
+    champion_before: string
+    challenger_proposed: string
+    coach_summary: string
+    hypothesis: string
+    skeptic_risk: string
+    exam_cutoff: string
+    final_action: string
+    promoted_to_playbook: boolean
+    gate: {
+      promoted: boolean
+      verdict: string
+      luck_bar: number
+      t_challenger: number
+      t_gain_vs_champion: number
+      checks: Array<{ id: string; label: string; passed: boolean }>
+    }
+  }
+  lessons: string[]
+  ai_provider: {
+    configured: boolean
+    provider: string
+    model: string
+  }
+}
+
 const RULE_OPTIONS = [
   { id: 'trend50', label: 'Trend50 趋势突破 (基准冠军)' },
   { id: 'trend50_vol_filter', label: 'Trend50 + 量能过滤' },
@@ -107,7 +204,7 @@ export function GovernanceModal({
   defaultStop,
   defaultSpreadBps,
 }: GovernanceModalProps) {
-  const [tab, setTab] = useState<'risk' | 'promote'>('risk')
+  const [tab, setTab] = useState<'risk' | 'promote' | 'modeA'>('risk')
 
   // P0 Risk Gate form states
   const [equity, setEquity] = useState('100000')
@@ -133,6 +230,20 @@ export function GovernanceModal({
   const [promoteLoading, setPromoteLoading] = useState(false)
   const [promoteErr, setPromoteErr] = useState<string | null>(null)
   const [promoteRes, setPromoteRes] = useState<PromotionGateResponse | null>(null)
+
+  // Mode A: Auto Paper Loop + Muse AI Night Research states
+  const [autoStatus, setAutoStatus] = useState<AutoTradeStatusResponse | null>(null)
+  const [autoLoading, setAutoLoading] = useState(false)
+  const [pbSymbol, setPbSymbol] = useState('BTCUSDT')
+  const [pbMarket, setPbMarket] = useState('crypto')
+  const [pbInterval, setPbInterval] = useState('1h')
+  const [pbRule, setPbRule] = useState('trend50')
+  const [pbAtrMult, setPbAtrMult] = useState('2.0')
+  const [pbEnabled, setPbEnabled] = useState(false)
+  const [tickLoading, setTickLoading] = useState(false)
+  const [researchLoading, setResearchLoading] = useState(false)
+  const [modeAMsg, setModeAMsg] = useState<string | null>(null)
+  const [modeAErr, setModeAErr] = useState<string | null>(null)
 
   useEffect(() => {
     if (!open) return
@@ -212,6 +323,109 @@ export function GovernanceModal({
     }
   }, [])
 
+  const loadAutoStatus = useCallback(async () => {
+    setAutoLoading(true)
+    try {
+      const resp = await fetch('/api/equity-audit/auto-trade/status')
+      if (resp.ok) {
+        const data = (await resp.json()) as AutoTradeStatusResponse
+        setAutoStatus(data)
+        setPbSymbol(data.playbook.symbol)
+        setPbMarket(data.playbook.market)
+        setPbInterval(data.playbook.interval)
+        setPbRule(data.playbook.champion_rule)
+        setPbAtrMult(String(data.playbook.stop_atr_mult))
+        setPbEnabled(Boolean(data.playbook.enabled))
+      }
+    } finally {
+      setAutoLoading(false)
+    }
+  }, [])
+
+  const savePlaybook = useCallback(async () => {
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/auto-trade/playbook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabled: pbEnabled,
+          symbol: pbSymbol.trim().toUpperCase(),
+          market: pbMarket,
+          interval: pbInterval,
+          champion_rule: pbRule,
+          stop_atr_mult: Number(pbAtrMult) || 2.0,
+        }),
+      })
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => null)
+        throw new Error(errJson?.detail || `HTTP ${resp.status}`)
+      }
+      setModeAMsg(`剧本已保存：${pbSymbol.trim().toUpperCase()} · ${pbInterval} · ${pbRule}（${pbEnabled ? '全天自动轮询已开启' : '手动触发模式'}）`)
+      await loadAutoStatus()
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '保存剧本失败')
+    }
+  }, [pbEnabled, pbSymbol, pbMarket, pbInterval, pbRule, pbAtrMult, loadAutoStatus])
+
+  const triggerAutoTick = useCallback(async () => {
+    setTickLoading(true)
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/auto-trade/tick', { method: 'POST' })
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => null)
+        throw new Error(errJson?.detail || `HTTP ${resp.status}`)
+      }
+      const data = await resp.json()
+      setModeAMsg(`纯代码 Tick 完成 [${data.action}]：${data.note}`)
+      await loadAutoStatus()
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '自动交易 Tick 失败')
+    } finally {
+      setTickLoading(false)
+    }
+  }, [loadAutoStatus])
+
+  const triggerNightResearch = useCallback(async () => {
+    setResearchLoading(true)
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/research/night-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exam_split_ratio: 0.35 }),
+      })
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => null)
+        throw new Error(errJson?.detail || `HTTP ${resp.status}`)
+      }
+      const data = await resp.json()
+      const rep = data.report
+      setModeAMsg(
+        `夜间研发完成（${rep.ai_used ? 'Muse 官方模型' : '启发式降级'}）：挑战者 ${rep.challenger_proposed} -> 裁决 ${rep.final_action}`,
+      )
+      await Promise.all([loadAutoStatus(), loadTrials()])
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '夜间研发运行失败')
+    } finally {
+      setResearchLoading(false)
+    }
+  }, [loadAutoStatus, loadTrials])
+
+  const resetAutoPaper = useCallback(async () => {
+    setModeAErr(null)
+    setModeAMsg(null)
+    const resp = await fetch('/api/equity-audit/auto-trade/reset', { method: 'POST' })
+    if (resp.ok) {
+      setModeAMsg('模拟盘已重置为 $100,000.00（trials.csv 试验账本保持只增不删）')
+      await loadAutoStatus()
+    }
+  }, [loadAutoStatus])
+
   const runPromotion = useCallback(async () => {
     setPromoteLoading(true)
     setPromoteErr(null)
@@ -247,7 +461,8 @@ export function GovernanceModal({
   useEffect(() => {
     if (!open) return
     void loadTrials()
-  }, [open, loadTrials])
+    void loadAutoStatus()
+  }, [open, loadTrials, loadAutoStatus])
 
   useEffect(() => {
     if (open && tab === 'risk' && Number(entry) > 0 && Number(stop) > 0 && !riskRes && !riskLoading) {
@@ -266,13 +481,13 @@ export function GovernanceModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="flex max-h-[86vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="h-4 w-4 text-accent" />
             <span className="text-sm font-semibold text-foreground">
-              风控闸门与策略晋升治理（{symbol} · {interval}）
+              风控闸门与 AI 交易台治理（{symbol} · {interval}）
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -285,7 +500,7 @@ export function GovernanceModal({
                   tab === 'risk' ? 'bg-accent/20 text-accent' : 'text-secondary hover:text-foreground',
                 )}
               >
-                P0 硬风控闸门 & 熔断
+                P0 硬风控闸门
               </button>
               <button
                 type="button"
@@ -296,6 +511,16 @@ export function GovernanceModal({
                 )}
               >
                 P1 试验账本 & 三关晋升
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('modeA')}
+                className={cn(
+                  'rounded-md px-2.5 py-1 font-medium transition',
+                  tab === 'modeA' ? 'bg-emerald-500/20 text-emerald-300' : 'text-secondary hover:text-foreground',
+                )}
+              >
+                模式A · 自动交易与夜间研发
               </button>
             </div>
             <button
@@ -310,7 +535,7 @@ export function GovernanceModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4">
-          {tab === 'risk' ? (
+          {tab === 'risk' && (
             <div className="space-y-4">
               {/* Inputs */}
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-base/50 p-3 text-xs sm:grid-cols-3">
@@ -411,7 +636,6 @@ export function GovernanceModal({
 
               {riskRes && (
                 <div className="space-y-3">
-                  {/* Overall Verdict Banner */}
                   <div
                     className={cn(
                       'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5',
@@ -439,7 +663,6 @@ export function GovernanceModal({
                     </span>
                   </div>
 
-                  {/* Sizing KPIs */}
                   <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                     <div className="rounded-lg border border-border bg-base/40 p-2.5">
                       <div className="text-[10.5px] text-muted">单笔风险预算 (0.5%)</div>
@@ -467,7 +690,6 @@ export function GovernanceModal({
                     </div>
                   </div>
 
-                  {/* 4 Kill Switches */}
                   <div>
                     <div className="mb-2 text-[11px] font-semibold text-secondary">四把硬熔断开关状态</div>
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -500,9 +722,10 @@ export function GovernanceModal({
                 </div>
               )}
             </div>
-          ) : (
+          )}
+
+          {tab === 'promote' && (
             <div className="space-y-4">
-              {/* Top Ledger KPIs */}
               <div className="grid grid-cols-3 gap-3 rounded-lg border border-border bg-base/50 p-3 text-xs">
                 <div>
                   <div className="text-[10.5px] text-muted">累计已试想法总数 N (只增不删)</div>
@@ -524,7 +747,6 @@ export function GovernanceModal({
                 </div>
               </div>
 
-              {/* Promotion Runner Form */}
               <div className="grid grid-cols-2 gap-3 rounded-lg border border-border bg-base/40 p-3 text-xs sm:grid-cols-4">
                 <label className="space-y-1">
                   <span className="text-[10.5px] text-muted">冠军规则 (Champion)</span>
@@ -632,7 +854,6 @@ export function GovernanceModal({
                 </div>
               )}
 
-              {/* Append-only Trials Ledger */}
               <div>
                 <div className="mb-1.5 flex items-center justify-between text-[11px] text-secondary">
                   <span className="font-semibold">试验账本 (data/governance/trials.csv · 最近 50 条)</span>
@@ -688,6 +909,254 @@ export function GovernanceModal({
                   )}
                 </div>
               </div>
+            </div>
+          )}
+
+          {tab === 'modeA' && (
+            <div className="space-y-4">
+              {/* Top Mode A KPIs */}
+              <div className="grid grid-cols-1 gap-3 rounded-lg border border-border bg-base/50 p-3 text-xs sm:grid-cols-3">
+                <div>
+                  <div className="text-[10.5px] text-muted">夜间研发大模型（复用 Muse 官方配置）</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[12px] font-semibold text-sky-300">
+                    <Bot className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {autoStatus ? autoStatus.ai_provider.model : autoLoading ? '加载中...' : '--'}
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-muted">独立模拟盘净值 / 回撤刹车</div>
+                  <div className="mt-0.5 font-mono text-[14px] font-semibold text-foreground">
+                    {autoStatus ? `$${autoStatus.state.equity.toLocaleString('en-US', { minimumFractionDigits: 2 })}` : '--'}{' '}
+                    {autoStatus && (
+                      <span
+                        className={cn(
+                          'text-[11px]',
+                          autoStatus.state.total_return_pct >= 0 ? 'text-bull' : 'text-danger',
+                        )}
+                      >
+                        ({autoStatus.state.total_return_pct >= 0 ? '+' : ''}
+                        {autoStatus.state.total_return_pct.toFixed(2)}%)
+                      </span>
+                    )}
+                  </div>
+                  {autoStatus && (
+                    <div className="text-[10px] text-muted">
+                      回撤 {autoStatus.state.drawdown_pct.toFixed(2)}% · {autoStatus.state.brake_label}
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <div className="text-[10.5px] text-muted">当前冠军剧本（盘中零 AI 调用）</div>
+                  <div className="mt-0.5 font-mono text-[13px] font-semibold text-emerald-300">
+                    {autoStatus
+                      ? `${autoStatus.playbook.symbol} · ${autoStatus.playbook.interval} · ${autoStatus.playbook.champion_rule}`
+                      : '--'}
+                  </div>
+                  {autoStatus && (
+                    <div className="text-[10px] text-muted">
+                      已执行 {autoStatus.state.tick_count} 次 Tick · 本周晋升 {autoStatus.playbook.promotions_this_week}/1 次
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Playbook Editor */}
+              <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">冠军剧本配置（playbook.json · 风控红线不可修改）</span>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-secondary">
+                    <input
+                      type="checkbox"
+                      checked={pbEnabled}
+                      onChange={e => setPbEnabled(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#00C27A]"
+                    />
+                    <span>开启后台全天定时模拟盘轮询</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-6">
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-muted">标的</span>
+                    <input
+                      value={pbSymbol}
+                      onChange={e => setPbSymbol(e.target.value)}
+                      className="w-full rounded border border-border bg-surface px-2 py-1 font-mono text-foreground"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-muted">市场</span>
+                    <select
+                      value={pbMarket}
+                      onChange={e => setPbMarket(e.target.value)}
+                      className="w-full rounded border border-border bg-surface px-2 py-1 text-foreground"
+                    >
+                      <option value="crypto">加密 (crypto)</option>
+                      <option value="us">美股 (us)</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-muted">周期</span>
+                    <select
+                      value={pbInterval}
+                      onChange={e => setPbInterval(e.target.value)}
+                      className="w-full rounded border border-border bg-surface px-2 py-1 font-mono text-foreground"
+                    >
+                      <option value="15m">15m</option>
+                      <option value="1h">1h</option>
+                      <option value="4h">4h</option>
+                      <option value="1d">1d</option>
+                    </select>
+                  </label>
+                  <label className="space-y-1 sm:col-span-2">
+                    <span className="text-[10px] text-muted">当前冠军规则</span>
+                    <select
+                      value={pbRule}
+                      onChange={e => setPbRule(e.target.value)}
+                      className="w-full rounded border border-border bg-surface px-2 py-1 text-foreground"
+                    >
+                      {RULE_OPTIONS.map(o => (
+                        <option key={o.id} value={o.id}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-[10px] text-muted">止损 ATR 倍数</span>
+                    <input
+                      value={pbAtrMult}
+                      onChange={e => setPbAtrMult(e.target.value)}
+                      className="w-full rounded border border-border bg-surface px-2 py-1 font-mono text-foreground"
+                    />
+                  </label>
+                </div>
+
+                {/* Action Bar */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void savePlaybook()}
+                      className="inline-flex items-center gap-1 rounded-md border border-border bg-elevated px-2.5 py-1.5 text-[11.5px] font-medium text-foreground hover:bg-surface"
+                    >
+                      <span>保存剧本</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerAutoTick()}
+                      disabled={tickLoading}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/50 bg-emerald-500/15 px-3 py-1.5 text-[11.5px] font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      <span>{tickLoading ? '执行中...' : '执行 1 次纯代码模拟盘 Tick'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void triggerNightResearch()}
+                      disabled={researchLoading}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-[11.5px] font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                    >
+                      <Sparkles className="h-3.5 w-3.5" />
+                      <span>{researchLoading ? 'Muse AI 研发中...' : '触发 Muse AI 夜间研发'}</span>
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void resetAutoPaper()}
+                    className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted hover:text-foreground"
+                    title="重置模拟盘净值，但不删除 trials.csv 试验账本"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>重置模拟盘</span>
+                  </button>
+                </div>
+              </div>
+
+              {modeAMsg && (
+                <div className="rounded-lg border border-bull/40 bg-bull/10 px-3 py-2 text-xs text-bull">
+                  {modeAMsg}
+                </div>
+              )}
+              {modeAErr && (
+                <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {modeAErr}
+                </div>
+              )}
+
+              {/* Live Position & Last Tick */}
+              {autoStatus && (
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
+                    <div className="mb-1.5 font-semibold text-secondary">当前纯代码模拟盘持仓 / 最新 Tick</div>
+                    <div className="text-[11px] text-foreground">{autoStatus.state.last_action_note}</div>
+                    {autoStatus.state.position ? (
+                      <div className="mt-2 grid grid-cols-2 gap-1.5 rounded border border-bull/30 bg-bull/5 p-2 font-mono text-[11px]">
+                        <div>标的：{autoStatus.state.position.symbol}</div>
+                        <div>数量：{autoStatus.state.position.units.toFixed(4)}</div>
+                        <div>入场：{autoStatus.state.position.entry_price}</div>
+                        <div className="text-danger">止损：{autoStatus.state.position.stop_loss}</div>
+                      </div>
+                    ) : (
+                      <div className="mt-2 text-[11px] text-muted">当前无持仓（等待下一根 K 线收盘信号通过 P0 硬风控后开仓）</div>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
+                    <div className="mb-1.5 font-semibold text-secondary">最新夜间研发裁决（Coach → Scout → 三关晋升）</div>
+                    {autoStatus.last_research ? (
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-sky-300">
+                            {autoStatus.last_research.challenger_proposed} vs {autoStatus.last_research.champion_before}
+                          </span>
+                          <span
+                            className={cn(
+                              'rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold',
+                              autoStatus.last_research.promoted_to_playbook
+                                ? 'bg-bull/15 text-bull'
+                                : 'bg-danger/15 text-danger',
+                            )}
+                          >
+                            {autoStatus.last_research.final_action}
+                          </span>
+                        </div>
+                        <div className="text-secondary">
+                          <strong className="text-foreground">Coach：</strong>
+                          {autoStatus.last_research.coach_summary}
+                        </div>
+                        <div className="text-secondary">
+                          <strong className="text-foreground">Scout：</strong>
+                          {autoStatus.last_research.hypothesis}
+                        </div>
+                        <div className="text-muted">
+                          <strong className="text-amber-300">Skeptic：</strong>
+                          {autoStatus.last_research.skeptic_risk}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-muted">
+                        尚未运行夜间研发。点击上方「触发 Muse AI 夜间研发」即可完成一次全流程闭环。
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* Lessons.md tail */}
+              {autoStatus && autoStatus.lessons.length > 0 && (
+                <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
+                  <div className="mb-1.5 font-semibold text-secondary">历史证伪教训（data/governance/lessons.md）</div>
+                  <div className="max-h-32 space-y-1 overflow-y-auto font-mono text-[10.5px] text-secondary">
+                    {autoStatus.lessons.slice(-8).reverse().map((ln, idx) => (
+                      <div key={idx} className="truncate">
+                        {ln}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>

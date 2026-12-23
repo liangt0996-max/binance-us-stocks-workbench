@@ -795,6 +795,19 @@ from app.services.risk_gate import (
     evaluate_pre_trade,
     evaluate_trade_autopsy,
 )
+from app.services.auto_trader import (
+    build_state_summary,
+    load_playbook,
+    reset_paper_state,
+    run_auto_paper_tick,
+    save_playbook,
+)
+from app.services.night_research import (
+    get_ai_provider_status,
+    load_last_research,
+    read_lessons_tail,
+    run_night_research_cycle,
+)
 from app.services.trial_governance import (
     append_trial,
     count_trials,
@@ -973,4 +986,147 @@ def equity_audit_promote_challenger(req: PromotionGateRequest) -> dict[str, Any]
         "practice_trades": prac_trades,
         "gate": gate_res,
         "logged_trial": logged_row,
+    }
+
+
+# ── Mode A: Pure-Code Auto Paper Loop + Muse AI Night Research ─────────────────
+
+import asyncio
+
+_AUTO_TRADE_TASK: asyncio.Task | None = None
+
+
+class PlaybookPatchRequest(BaseModel):
+    enabled: bool | None = None
+    symbol: str | None = None
+    market: str | None = None
+    interval: str | None = None
+    champion_rule: str | None = None
+    stop_atr_mult: float | None = Field(default=None, ge=0.8, le=6.0)
+    fee_bps: float | None = Field(default=None, ge=0.0, le=100.0)
+    poll_interval_sec: int | None = Field(default=None, ge=30, le=3600)
+
+
+class NightResearchRunRequest(BaseModel):
+    exam_split_ratio: float = Field(default=0.35, ge=0.15, le=0.6)
+
+
+def _execute_one_auto_tick_sync() -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    pb = load_playbook(data_dir)
+    k_res = equity_audit_klines(
+        symbol=pb["symbol"],
+        market=pb["market"],
+        interval=pb["interval"],
+        limit=260,
+    )
+    bars = k_res.get("bars") or []
+    spread_bps = 2.0
+    if pb["market"] in ("crypto", "equity-perp"):
+        try:
+            tf = equity_audit_taker_flow(symbol=pb["symbol"], market=pb["market"])
+            if isinstance(tf.get("spread_bps"), (int, float)):
+                spread_bps = float(tf["spread_bps"])
+        except Exception:
+            spread_bps = 2.5
+    return run_auto_paper_tick(data_dir, bars, spread_bps=spread_bps, data_age_ms=200.0)
+
+
+async def _auto_trade_bg_loop() -> None:
+    while True:
+        data_dir = Path(_app_settings.data_dir)
+        pb = load_playbook(data_dir)
+        if not pb.get("enabled"):
+            return
+        try:
+            await asyncio.to_thread(_execute_one_auto_tick_sync)
+        except Exception:
+            pass
+        await asyncio.sleep(max(30, int(pb.get("poll_interval_sec") or 300)))
+
+
+def _sync_bg_loop(enabled: bool) -> None:
+    global _AUTO_TRADE_TASK
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if enabled:
+        if _AUTO_TRADE_TASK is None or _AUTO_TRADE_TASK.done():
+            _AUTO_TRADE_TASK = loop.create_task(_auto_trade_bg_loop())
+    else:
+        if _AUTO_TRADE_TASK is not None and not _AUTO_TRADE_TASK.done():
+            _AUTO_TRADE_TASK.cancel()
+        _AUTO_TRADE_TASK = None
+
+
+@router.get("/auto-trade/status")
+def equity_audit_auto_trade_status() -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    return {
+        "playbook": load_playbook(data_dir),
+        "state": build_state_summary(data_dir),
+        "last_research": load_last_research(data_dir),
+        "lessons": read_lessons_tail(data_dir, max_lines=20),
+        "ai_provider": get_ai_provider_status(),
+    }
+
+
+@router.post("/auto-trade/playbook")
+async def equity_audit_update_playbook(req: PlaybookPatchRequest) -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    patch = {k: v for k, v in req.model_dump().items() if v is not None}
+    try:
+        pb = save_playbook(data_dir, patch)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    _sync_bg_loop(bool(pb.get("enabled")))
+    return {
+        "playbook": pb,
+        "state": build_state_summary(data_dir),
+    }
+
+
+@router.post("/auto-trade/tick")
+def equity_audit_auto_trade_tick() -> dict[str, Any]:
+    try:
+        return _execute_one_auto_tick_sync()
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/auto-trade/reset")
+def equity_audit_auto_trade_reset() -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    reset_paper_state(data_dir)
+    return {
+        "playbook": load_playbook(data_dir),
+        "state": build_state_summary(data_dir),
+    }
+
+
+@router.post("/research/night-run")
+async def equity_audit_night_research_run(req: NightResearchRunRequest) -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    pb = load_playbook(data_dir)
+    k_res = await asyncio.to_thread(
+        equity_audit_klines,
+        pb["symbol"],
+        pb["market"],
+        pb["interval"],
+        360,
+    )
+    bars = k_res.get("bars") or []
+    try:
+        report = await run_night_research_cycle(
+            data_dir,
+            bars,
+            exam_split_ratio=req.exam_split_ratio,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "report": report,
+        "playbook": load_playbook(data_dir),
+        "lessons": read_lessons_tail(data_dir, max_lines=20),
     }
