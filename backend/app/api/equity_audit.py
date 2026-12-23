@@ -715,9 +715,13 @@ def equity_audit_taker_flow(symbol: str, market: str = "crypto") -> dict[str, An
                         }
                     )
 
-            # Separate resting orderbook wall within ±0.5% of mid price
+            # Separate resting orderbook wall within ±0.5% of mid price + P2 Stoikov Microprice
             bid_wall = 0.0
             ask_wall = 0.0
+            mid_price = last_price
+            spread_bps = 0.0
+            microprice = last_price
+            microprice_bias_bps = 0.0
             try:
                 d_url = f"{base_url}/depth?symbol={urllib.parse.quote(pair)}&limit=20"
                 req_d = urllib.request.Request(d_url, headers={"User-Agent": ua})
@@ -725,9 +729,19 @@ def equity_audit_taker_flow(symbol: str, market: str = "crypto") -> dict[str, An
                     depth = json.loads(resp_d.read().decode("utf-8"))
                 bids = depth.get("bids") or []
                 asks = depth.get("asks") or []
-                mid = (float(bids[0][0]) + float(asks[0][0])) / 2.0 if bids and asks else last_price
-                lo_p = mid * 0.995
-                hi_p = mid * 1.005
+                if bids and asks:
+                    b0_px, b0_sz = float(bids[0][0]), float(bids[0][1])
+                    a0_px, a0_sz = float(asks[0][0]), float(asks[0][1])
+                    mid_price = (b0_px + a0_px) / 2.0
+                    if mid_price > 0:
+                        spread_bps = ((a0_px - b0_px) / mid_price) * 1e4
+                    sz_sum = b0_sz + a0_sz
+                    if sz_sum > 0:
+                        microprice = (b0_px * a0_sz + a0_px * b0_sz) / sz_sum
+                        if mid_price > 0:
+                            microprice_bias_bps = ((microprice - mid_price) / mid_price) * 1e4
+                lo_p = mid_price * 0.995
+                hi_p = mid_price * 1.005
                 for p_s, q_s in bids:
                     pf, qf = float(p_s), float(q_s)
                     if pf >= lo_p:
@@ -757,8 +771,206 @@ def equity_audit_taker_flow(symbol: str, market: str = "crypto") -> dict[str, An
                 "top_whales": whales[:5],
                 "book_bid_wall_usdt": round(bid_wall, 2),
                 "book_ask_wall_usdt": round(ask_wall, 2),
+                "mid_price": round(mid_price, 6),
+                "spread_bps": round(spread_bps, 2),
+                "microprice": round(microprice, 6),
+                "microprice_bias_bps": round(microprice_bias_bps, 2),
+                "spread_guard_ok": spread_bps <= 25.0,
             }
         except Exception:
             continue
 
     raise HTTPException(status_code=502, detail=f"无法获取 {pair} 近 60 秒主动成交数据")
+
+
+# ==============================================================================
+# P0: Hard Pre-Trade Risk Gate, 4 Kill Switches & Trade Autopsy (MAE/MFE)
+# P1: Append-Only Trial Log, Dynamic Luck Bar & Champion vs Challenger Gate
+# ==============================================================================
+
+from pydantic import BaseModel, Field
+from app.config import settings as _app_settings
+from app.services.risk_gate import (
+    evaluate_kill_switches,
+    evaluate_pre_trade,
+    evaluate_trade_autopsy,
+)
+from app.services.trial_governance import (
+    append_trial,
+    count_trials,
+    effective_luck_bar,
+    evaluate_promotion_gate,
+    list_trials,
+    run_honest_backtest,
+    run_honest_backtest_split,
+)
+
+
+class RiskGateCheckRequest(BaseModel):
+    equity: float = Field(..., gt=0)
+    peak: float = Field(..., gt=0)
+    entry: float = Field(..., gt=0)
+    stop: float = Field(..., gt=0)
+    spread_bps: float = Field(default=2.0, ge=0)
+    data_age_ms: float = Field(default=0.0, ge=0)
+    risk_per_trade: float = Field(default=0.005, gt=0, le=0.05)
+    max_spread_bps: float = Field(default=25.0, gt=0)
+    max_data_age_ms: float = Field(default=5000.0, gt=0)
+    day_pnl_pct: float = Field(default=0.0)
+    silent_minutes: float = Field(default=0.0, ge=0)
+    order_size: float = Field(default=0.0, ge=0)
+    normal_size: float = Field(default=0.0, ge=0)
+    promotions_this_week: int = Field(default=0, ge=0)
+
+
+class TradeAutopsyRequest(BaseModel):
+    side: str = "long"
+    expected_fill: float = Field(..., gt=0)
+    actual_fill: float = Field(..., gt=0)
+    stop_loss: float = Field(..., gt=0)
+    exit_price: float = Field(..., gt=0)
+    worst_price: float = Field(..., gt=0)
+    best_price: float = Field(..., gt=0)
+    costs: float = Field(default=0.0, ge=0)
+
+
+class PromotionGateRequest(BaseModel):
+    symbol: str = "NVDA"
+    market: str = "us"
+    interval: str = "1d"
+    champion_rule: str = "trend50"
+    challenger_rule: str = "trend50_vol_filter"
+    exam_split_ratio: float = Field(default=0.35, ge=0.15, le=0.6)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+    area: str = "entries"
+    notes: str = ""
+
+
+@router.post("/risk-gate/check")
+def equity_audit_risk_gate_check(req: RiskGateCheckRequest) -> dict[str, Any]:
+    pre = evaluate_pre_trade(
+        equity=req.equity,
+        peak=req.peak,
+        entry=req.entry,
+        stop=req.stop,
+        spread_bps=req.spread_bps,
+        data_age_ms=req.data_age_ms,
+        limits={
+            "risk_per_trade": req.risk_per_trade,
+            "max_spread_bps": req.max_spread_bps,
+            "max_data_age_ms": req.max_data_age_ms,
+        },
+    )
+    switches = evaluate_kill_switches(
+        day_pnl_pct=req.day_pnl_pct,
+        silent_minutes=req.silent_minutes,
+        order_size=req.order_size if req.order_size > 0 else pre.recommended_notional,
+        normal_size=req.normal_size,
+        promotions_this_week=req.promotions_this_week,
+    )
+    tripped = [s for s in switches if s["tripped"]]
+    overall_allowed = bool(pre.allowed and len(tripped) == 0)
+    return {
+        "overall_allowed": overall_allowed,
+        "pre_trade": pre.to_dict(),
+        "kill_switches": switches,
+        "tripped_count": len(tripped),
+    }
+
+
+@router.post("/risk-gate/autopsy")
+def equity_audit_trade_autopsy(req: TradeAutopsyRequest) -> dict[str, Any]:
+    return evaluate_trade_autopsy(
+        side=req.side,
+        expected_fill=req.expected_fill,
+        actual_fill=req.actual_fill,
+        stop_loss=req.stop_loss,
+        exit_price=req.exit_price,
+        worst_price=req.worst_price,
+        best_price=req.best_price,
+        costs=req.costs,
+    )
+
+
+@router.get("/governance/trials")
+def equity_audit_list_trials() -> dict[str, Any]:
+    data_dir = Path(_app_settings.data_dir)
+    rows = list_trials(data_dir)
+    n = len(rows)
+    return {
+        "total_trials": n,
+        "current_luck_bar": effective_luck_bar(max(n, 1), floor=3.0),
+        "trials": list(reversed(rows[-50:])),
+    }
+
+
+@router.post("/governance/promote")
+def equity_audit_promote_challenger(req: PromotionGateRequest) -> dict[str, Any]:
+    """Run Practice/Exam split Champion vs Challenger 3-gate promotion check and append to trials.csv."""
+    from datetime import datetime, timezone
+
+    data_dir = Path(_app_settings.data_dir)
+    k_res = equity_audit_klines(
+        symbol=req.symbol,
+        market=req.market,
+        interval=req.interval,
+        limit=360,
+    )
+    bars = k_res.get("bars") or []
+    if len(bars) < 80:
+        raise HTTPException(status_code=400, detail=f"可用 K 线不足（仅 {len(bars)} 根，至少需要 80 根切分训练/考试期）")
+
+    split_idx = max(55, int(len(bars) * (1.0 - req.exam_split_ratio)))
+    practice_bars = bars[:split_idx]
+    exam_bars = bars[split_idx:]
+    exam_cutoff_str = datetime.fromtimestamp(int(exam_bars[0]["time"]), tz=timezone.utc).strftime("%Y-%m-%d")
+
+    try:
+        _, _, exam_champ, _ = run_honest_backtest_split(bars, req.champion_rule, split_idx, fee_bps=req.fee_bps)
+        prac_chall, prac_trades, exam_chall, exam_trades = run_honest_backtest_split(
+            bars, req.challenger_rule, split_idx, fee_bps=req.fee_bps
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Append-only trial count increments BEFORE evaluating luck_bar (honest multiple-testing penalty)
+    next_trial_n = count_trials(data_dir) + 1
+    gate_res = evaluate_promotion_gate(
+        champion_returns=exam_champ,
+        challenger_returns=exam_chall,
+        total_trials=next_trial_n,
+        challenger_trades=exam_trades,
+    )
+
+    from app.services.trial_governance import calc_tstat
+
+    practice_t = round(calc_tstat(prac_chall), 2)
+    logged_row = append_trial(
+        data_dir,
+        symbol=req.symbol.upper(),
+        interval=req.interval,
+        idea=f"{req.challenger_rule} vs {req.champion_rule}",
+        area=req.area,
+        by="workbench",
+        verdict=gate_res["verdict"],
+        t_stat=gate_res["t_challenger"],
+        bar=gate_res["luck_bar"],
+        trades=exam_trades,
+        exam_cutoff=exam_cutoff_str,
+        notes=req.notes or f"practice_t={practice_t}, gain_t={gate_res['t_gain_vs_champion']}",
+    )
+
+    return {
+        "symbol": req.symbol.upper(),
+        "market": req.market,
+        "interval": req.interval,
+        "champion_rule": req.champion_rule,
+        "challenger_rule": req.challenger_rule,
+        "practice_bars": len(practice_bars),
+        "exam_bars": len(exam_bars),
+        "exam_cutoff": exam_cutoff_str,
+        "practice_t_challenger": practice_t,
+        "practice_trades": prac_trades,
+        "gate": gate_res,
+        "logged_trial": logged_row,
+    }

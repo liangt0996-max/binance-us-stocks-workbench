@@ -26,6 +26,7 @@ import {
   Ruler,
   Search,
   SeparatorVertical,
+  ShieldCheck,
   SlidersHorizontal,
   Split,
   Square,
@@ -66,6 +67,7 @@ import {
 import { UnifiedAssetSearchModal } from '@/components/trend/UnifiedAssetSearchModal'
 import { DirectionScorecardModal } from '@/components/trend/DirectionScorecardModal'
 import { LinkedTimeframesStrip } from '@/components/trend/LinkedTimeframesStrip'
+import { GovernanceModal } from '@/components/trend/GovernanceModal'
 import { cn } from '@/lib/cn'
 
 type WatchTab = 'mine' | 'us' | 'crypto'
@@ -101,6 +103,11 @@ interface TakerFlowResponse {
   trade_count: number
   book_bid_wall_usdt: number
   book_ask_wall_usdt: number
+  mid_price?: number
+  spread_bps?: number
+  microprice?: number
+  microprice_bias_bps?: number
+  spread_guard_ok?: boolean
   tiers: {
     t10k: number
     t50k: number
@@ -276,6 +283,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const [showPineModal, setShowPineModal] = useState(false)
   const [showAssetSearch, setShowAssetSearch] = useState(false)
   const [showScorecardModal, setShowScorecardModal] = useState(false)
+  const [showGovernanceModal, setShowGovernanceModal] = useState(false)
   const [showMultiTf, setShowMultiTf] = useState(false)
   const [justRecordedToast, setJustRecordedToast] = useState(false)
 
@@ -780,6 +788,16 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
           <button
             type="button"
+            onClick={() => setShowGovernanceModal(true)}
+            title="P0 硬风控闸门与 4 把熔断 · P1 试验账本与三关晋升"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 text-[11.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>风控与晋升</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowPineModal(true)}
             className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent/40 bg-accent/10 px-2 text-[11.5px] font-semibold text-accent transition hover:bg-accent/20"
           >
@@ -894,6 +912,36 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
               近价挂单(±0.5%): <strong className="text-bull">{fmtUsdt(takerFlow.book_bid_wall_usdt)}</strong> /{' '}
               <strong className="text-danger">{fmtUsdt(takerFlow.book_ask_wall_usdt)}</strong>
             </span>
+
+            {typeof takerFlow.microprice_bias_bps === 'number' && typeof takerFlow.spread_bps === 'number' && (
+              <span
+                className="inline-flex items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 font-mono text-[10px]"
+                title="P2 盘口微观价偏移 = (Microprice - Mid) / Mid，正值偏买压、负值偏卖压；点差超过 25bps 时风控闸门将拒绝市价下单"
+              >
+                <span className="text-muted">微观价</span>
+                <strong
+                  className={
+                    takerFlow.microprice_bias_bps > 0.05
+                      ? 'text-bull'
+                      : takerFlow.microprice_bias_bps < -0.05
+                        ? 'text-danger'
+                        : 'text-secondary'
+                  }
+                >
+                  {takerFlow.microprice_bias_bps >= 0 ? '+' : ''}
+                  {takerFlow.microprice_bias_bps.toFixed(2)}bps
+                  {takerFlow.microprice_bias_bps > 0.05
+                    ? ' 偏买'
+                    : takerFlow.microprice_bias_bps < -0.05
+                      ? ' 偏卖'
+                      : ' 中性'}
+                </strong>
+                <span className="text-border">·</span>
+                <span className={takerFlow.spread_guard_ok === false ? 'font-semibold text-danger' : 'text-secondary'}>
+                  点差 {takerFlow.spread_bps.toFixed(2)}bps
+                </span>
+              </span>
+            )}
 
             <span className="hidden font-mono text-amber-300 2xl:inline">
               大单 ≥1万:{takerFlow.tiers.t10k} · 5万:{takerFlow.tiers.t50k} · 25万:{takerFlow.tiers.t250k} · 100万:{takerFlow.tiers.t1m}
@@ -1173,6 +1221,18 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
         records={evaluatedScorecards}
         onDelete={handleDeleteScorecard}
         onClearAll={handleClearScorecards}
+      />
+
+      {/* P0 Hard Risk Gate + P1 Trial Ledger & Promotion Governance Modal */}
+      <GovernanceModal
+        open={showGovernanceModal}
+        onClose={() => setShowGovernanceModal(false)}
+        symbol={symbol}
+        market={market}
+        interval={interval}
+        defaultEntry={activePlan ? (activePlan.entryLow + activePlan.entryHigh) / 2 : (liveTickPrice ?? fullBars[fullBars.length - 1]?.close ?? null)}
+        defaultStop={activePlan ? activePlan.stopLoss : null}
+        defaultSpreadBps={takerFlow?.spread_bps ?? null}
       />
 
       {/* Pine Script v5 Modal Editor */}

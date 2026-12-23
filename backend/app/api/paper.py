@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from app.parquet import parquet_glob
+from app.services.risk_gate import drawdown_brake, evaluate_kill_switches, evaluate_pre_trade
 from app.strategy import paper
 
 logger = logging.getLogger(__name__)
@@ -50,6 +51,10 @@ class OrderModel(BaseModel):
     amount: float | None = None
     order_type: str = "market"      # market / next_open / close
     ref_price: float | None = None  # amount 模式折算 & 买入资金预检
+    stop_loss: float | None = None
+    spread_bps: float = 2.0
+    data_age_ms: float = 0.0
+    enforce_risk_gate: bool = False
 
 
 class SettingsModel(BaseModel):
@@ -152,8 +157,37 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
         if pos.get("qty", 0) > 0
     ]
     close_prices = paper.latest_close_prices(data_dir, held_pairs) if held_pairs else {}
+    def _build_risk_gate(summary: dict) -> dict:
+        equity = float(summary.get("total") or 0.0)
+        init_cash = float(summary.get("initial_cash") or equity or 1.0)
+        nav_rows = paper.load_nav(data_dir, acc_id) or []
+        hist_totals = [
+            float(r.get("total") or r.get("equity") or 0.0)
+            for r in nav_rows
+            if isinstance(r, dict)
+        ]
+        peak = max([init_cash, equity, *hist_totals]) if hist_totals else max(init_cash, equity)
+        dd = max(0.0, (peak - equity) / peak) if peak > 0 else 0.0
+        prev_total = hist_totals[-1] if hist_totals else init_cash
+        day_pnl_pct = ((equity - prev_total) / prev_total) if prev_total > 0 else 0.0
+        switches = evaluate_kill_switches(day_pnl_pct=day_pnl_pct)
+        tripped = [s for s in switches if s["tripped"]]
+        mult, brake_label = drawdown_brake(dd)
+        return {
+            "equity": round(equity, 2),
+            "peak_equity": round(peak, 2),
+            "drawdown_pct": round(dd * 100.0, 2),
+            "drawdown_multiplier": mult,
+            "brake_label": brake_label,
+            "day_pnl_pct": round(day_pnl_pct * 100.0, 2),
+            "trading_allowed": bool(mult > 0.0 and len(tripped) == 0),
+            "kill_switches": switches,
+            "tripped_count": len(tripped),
+        }
+
     ov = paper.overview(data_dir, close_prices, account_id=acc_id, estimating=False)
     ov["fees"] = {k: acc[k] for k in ("commission_pct", "stamp_tax_pct", "slippage_bps")}
+    ov["risk_gate"] = _build_risk_gate(ov)
 
     # 盘中实时估算: 从行情服务的当日 enriched 快照取 raw_close (缺标的回退最近收盘价, 软失败降级日线)
     qs = getattr(request.app.state, "quote_service", None)
@@ -165,6 +199,7 @@ def overview(request: Request, account: str = Query(paper.DEFAULT_ACCOUNT_ID)):
                 snapshot = dict(zip(enriched["symbol"].to_list(), enriched["raw_close"].to_list(), strict=False))
                 live = paper.overview(data_dir, {**close_prices, **snapshot}, account_id=acc_id, estimating=True)
                 live["fees"] = ov["fees"]
+                live["risk_gate"] = _build_risk_gate(live)
                 return live
         except Exception as e:
             logger.warning("paper overview 实时估算失败, 降级日线口径: %s", e)
@@ -179,6 +214,27 @@ def create_order(request: Request, body: OrderModel, account: str = Query(paper.
     ref_price = body.ref_price
     if ref_price is None:
         ref_price = _last_close(data_dir, body.symbol, asset_type)
+    if body.enforce_risk_gate and body.side.lower() == "buy":
+        if ref_price is None or body.stop_loss is None:
+            raise HTTPException(status_code=400, detail="硬风控闸门开启时必须提供参考入场价与止损价 (stop_loss)")
+        acc_now = paper.get_account(data_dir, acc_id)
+        if acc_now is not None:
+            ov_now = paper.overview(data_dir, None, account_id=acc_id, estimating=False)
+            eq_now = float(ov_now.get("total") or acc_now.get("initial_cash") or 0.0)
+            nav_rows = paper.load_nav(data_dir, acc_id) or []
+            peak_now = max([float(acc_now.get("initial_cash") or eq_now), eq_now] + [
+                float(r.get("total") or r.get("equity") or 0.0) for r in nav_rows if isinstance(r, dict)
+            ])
+            pre = evaluate_pre_trade(
+                equity=eq_now,
+                peak=peak_now,
+                entry=float(ref_price),
+                stop=float(body.stop_loss),
+                spread_bps=body.spread_bps,
+                data_age_ms=body.data_age_ms,
+            )
+            if not pre.allowed:
+                raise HTTPException(status_code=400, detail=f"硬风控闸门拦截: {pre.reason}")
     order, err = paper.create_order(
         data_dir, body.symbol, body.side,
         account_id=acc_id,

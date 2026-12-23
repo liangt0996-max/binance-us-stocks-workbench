@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
 import { ClipboardCheck, Trash2, X } from 'lucide-react'
-import type { EvaluatedScorecardRecord } from '@/lib/forecastScorecard'
+import type { AutopsyTag, EvaluatedScorecardRecord } from '@/lib/forecastScorecard'
 import { cn } from '@/lib/cn'
 
 interface DirectionScorecardModalProps {
@@ -23,9 +23,23 @@ const STATUS_META: Record<
   pending: { label: '核验中', cls: 'border-sky-500/40 bg-sky-500/15 text-sky-300' },
 }
 
+const AUTOPSY_CLS: Record<AutopsyTag, string> = {
+  顺风达标: 'border-bull/35 bg-bull/10 text-bull',
+  盈利但回吐偏大: 'border-amber-500/35 bg-amber-500/10 text-amber-300',
+  浮盈回吐未锁利: 'border-orange-500/35 bg-orange-500/10 text-orange-300',
+  止损过窄被扫: 'border-rose-500/35 bg-rose-500/10 text-rose-300',
+  方向失效: 'border-danger/35 bg-danger/10 text-danger',
+  跟踪中: 'border-sky-500/30 bg-sky-500/10 text-sky-300',
+}
+
 function fmtP(v: number | null): string {
   if (v == null || !Number.isFinite(v)) return '--'
   return Math.abs(v) >= 1000 ? v.toFixed(2) : v.toFixed(Math.abs(v) >= 1 ? 2 : 4)
+}
+
+function fmtR(v: number | null): string {
+  if (v == null || !Number.isFinite(v)) return '--'
+  return `${v > 0 ? '+' : ''}${v.toFixed(2)}R`
 }
 
 export function DirectionScorecardModal({
@@ -57,6 +71,16 @@ export function DirectionScorecardModal({
       ? (settled.reduce((s, r) => s + (r.netReturnPct ?? 0), 0) / settled.length).toFixed(2)
       : '--'
 
+  const withExcursion = records.filter(r => r.maeR != null && r.mfeR != null)
+  const avgMaeR =
+    withExcursion.length > 0
+      ? (withExcursion.reduce((s, r) => s + (r.maeR ?? 0), 0) / withExcursion.length).toFixed(2)
+      : '--'
+  const avgMfeR =
+    withExcursion.length > 0
+      ? (withExcursion.reduce((s, r) => s + (r.mfeR ?? 0), 0) / withExcursion.length).toFixed(2)
+      : '--'
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
@@ -64,12 +88,12 @@ export function DirectionScorecardModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="flex max-h-[82vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
+      <div className="flex max-h-[82vh] w-full max-w-5xl flex-col overflow-hidden rounded-xl border border-border bg-surface shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <div className="flex items-center gap-2">
             <ClipboardCheck className="h-4 w-4 text-accent" />
             <span className="text-sm font-semibold text-foreground">
-              方向成绩单（12 根完整 K 线核验 · 含双边 5bps 手续费 + 3bps 滑点）
+              方向成绩单 & MAE·MFE 交易解剖（12 根完整 K 线核验 · 含双边 5bps 手续费 + 3bps 滑点）
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -93,7 +117,7 @@ export function DirectionScorecardModal({
         </div>
 
         {/* Summary Strip */}
-        <div className="grid grid-cols-4 gap-3 border-b border-border bg-base/50 px-4 py-2.5 text-xs">
+        <div className="grid grid-cols-5 gap-3 border-b border-border bg-base/50 px-4 py-2.5 text-xs">
           <div>
             <div className="text-[10.5px] text-muted">总记录 / 已结算</div>
             <div className="font-mono font-semibold text-foreground">
@@ -116,6 +140,14 @@ export function DirectionScorecardModal({
             </div>
           </div>
           <div>
+            <div className="text-[10.5px] text-muted">均值 MAE / MFE (R)</div>
+            <div className="font-mono text-[11px] font-semibold">
+              <span className="text-danger">{avgMaeR === '--' ? '--' : `${avgMaeR}R`}</span>
+              <span className="mx-1 text-muted">/</span>
+              <span className="text-bull">{avgMfeR === '--' ? '--' : `+${avgMfeR}R`}</span>
+            </div>
+          </div>
+          <div>
             <div className="text-[10.5px] text-muted">防篡改审计</div>
             <div className="font-mono text-[11px] text-sky-300">OHLCV 指纹已锁定</div>
           </div>
@@ -125,7 +157,7 @@ export function DirectionScorecardModal({
         <div className="flex-1 overflow-y-auto">
           {records.length === 0 ? (
             <div className="px-6 py-12 text-center text-xs text-secondary">
-              暂无方向判断记录。点击图表底部「记方向」按钮即可冻结当前计划并自动跟踪后续 12 根 K 线表现。
+              暂无方向判断记录。点击图表底部「记方向」按钮即可冻结当前计划并自动跟踪后续 12 根 K 线的 MAE/MFE 与执行解剖。
             </div>
           ) : (
             <table className="w-full text-left text-xs">
@@ -135,6 +167,8 @@ export function DirectionScorecardModal({
                   <th className="px-3 py-2">方向 / 状态</th>
                   <th className="px-3 py-2">入场 / 止损 / TP1</th>
                   <th className="px-3 py-2">核验结果</th>
+                  <th className="px-3 py-2">MAE / MFE (R)</th>
+                  <th className="px-3 py-2">解剖诊断</th>
                   <th className="px-3 py-2">净收益</th>
                   <th className="px-3 py-2">OHLCV 指纹</th>
                   <th className="px-3 py-2 text-right">操作</th>
@@ -176,6 +210,26 @@ export function DirectionScorecardModal({
                           {st.label}
                         </span>
                         <div className="mt-0.5 text-[10px] text-muted">{r.resolutionNote}</div>
+                      </td>
+                      <td className="px-3 py-2 font-mono text-[11px]">
+                        <div>
+                          <span className="text-danger">{fmtR(r.maeR)}</span>
+                          <span className="mx-1 text-muted">/</span>
+                          <span className="text-bull">{fmtR(r.mfeR)}</span>
+                        </div>
+                        {r.pnlR != null && (
+                          <div className="text-[10px] text-muted">净 {fmtR(r.pnlR)}</div>
+                        )}
+                      </td>
+                      <td className="px-3 py-2">
+                        <span
+                          className={cn(
+                            'inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium',
+                            AUTOPSY_CLS[r.autopsyTag],
+                          )}
+                        >
+                          {r.autopsyTag}
+                        </span>
                       </td>
                       <td className="px-3 py-2 font-mono font-semibold">
                         {r.netReturnPct == null ? (

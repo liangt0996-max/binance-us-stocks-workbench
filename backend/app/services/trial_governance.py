@@ -1,0 +1,373 @@
+"""P1 Append-Only Trial Log, Dynamic Luck Bar (Bailey-López de Prado),
+and Champion vs Challenger 3-Gate Promotion Evaluator.
+
+Pure standard-library Python (zero scipy dependency required).
+"""
+from __future__ import annotations
+
+import csv
+import datetime
+import math
+from pathlib import Path
+from typing import Any
+
+TRIAL_COLS = [
+    "trial",
+    "timestamp_utc",
+    "symbol",
+    "interval",
+    "idea",
+    "area",
+    "by",
+    "verdict",
+    "t_stat",
+    "luck_bar",
+    "trades",
+    "exam_cutoff",
+    "notes",
+]
+
+EULER_MASCHERONI = 0.5772156649015329
+
+
+def norm_ppf(p: float) -> float:
+    """Acklam's rational approximation to the inverse standard normal CDF (error < 1.15e-9)."""
+    if p <= 0.0:
+        return -math.inf
+    if p >= 1.0:
+        return math.inf
+    if p == 0.5:
+        return 0.0
+
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+
+    if p < p_low:
+        q = math.sqrt(-2.0 * math.log(p))
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+            (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+        )
+    if p <= p_high:
+        q = p - 0.5
+        r = q * q
+        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (
+            ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0
+        )
+    q = math.sqrt(-2.0 * math.log(1.0 - p))
+    return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / (
+        (((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1.0
+    )
+
+
+def luck_bar(trials: int) -> float:
+    """Expected maximum t-stat of `trials` worthless ideas (Bailey, Borwein, López de Prado & Zhu, 2014)."""
+    n = int(trials)
+    if n < 2:
+        return 0.0
+    g = EULER_MASCHERONI
+    return (1.0 - g) * norm_ppf(1.0 - 1.0 / n) + g * norm_ppf(1.0 - 1.0 / (n * math.e))
+
+
+def effective_luck_bar(trials: int, floor: float = 3.0) -> float:
+    return round(max(floor, luck_bar(trials)), 3)
+
+
+def calc_tstat(returns: list[float]) -> float:
+    n = len(returns)
+    if n < 2:
+        return 0.0
+    mean = sum(returns) / n
+    var = sum((r - mean) ** 2 for r in returns) / (n - 1)
+    sd = math.sqrt(var)
+    if sd <= 1e-12 or math.isnan(sd):
+        return 0.0
+    return mean / sd * math.sqrt(n)
+
+
+def calc_max_drawdown(returns: list[float]) -> float:
+    eq = 1.0
+    peak = 1.0
+    max_dd = 0.0
+    for r in returns:
+        eq *= max(1e-6, 1.0 + r)
+        if eq > peak:
+            peak = eq
+        dd = 1.0 - eq / peak
+        if dd > max_dd:
+            max_dd = dd
+    return max_dd
+
+
+def _trials_path(data_dir: Path) -> Path:
+    return data_dir / "governance" / "trials.csv"
+
+
+def list_trials(data_dir: Path) -> list[dict[str, Any]]:
+    path = _trials_path(data_dir)
+    if not path.exists():
+        return []
+    with path.open("r", encoding="utf-8", newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def count_trials(data_dir: Path) -> int:
+    return len(list_trials(data_dir))
+
+
+def append_trial(
+    data_dir: Path,
+    *,
+    symbol: str,
+    interval: str,
+    idea: str,
+    area: str = "new ideas",
+    by: str = "workbench",
+    verdict: str = "PENDING",
+    t_stat: float = 0.0,
+    bar: float = 3.0,
+    trades: int = 0,
+    exam_cutoff: str = "",
+    notes: str = "",
+) -> dict[str, Any]:
+    """Append-only trial log: every strategy test or promotion check increments N forever."""
+    path = _trials_path(data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    n = count_trials(data_dir) + 1
+    is_new = not path.exists()
+    row = {
+        "trial": str(n),
+        "timestamp_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "symbol": symbol,
+        "interval": interval,
+        "idea": idea,
+        "area": area,
+        "by": by,
+        "verdict": verdict,
+        "t_stat": f"{t_stat:.2f}",
+        "luck_bar": f"{bar:.2f}",
+        "trades": str(trades),
+        "exam_cutoff": exam_cutoff,
+        "notes": notes,
+    }
+    with path.open("a", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=TRIAL_COLS)
+        if is_new:
+            w.writeheader()
+        w.writerow(row)
+    return row
+
+
+def evaluate_promotion_gate(
+    *,
+    champion_returns: list[float],
+    challenger_returns: list[float],
+    total_trials: int,
+    challenger_trades: int = 0,
+) -> dict[str, Any]:
+    """3-gate Champion vs Challenger promotion check on unseen EXAM data."""
+    n = min(len(champion_returns), len(challenger_returns))
+    champ = champion_returns[:n]
+    chall = challenger_returns[:n]
+
+    t_chall = calc_tstat(chall)
+    t_champ = calc_tstat(champ)
+    bar = effective_luck_bar(total_trials, floor=3.0)
+    diff = [c - h for c, h in zip(chall, champ)]
+    t_gain = calc_tstat(diff)
+    dd_chall = calc_max_drawdown(chall)
+    dd_champ = calc_max_drawdown(champ)
+
+    c1 = t_chall > bar
+    c2 = t_gain > 2.0
+    c3 = (dd_chall <= 1.2 * dd_champ) if dd_champ > 1e-6 else (dd_chall <= 0.02)
+
+    promoted = bool(c1 and c2 and c3)
+    return {
+        "promoted": promoted,
+        "verdict": "PROMOTED" if promoted else "REJECTED",
+        "total_trials": total_trials,
+        "luck_bar": bar,
+        "t_champion": round(t_champ, 2),
+        "t_challenger": round(t_chall, 2),
+        "t_gain_vs_champion": round(t_gain, 2),
+        "dd_champion_pct": round(dd_champ * 100.0, 2),
+        "dd_challenger_pct": round(dd_chall * 100.0, 2),
+        "challenger_trades": challenger_trades,
+        "checks": [
+            {
+                "id": "luck_bar",
+                "label": f"1. 挑战者 t-stat ({t_chall:.2f}) > 动态门槛 luck_bar({total_trials}) = {bar:.2f}",
+                "passed": c1,
+            },
+            {
+                "id": "beat_champion",
+                "label": f"2. 样本外逐期超额收益 t-stat ({t_gain:.2f}) > 2.00",
+                "passed": c2,
+            },
+            {
+                "id": "drawdown_cap",
+                "label": f"3. 挑战者最大回撤 ({dd_chall * 100:.1f}%) ≤ 1.2× 冠军 ({dd_champ * 100:.1f}%)",
+                "passed": c3,
+            },
+        ],
+    }
+
+
+def _sma(closes: list[float], window: int) -> list[float | None]:
+    out: list[float | None] = [None] * len(closes)
+    acc = 0.0
+    for i, c in enumerate(closes):
+        acc += c
+        if i >= window:
+            acc -= closes[i - window]
+        if i >= window - 1:
+            out[i] = acc / window
+    return out
+
+
+def _ema(closes: list[float], window: int) -> list[float]:
+    if not closes:
+        return []
+    k = 2.0 / (window + 1.0)
+    out = [closes[0]]
+    for c in closes[1:]:
+        out.append(c * k + out[-1] * (1.0 - k))
+    return out
+
+
+def generate_rule_signals(bars: list[dict[str, Any]], rule: str) -> list[int]:
+    """Deterministic next-bar-safe signal rules for Champion vs Challenger comparison."""
+    closes = [float(b["close"]) for b in bars]
+    n = len(closes)
+    if n == 0:
+        return []
+
+    if rule == "trend50":
+        ma = _sma(closes, 50)
+        return [1 if (ma[i] is not None and closes[i] > ma[i]) else 0 for i in range(n)]
+
+    if rule == "ema_cross":
+        fast = _ema(closes, 12)
+        slow = _ema(closes, 26)
+        return [1 if (i >= 26 and fast[i] > slow[i]) else 0 for i in range(n)]
+
+    if rule == "snapback":
+        ma = _sma(closes, 20)
+        sig = [0] * n
+        for i in range(20, n):
+            m = ma[i] or closes[i]
+            sd = math.sqrt(sum((closes[j] - m) ** 2 for j in range(i - 19, i + 1)) / 20.0)
+            if sd > 1e-9 and (closes[i] - m) / sd < -1.5:
+                sig[i] = 1
+        return sig
+
+    if rule == "trend50_vol_filter":
+        ma50 = _sma(closes, 50)
+        rets = [0.0] + [(closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9) for i in range(1, n)]
+        sig = [0] * n
+        for i in range(50, n):
+            base = 1 if (ma50[i] is not None and closes[i] > ma50[i]) else 0
+            # Past-only rolling 20-bar volatility filter (avoid extreme spike entries)
+            window_rets = rets[max(1, i - 20) : i]
+            vol = math.sqrt(sum(r * r for r in window_rets) / max(len(window_rets), 1))
+            long_rets = rets[max(1, i - 60) : i]
+            long_vol = math.sqrt(sum(r * r for r in long_rets) / max(len(long_rets), 1))
+            calm = vol <= max(long_vol * 1.6, 1e-9)
+            sig[i] = 1 if (base == 1 and calm) else 0
+        return sig
+
+    raise ValueError(f"未知规则: {rule}")
+
+
+def run_honest_backtest(
+    bars: list[dict[str, Any]],
+    rule: str,
+    fee_bps: float = 10.0,
+) -> tuple[list[float], int]:
+    """Next-bar execution (signal.shift(1)) + explicit per-side transaction cost."""
+    signals = generate_rule_signals(bars, rule)
+    closes = [float(b["close"]) for b in bars]
+    n = len(closes)
+    pnl: list[float] = []
+    trades = 0
+    prev_pos = 0
+    for i in range(n):
+        pos = signals[i - 1] if i > 0 else 0  # strictly next-bar execution: zero peeking
+        ret = ((closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9)) if i > 0 else 0.0
+        turnover = abs(pos - prev_pos)
+        if turnover > 0:
+            trades += 1
+        cost = turnover * (fee_bps / 1e4)
+        pnl.append(pos * ret - cost)
+        prev_pos = pos
+    return pnl, trades
+
+
+def run_honest_backtest_split(
+    bars: list[dict[str, Any]],
+    rule_name: str,
+    split_idx: int,
+    *,
+    fee_bps: float = 10.0,
+) -> tuple[list[float], int, list[float], int]:
+    """Causal signal computation on full history, then split into Practice[:split_idx] and Exam[split_idx:].
+
+    Eliminates indicator warmup loss on the Exam window while preserving strict shift(1) causality.
+    """
+    if len(bars) < 60 or split_idx < 20 or split_idx >= len(bars) - 5:
+        return [], 0, [], 0
+    closes = [float(b["close"]) for b in bars]
+    sig = generate_rule_signals(bars, rule_name)
+
+    fee = fee_bps / 1e4
+    prac_rets: list[float] = []
+    exam_rets: list[float] = []
+    prac_trades = 0
+    exam_trades = 0
+    prev_pos = 0.0
+
+    for i in range(1, len(closes)):
+        pos = sig[i - 1]  # strict shift(1): decide on close[i-1], hold across bar i
+        bar_ret = (closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9)
+        turnover = abs(pos - prev_pos)
+        net = pos * bar_ret - turnover * fee
+        if i < split_idx:
+            prac_rets.append(net)
+            if turnover > 0:
+                prac_trades += 1
+        else:
+            exam_rets.append(net)
+            if turnover > 0:
+                exam_trades += 1
+        prev_pos = pos
+    return prac_rets, prac_trades, exam_rets, exam_trades
