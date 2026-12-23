@@ -82,6 +82,15 @@ interface TrendKlineCanvasProps {
   onFinishDrawingTool?: () => void
   onNeedEarlierHistory?: () => void
   liveTickPrice?: number | null
+  strategyMarkers?: Array<{
+    index: number
+    time?: number
+    price: number
+    side: 'buy' | 'sell'
+    label: string
+    pnl_pct?: number
+    note?: string
+  }>
 }
 
 function fmtPrice(v: number): string {
@@ -120,6 +129,7 @@ export function TrendKlineCanvas({
   onFinishDrawingTool,
   onNeedEarlierHistory,
   liveTickPrice,
+  strategyMarkers,
 }: TrendKlineCanvasProps) {
   const params = indicatorParams ?? DEFAULT_INDICATOR_PARAMS
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null)
@@ -1293,6 +1303,60 @@ export function TrendKlineCanvas({
         }
       }
     }
+
+    // 9.5 AI Strategy Studio B/S Signal Markers
+    if (strategyMarkers && strategyMarkers.length > 0) {
+      const timeToIdx = new Map<number, number>()
+      for (let i = 0; i < bars.length; i++) {
+        timeToIdx.set(bars[i].time, i)
+      }
+      ctx.save()
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      for (const mk of strategyMarkers) {
+        const bi = mk.time != null && timeToIdx.has(mk.time)
+          ? (timeToIdx.get(mk.time) as number)
+          : mk.index
+        if (bi < start || bi > end) continue
+        const bar = bars[bi]
+        if (!bar) continue
+        const x = indexToX(bi)
+        const isBuy = mk.side === 'buy'
+        const yBase = isBuy ? priceToY(bar.low) + 14 : priceToY(bar.high) - 14
+        const yClamped = Math.max(mainRect.y + 14, Math.min(mainRect.y + mainRect.h - 14, yBase))
+        const col = isBuy ? '#00C27A' : '#EF4444'
+
+        // Marker badge triangle pointer
+        ctx.fillStyle = col
+        ctx.beginPath()
+        if (isBuy) {
+          ctx.moveTo(x, yClamped - 11)
+          ctx.lineTo(x - 5, yClamped - 4)
+          ctx.lineTo(x + 5, yClamped - 4)
+        } else {
+          ctx.moveTo(x, yClamped + 11)
+          ctx.lineTo(x - 5, yClamped + 4)
+          ctx.lineTo(x + 5, yClamped + 4)
+        }
+        ctx.closePath()
+        ctx.fill()
+
+        // Pill badge (B or S + optional pnl%)
+        const badgeText = !isBuy && typeof mk.pnl_pct === 'number'
+          ? `S ${mk.pnl_pct >= 0 ? '+' : ''}${mk.pnl_pct.toFixed(1)}%`
+          : (isBuy ? 'B' : 'S')
+        ctx.font = 'bold 10px "JetBrains Mono", monospace'
+        const bw = Math.max(16, ctx.measureText(badgeText).width + 8)
+        const bh = 15
+        ctx.fillStyle = col
+        ctx.beginPath()
+        ctx.roundRect(x - bw / 2, yClamped - bh / 2, bw, bh, 4)
+        ctx.fill()
+        ctx.fillStyle = isBuy ? '#04120A' : '#FFFFFF'
+        ctx.fillText(badgeText, x, yClamped + 0.5)
+      }
+      ctx.restore()
+    }
     ctx.restore()
 
     // Main Pane Border
@@ -1754,7 +1818,7 @@ export function TrendKlineCanvas({
       }
       ctx.restore()
     }
-  }, [size, bars, interval, layout, scaleInfo, computed, indicators, params, structure, activePlan, pineOverlays, drawings, drawingTool, draftPoints, hover, selectedDrawingId])
+  }, [size, bars, interval, layout, scaleInfo, computed, indicators, params, structure, activePlan, pineOverlays, drawings, drawingTool, draftPoints, hover, selectedDrawingId, strategyMarkers])
 
   // Mouse handlers
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {

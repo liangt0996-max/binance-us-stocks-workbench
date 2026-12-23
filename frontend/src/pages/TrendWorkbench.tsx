@@ -72,6 +72,11 @@ import { UnifiedAssetSearchModal } from '@/components/trend/UnifiedAssetSearchMo
 import { DirectionScorecardModal } from '@/components/trend/DirectionScorecardModal'
 import { LinkedTimeframesStrip } from '@/components/trend/LinkedTimeframesStrip'
 import { GovernanceModal } from '@/components/trend/GovernanceModal'
+import {
+  StrategyStudioModal,
+  type StrategySignalMarker,
+  type StudioStrategyRecord,
+} from '@/components/trend/StrategyStudioModal'
 import { cn } from '@/lib/cn'
 
 type WatchTab = 'mine' | 'us' | 'crypto'
@@ -377,6 +382,9 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const [showAssetSearch, setShowAssetSearch] = useState(false)
   const [showScorecardModal, setShowScorecardModal] = useState(false)
   const [showGovernanceModal, setShowGovernanceModal] = useState(false)
+  const [showStudioModal, setShowStudioModal] = useState(false)
+  const [activeStudioStrategy, setActiveStudioStrategy] = useState<StudioStrategyRecord | null>(null)
+  const [studioMarkers, setStudioMarkers] = useState<StrategySignalMarker[]>([])
   const [showMultiTf, setShowMultiTf] = useState(false)
   const [justRecordedToast, setJustRecordedToast] = useState(false)
 
@@ -1165,6 +1173,21 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
           <button
             type="button"
+            onClick={() => setShowStudioModal(true)}
+            title="一句话思路 → 5 角色生成沙箱代码 → 回测 → K 线显示 B/S 买卖点 → 每日 Coach 复盘"
+            className={cn(
+              'inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11.5px] font-semibold transition',
+              activeStudioStrategy
+                ? 'border-accent/60 bg-accent/20 text-accent'
+                : 'border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20',
+            )}
+          >
+            <Flame className="h-3.5 w-3.5" />
+            <span>AI 策略工坊{activeStudioStrategy ? ' (B/S)' : ''}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowGovernanceModal(true)}
             title="P0 硬风控闸门与 4 把熔断 · P1 试验账本与三关晋升"
             className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 text-[11.5px] font-semibold text-emerald-300 transition hover:bg-emerald-500/20"
@@ -1534,6 +1557,7 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
               </div>
             )}
             {fullBars.length > 0 && (
+              <>
               <TrendKlineCanvas
                 bars={displayBars}
                 interval={interval}
@@ -1551,7 +1575,26 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
                 onFinishDrawingTool={() => setDrawingTool('pointer')}
                 onNeedEarlierHistory={() => void handleLoadEarlierHistory()}
                 liveTickPrice={liveTickPrice}
+                strategyMarkers={studioMarkers}
               />
+            {activeStudioStrategy && studioMarkers.length > 0 && (
+              <div className="absolute left-3 top-2 z-20 flex items-center gap-2 rounded-lg border border-accent/40 bg-surface/95 px-2.5 py-1 text-[11px] shadow-lg backdrop-blur-sm">
+                <span className="h-2 w-2 rounded-full bg-accent" />
+                <span className="font-medium text-foreground">{activeStudioStrategy.name}</span>
+                <span className="font-mono text-muted">{studioMarkers.length} 个 B/S 买卖点</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveStudioStrategy(null)
+                    setStudioMarkers([])
+                  }}
+                  className="rounded px-1 text-muted hover:bg-elevated hover:text-foreground"
+                >
+                  清除
+                </button>
+              </div>
+            )}
+              </>
             )}
           </div>
 
@@ -1709,6 +1752,19 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
       />
 
       {/* P0 Hard Risk Gate + P1 Trial Ledger & Promotion Governance Modal */}
+      <StrategyStudioModal
+        open={showStudioModal}
+        onClose={() => setShowStudioModal(false)}
+        symbol={symbol}
+        market={market}
+        interval={interval}
+        activeStrategyId={activeStudioStrategy?.id ?? null}
+        onApplyOverlay={(strat, markers) => {
+          setActiveStudioStrategy(strat)
+          setStudioMarkers(markers)
+        }}
+      />
+
       <GovernanceModal
         open={showGovernanceModal}
         onClose={() => setShowGovernanceModal(false)}

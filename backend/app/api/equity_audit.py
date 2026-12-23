@@ -1130,3 +1130,104 @@ async def equity_audit_night_research_run(req: NightResearchRunRequest) -> dict[
         "playbook": load_playbook(data_dir),
         "lessons": read_lessons_tail(data_dir, max_lines=20),
     }
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: AI Strategy Studio (5-role Idea -> Sandboxed Code -> B/S -> Coach)
+# ---------------------------------------------------------------------------
+from app.services.strategy_studio import (
+    activate_strategy as studio_activate_strategy,
+    delete_strategy as studio_delete_strategy,
+    evaluate_saved_strategy_markers as studio_eval_markers,
+    generate_and_evaluate_strategy as studio_generate_strategy,
+    get_studio_state as studio_get_state,
+    run_daily_coach_review as studio_daily_review,
+)
+
+
+class StudioGenerateRequest(BaseModel):
+    idea: str = Field(..., min_length=4, max_length=1000)
+    symbol: str = Field(default="BTCUSDT", min_length=1, max_length=24)
+    market: str = Field(default="crypto", min_length=1, max_length=16)
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    limit: int = Field(default=320, ge=80, le=800)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+
+
+class StudioActivateRequest(BaseModel):
+    strategy_id: str | None = None
+
+
+class StudioDeleteRequest(BaseModel):
+    strategy_id: str
+
+
+class StudioSignalsRequest(BaseModel):
+    strategy_id: str
+    symbol: str
+    market: str = "crypto"
+    interval: str = "1h"
+    limit: int = Field(default=320, ge=80, le=800)
+
+
+@router.get("/studio/state")
+def equity_audit_studio_state() -> dict[str, Any]:
+    return studio_get_state(Path(_app_settings.data_dir))
+
+
+@router.post("/studio/generate")
+async def equity_audit_studio_generate(req: StudioGenerateRequest) -> dict[str, Any]:
+    k_res = await asyncio.to_thread(
+        equity_audit_klines,
+        req.symbol.upper(),
+        req.market.lower(),
+        req.interval,
+        req.limit,
+    )
+    bars = k_res.get("bars") or []
+    try:
+        return await studio_generate_strategy(
+            Path(_app_settings.data_dir),
+            idea=req.idea,
+            symbol=req.symbol.upper(),
+            market=req.market.lower(),
+            interval=req.interval,
+            bars=bars,
+            fee_bps=req.fee_bps,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.post("/studio/activate")
+def equity_audit_studio_activate(req: StudioActivateRequest) -> dict[str, Any]:
+    try:
+        return studio_activate_strategy(Path(_app_settings.data_dir), req.strategy_id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.post("/studio/delete")
+def equity_audit_studio_delete(req: StudioDeleteRequest) -> dict[str, Any]:
+    return studio_delete_strategy(Path(_app_settings.data_dir), req.strategy_id)
+
+
+@router.post("/studio/signals")
+async def equity_audit_studio_signals(req: StudioSignalsRequest) -> dict[str, Any]:
+    k_res = await asyncio.to_thread(
+        equity_audit_klines,
+        req.symbol.upper(),
+        req.market.lower(),
+        req.interval,
+        req.limit,
+    )
+    bars = k_res.get("bars") or []
+    try:
+        return studio_eval_markers(Path(_app_settings.data_dir), req.strategy_id, bars)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from e
+
+
+@router.post("/studio/daily-review")
+async def equity_audit_studio_daily_review() -> dict[str, Any]:
+    return await studio_daily_review(Path(_app_settings.data_dir))
