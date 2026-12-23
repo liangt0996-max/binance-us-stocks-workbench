@@ -1175,6 +1175,26 @@ def equity_audit_studio_state() -> dict[str, Any]:
     return studio_get_state(Path(_app_settings.data_dir))
 
 
+@router.get("/studio/lsr-preview")
+async def equity_audit_studio_lsr_preview(
+    symbol: str = "BTCUSDT",
+    market: str = "crypto",
+    interval: str = "1h",
+    limit: int = 120,
+) -> dict[str, Any]:
+    from app.services.binance_lsr import fetch_top_lsr_series
+
+    data = await asyncio.to_thread(
+        fetch_top_lsr_series,
+        Path(_app_settings.data_dir),
+        symbol.upper(),
+        interval,
+        market=market.lower(),
+        limit=max(30, min(500, limit)),
+    )
+    return {k: v for k, v in data.items() if k != "points"}
+
+
 import uuid as _studio_uuid
 
 _STUDIO_JOBS: dict[str, dict[str, Any]] = {}
@@ -1268,7 +1288,14 @@ async def equity_audit_studio_signals(req: StudioSignalsRequest) -> dict[str, An
     )
     bars = k_res.get("bars") or []
     try:
-        return studio_eval_markers(Path(_app_settings.data_dir), req.strategy_id, bars)
+        return studio_eval_markers(
+            Path(_app_settings.data_dir),
+            req.strategy_id,
+            bars,
+            symbol=req.symbol.upper(),
+            market=req.market.lower(),
+            interval=req.interval,
+        )
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
 

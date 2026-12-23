@@ -24,6 +24,11 @@ from typing import Any
 
 from app.services import ai_provider
 from app.services.auto_trader import load_paper_state
+from app.services.binance_lsr import (
+    align_lsr_raw_to_bars,
+    fetch_top_lsr_series,
+    rolling_lsr_mean,
+)
 from app.services.night_research import (
     _extract_json_block,
     append_lesson,
@@ -203,6 +208,14 @@ def _lowest(vals: list[float], period: int, exclude_current: bool = True) -> lis
     return out
 
 
+def _lsr_spread_default(n: int = 24) -> list[float | None]:
+    return []
+
+
+def _lsr_available_default() -> bool:
+    return False
+
+
 SANDBOX_HELPERS: dict[str, Any] = {
     "sma": _sma,
     "ema": _ema,
@@ -213,6 +226,8 @@ SANDBOX_HELPERS: dict[str, Any] = {
     "atr": _atr,
     "highest": _highest,
     "lowest": _lowest,
+    "lsr_spread": _lsr_spread_default,
+    "lsr_available": _lsr_available_default,
 }
 
 SAFE_BUILTINS: dict[str, Any] = {
@@ -299,7 +314,11 @@ def validate_strategy_code(code: str) -> tuple[bool, str]:
     return True, ""
 
 
-def execute_strategy_signals(code: str, bars: list[dict[str, Any]]) -> list[int]:
+def execute_strategy_signals(
+    code: str,
+    bars: list[dict[str, Any]],
+    lsr_raw: list[float | None] | None = None,
+) -> list[int]:
     """Execute validated strategy code inside a restricted sandbox namespace."""
     ok, err = validate_strategy_code(code)
     if not ok:
@@ -316,7 +335,13 @@ def execute_strategy_signals(code: str, bars: list[dict[str, Any]]) -> list[int]
     fn = env.get("generate_signals")
     if not callable(fn):
         raise ValueError("generate_signals 不可调用")
-    raw = fn(list(closes), list(highs), list(lows), list(vols), SANDBOX_HELPERS)
+    aligned_lsr = list(lsr_raw) if lsr_raw is not None and len(lsr_raw) == len(bars) else [None] * len(bars)
+    run_helpers = {
+        **SANDBOX_HELPERS,
+        "lsr_spread": lambda n=24: rolling_lsr_mean(aligned_lsr, n),
+        "lsr_available": lambda: any(v is not None for v in aligned_lsr),
+    }
+    raw = fn(list(closes), list(highs), list(lows), list(vols), run_helpers)
     if not isinstance(raw, (list, tuple)) or len(raw) != len(bars):
         raise ValueError(f"返回值长度异常：期望 {len(bars)}，实际 {len(raw) if isinstance(raw, (list, tuple)) else type(raw).__name__}")
     return [1 if (x is not None and float(x) > 0) else 0 for x in raw]
@@ -446,6 +471,38 @@ def _extract_first_int(text: str, default: int, lo: int = 2, hi: int = 200) -> i
 
 def _heuristic_generate_strategy(idea: str) -> dict[str, Any]:
     low = idea.lower()
+
+    if any(k in idea for k in ("大户", "持仓比", "聪明钱")) or any(k in low for k in ("lsr", "lstpa")):
+        n_win = _extract_first_int(idea, 24, 3, 120)
+        code = f"""def generate_signals(closes, highs, lows, vols, h):
+    s = h["lsr_spread"]({n_win})
+    sigs = [0] * len(closes)
+    pos = 0
+    for i in range(len(closes)):
+        if s[i] is None:
+            continue
+        if pos == 0 and s[i] > 0:
+            pos = 1
+        elif pos == 1 and s[i] < 0:
+            pos = 0
+        sigs[i] = pos
+    return sigs
+"""
+        return {
+            "name": f"大户持仓比分歧 LsrTopPosAcct({n_win})",
+            "scout_hypothesis": (
+                f"币安前20%大户持仓多空比与账户多空比的对数差均值 LsrTopPosAcct({n_win}) 大于 0 时，"
+                "代表大资金加权仓位比散户化账户更偏多，顺势做多；转负则离场。"
+            ),
+            "scout_invalidation": (
+                "非币安永续标的（如美股）、次新币上线早期（<90天）或资金费率剧烈反转期，该因子可能失效或退化。"
+            ),
+            "code": code,
+            "skeptic_notes": (
+                "严格保留缺失值为 None（不做 fillna(0)/ffill），且窗口有效点数 >=70%；"
+                "单币择时版本未复刻原帖全市场横截面空腿（尤其是次新空头与资金费率贡献）。"
+            ),
+        }
 
     if "布林" in idea or "boll" in low:
         m_p = re.search(r"(?:boll|布林)[\s\(（]*(\d{1,3})", low)
@@ -627,6 +684,7 @@ def _save_reviews(data_dir: Path, items: list[dict[str, Any]]) -> None:
 def get_studio_state(data_dir: Path) -> dict[str, Any]:
     store = _load_store(data_dir)
     return {
+        "studio_api_version": "v18_async",
         "active_strategy_id": store.get("active_strategy_id"),
         "strategies": store.get("strategies", []),
         "reviews": _load_reviews(data_dir),
@@ -665,12 +723,23 @@ def evaluate_saved_strategy_markers(
     data_dir: Path,
     strategy_id: str,
     bars: list[dict[str, Any]],
+    *,
+    symbol: str | None = None,
+    market: str | None = None,
+    interval: str | None = None,
 ) -> dict[str, Any]:
     store = _load_store(data_dir)
     target = next((s for s in store["strategies"] if s.get("id") == strategy_id), None)
     if not target:
         raise ValueError(f"未找到策略: {strategy_id}")
-    signals = execute_strategy_signals(target["code"], bars)
+    eff_sym = (symbol or target.get("symbol") or "BTCUSDT").upper()
+    eff_mkt = (market or target.get("market") or "crypto").lower()
+    eff_iv = interval or target.get("interval") or "1h"
+    lsr_raw: list[float | None] | None = None
+    if eff_mkt == "crypto" and "lsr_spread" in target.get("code", ""):
+        lsr_data = fetch_top_lsr_series(data_dir, eff_sym, eff_iv, market=eff_mkt, limit=len(bars))
+        lsr_raw = align_lsr_raw_to_bars(bars, lsr_data)
+    signals = execute_strategy_signals(target["code"], bars, lsr_raw=lsr_raw)
     markers = extract_signal_markers(bars, signals)
     latest_sig = signals[-2] if len(signals) >= 2 else (signals[-1] if signals else 0)
     return {
@@ -720,7 +789,7 @@ async def generate_and_evaluate_strategy(
             '只能调用 h["sma"](vals,p)、h["ema"](vals,p)、h["rsi"](vals,p)、'
             'h["boll"](vals,p,mult)->(up,mid,lo)、h["macd"](vals,f,s,sig)->(dif,dea,hist)、'
             'h["atr"](highs,lows,closes,p)、h["highest"](vals,p,True)、h["lowest"](vals,p,True)、'
-            'h["rolling_std"](vals,p) 以及 abs/min/max/round/len/int/float/bool/range/zip/enumerate/sum。'
+            'h["rolling_std"](vals,p)、h["lsr_spread"](n=24)（币安永续大户持仓比分歧 log(tp)-log(ta) 滚动均值，>=70%有效点，非crypto/缺失为None）、h["lsr_available"]() 以及 abs/min/max/round/len/int/float/bool/range/zip/enumerate/sum。'
         )
         import asyncio as _asyncio
         try:
@@ -752,7 +821,17 @@ async def generate_and_evaluate_strategy(
     if not ok:
         raise ValueError(f"生成的策略未通过安全沙箱：{err}")
 
-    signals = execute_strategy_signals(code, bars)
+    lsr_raw: list[float | None] | None = None
+    lsr_status = "未启用"
+    if "lsr_spread" in code or "lsr_available" in code:
+        lsr_data = fetch_top_lsr_series(data_dir, symbol, interval, market=market, limit=len(bars))
+        lsr_raw = align_lsr_raw_to_bars(bars, lsr_data)
+        if lsr_data.get("available"):
+            latest_val = (lsr_data.get("latest") or {}).get("lstpa_24")
+            lsr_status = f"已接入币安大户数据（有效 {lsr_data.get('valid_count', 0)} 点" + (f"，当前 LSR24={latest_val:+.4f}）" if isinstance(latest_val, (int, float)) else "）")
+        else:
+            lsr_status = f"暂不可用: {lsr_data.get('reason') or '无数据'}"
+    signals = execute_strategy_signals(code, bars, lsr_raw=lsr_raw)
     trial_num = count_trials(data_dir) + 1
     metrics = evaluate_signals_split(
         bars,
@@ -801,6 +880,7 @@ async def generate_and_evaluate_strategy(
             "quant": {
                 "engine": ai_status["model"] if used_llm else "本地规则编译器（未配置大模型Key）",
                 "sandbox": "AST 白名单校验通过（无 import / 无 I/O / 因果信号）",
+                "lsr_status": lsr_status,
             },
             "skeptic": {
                 "verdict": skeptic_verdict,

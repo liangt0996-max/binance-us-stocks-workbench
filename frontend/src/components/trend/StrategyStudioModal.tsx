@@ -44,7 +44,7 @@ export interface StudioStrategyRecord {
   code: string
   roles: {
     scout: { hypothesis: string; invalidation: string }
-    quant: { engine: string; sandbox: string }
+    quant: { engine: string; sandbox: string; lsr_status?: string }
     skeptic: { verdict: 'PASS' | 'CAUTION' | 'REJECT' | string; notes: string }
     risk_desk: { verdict: string; summary: string }
   }
@@ -74,7 +74,23 @@ export interface StudioDailyReview {
   one_action: string
 }
 
+interface LsrPreviewResponse {
+  available: boolean
+  symbol: string
+  period: string
+  reason?: string
+  valid_count?: number
+  latest?: {
+    time?: number
+    tp?: number | null
+    ta?: number | null
+    raw_spread?: number | null
+    lstpa_24?: number | null
+  } | null
+}
+
 interface StudioStateResponse {
+  studio_api_version?: string
   active_strategy_id: string | null
   strategies: StudioStrategyRecord[]
   reviews: StudioDailyReview[]
@@ -103,6 +119,7 @@ const EXAMPLE_IDEAS = [
   '收盘突破20周期高点且RSI不过热做多，跌破10周期低点离场',
   'MACD金叉并且收盘在EMA50上方时做多，死叉平仓',
   'RSI低于30买入，大于65卖出',
+  '大户持仓比分歧 LsrTopPosAcct(24) 大于 0 做多，小于 0 卖出',
 ]
 
 type StudioTab = 'create' | 'library' | 'coach'
@@ -124,6 +141,7 @@ export function StrategyStudioModal({
   const [stageText, setStageText] = useState<string>('')
   const [reviewing, setReviewing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [lsrPreview, setLsrPreview] = useState<LsrPreviewResponse | null>(null)
   const [latestResult, setLatestResult] = useState<{
     strategy: StudioStrategyRecord
     markers: StrategySignalMarker[]
@@ -138,17 +156,33 @@ export function StrategyStudioModal({
       const data = (await r.json()) as StudioStateResponse
       setState(data)
     } catch (e) {
-      setError((e as Error).message)
+      const msg = (e as Error).message || '请求失败'
+      if (msg.toLowerCase().includes('could not confirm') || msg.includes('502') || msg.includes('504')) {
+        const versionTip = !state?.studio_api_version
+          ? '检测到当前运行的仍是旧版同步后端（未返回 v18_async 版本标识），请在 Muse 中确认已同步最新 backend 并重启服务后重试。'
+          : '网关未在超时前收到确认；后台任务可能仍在运行或已保存，已自动为你刷新策略库。'
+        setError(`${msg} — ${versionTip}`)
+        void loadState()
+      } else {
+        setError(msg)
+      }
     } finally {
       setLoading(false)
     }
   }
 
   useEffect(() => {
-    if (open) {
-      void loadState()
+    if (!open) return
+    void loadState()
+    if (market === 'crypto') {
+      fetch(`/api/equity-audit/studio/lsr-preview?symbol=${encodeURIComponent(symbol)}&market=${encodeURIComponent(market)}&interval=${encodeURIComponent(interval)}&limit=120`)
+        .then(r => (r.ok ? r.json() : null))
+        .then(d => { if (d) setLsrPreview(d as LsrPreviewResponse) })
+        .catch(() => setLsrPreview(null))
+    } else {
+      setLsrPreview(null)
     }
-  }, [open])
+  }, [open, symbol, market, interval])
 
   if (!open) return null
 
@@ -232,7 +266,8 @@ export function StrategyStudioModal({
           limit: 320,
         }),
       })
-      const sigData = await sigRes.json()
+      const sigCt = sigRes.headers.get('content-type') || ''
+      const sigData = sigCt.includes('application/json') ? await sigRes.json() : { detail: await sigRes.text() }
       if (!sigRes.ok) throw new Error(sigData.detail || `HTTP ${sigRes.status}`)
       onApplyOverlay(strat, sigData.markers || [])
       await loadState()
@@ -283,7 +318,8 @@ export function StrategyStudioModal({
       const r = await fetch('/api/equity-audit/studio/daily-review', {
         method: 'POST',
       })
-      const data = await r.json()
+      const ct = r.headers.get('content-type') || ''
+      const data = ct.includes('application/json') ? await r.json() : { detail: await r.text() }
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`)
       setState(data.state)
     } catch (e) {
@@ -372,6 +408,12 @@ export function StrategyStudioModal({
 
         {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-5 space-y-4">
+          {state && !state.studio_api_version && (
+            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-200">
+              当前运行的仍是旧版同步后端（缺少异步任务接口标识），生成策略可能触发网关超时。请同步最新 backend 并重启服务。
+            </div>
+          )}
+
           {error && (
             <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
               {error}
@@ -389,9 +431,25 @@ export function StrategyStudioModal({
           {tab === 'create' && (
             <div className="space-y-4">
               <div className="rounded-xl border border-border bg-elevated/40 p-4 space-y-3">
-                <label className="block text-xs font-semibold text-foreground">
-                  用一句大白话描述你的交易思路
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-xs font-semibold text-foreground">
+                    用一句大白话描述你的交易思路
+                  </label>
+                  {market === 'crypto' && lsrPreview && (
+                    <span
+                      className={cn(
+                        'rounded-md border px-2 py-0.5 font-mono text-[10.5px]',
+                        lsrPreview.available
+                          ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                          : 'border-border bg-surface text-muted',
+                      )}
+                    >
+                      {lsrPreview.available
+                        ? `大户持仓比 LSR(24): ${typeof lsrPreview.latest?.lstpa_24 === 'number' ? `${lsrPreview.latest.lstpa_24 >= 0 ? '+' : ''}${lsrPreview.latest.lstpa_24.toFixed(4)}` : '有效'}`
+                        : `大户持仓比暂不可用${lsrPreview.reason ? ` (${lsrPreview.reason})` : ''}`}
+                    </span>
+                  )}
+                </div>
                 <textarea
                   rows={2}
                   value={idea}
@@ -501,6 +559,9 @@ export function StrategyStudioModal({
                       <div className="font-semibold text-foreground">Skeptic · 审查意见</div>
                       <p className="mt-1 text-secondary">{latestResult.strategy.roles.skeptic.notes}</p>
                       <p className="mt-1 text-muted">安全：{latestResult.strategy.roles.quant.sandbox}</p>
+                      {latestResult.strategy.roles.quant.lsr_status && latestResult.strategy.roles.quant.lsr_status !== '未启用' && (
+                        <p className="mt-0.5 text-emerald-300/90">大户数据：{latestResult.strategy.roles.quant.lsr_status}</p>
+                      )}
                     </div>
                   </div>
 
