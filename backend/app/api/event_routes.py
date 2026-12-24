@@ -1,0 +1,368 @@
+"""Modular sub-router for Event State Machine, Unified Daily Brief, Risk Policy & Workbench Summary.
+
+Mounted under `equity_audit.router` (`/api/equity-audit`) to keep all existing URLs 100% compatible
+while breaking up the monolithic `equity_audit.py` router by domain.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from app.services.auto_trader import load_paper_state, open_event_paper_position
+from app.services.daily_brief import (
+    collect_unified_snapshot,
+    load_daily_briefs,
+    run_unified_daily_brief,
+)
+from app.services.event_engine import (
+    POLICY as EVENT_POLICY,
+    append_audit,
+    compute_bar_structure as event_compute_bar_structure,
+    get_public_event_state as event_get_public_state,
+    ingest_manual_headline as event_ingest_manual_headline,
+    load_event_state,
+    reset_event_state as event_reset_state,
+    run_event_cycle as event_run_cycle,
+    run_scheduler_tick,
+    save_event_config as event_save_config,
+    save_event_state,
+)
+from app.services.job_runner import start_job
+from app.services.risk_gate import (
+    DEFAULT_LIMITS as RISK_LIMITS,
+    evaluate_kill_switches,
+    evaluate_pre_trade,
+)
+
+router = APIRouter()
+_EVENT_JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _data_dir() -> Path:
+    from app.api import equity_audit as _ea
+    return Path(_ea._app_settings.data_dir)
+
+
+def _safe_fetch_bars_for_event(symbol: str, market: str, interval: str, limit: int = 120) -> list[dict[str, Any]]:
+    try:
+        from app.api import equity_audit as _ea
+        k_res = _ea.equity_audit_klines(symbol.upper(), market.lower(), interval, limit)
+        bars = k_res.get("bars") or []
+        return bars if isinstance(bars, list) else []
+    except Exception:
+        return []
+
+
+class EventConfigRequest(BaseModel):
+    channels: str | None = None
+    max_daily_calls: int | None = Field(default=None, ge=1, le=200)
+    enabled: bool | None = None
+    auto_patrol_enabled: bool | None = None
+    patrol_interval_min: int | None = Field(default=None, ge=15, le=720)
+    daily_review_enabled: bool | None = None
+    daily_review_hour_bjt: int | None = Field(default=None, ge=0, le=23)
+    jin10_api_key: str | None = None
+
+
+class EventRunRequest(BaseModel):
+    symbol: str = Field(default="BTCUSDT", min_length=1, max_length=24)
+    market: str = Field(default="crypto", min_length=1, max_length=16)
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    limit: int = Field(default=120, ge=30, le=300)
+    force: bool = True
+
+
+class EventIngestRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=240)
+    symbol: str = Field(default="", max_length=24)
+    channel: str = Field(default="manual", max_length=32)
+
+
+class EventApplyPaperRequest(BaseModel):
+    plan_id: str | None = None
+    symbol: str | None = None
+    equity_usd: float = Field(default=100000.0, ge=100.0, le=1e9)
+
+
+class EventTickRequest(BaseModel):
+    force_patrol: bool = False
+    force_review: bool = False
+
+
+# ── Unified Risk Policy, Workbench Status Bar & 3-in-1 Daily Brief (P1) ──────
+@router.get("/risk-gate/policy")
+def equity_audit_risk_gate_policy() -> dict[str, Any]:
+    """Single source of truth for P0 risk limits, drawdown brake curve, and event POLICY."""
+    return {
+        "limits": RISK_LIMITS,
+        "drawdown_tiers": [
+            {"min_dd_pct": 0.0, "max_dd_pct": 5.0, "scale": 1.0, "label": "正常全速 (1.0x)"},
+            {"min_dd_pct": 5.0, "max_dd_pct": 10.0, "scale": 0.5, "label": "一级降档 (0.5x)"},
+            {"min_dd_pct": 10.0, "max_dd_pct": 15.0, "scale": 0.25, "label": "二级降档 (0.25x)"},
+            {"min_dd_pct": 15.0, "max_dd_pct": 100.0, "scale": 0.0, "label": "强制空仓 (0x · 需人工解锁)"},
+        ],
+        "event_policy": EVENT_POLICY,
+    }
+
+
+@router.get("/workbench/summary")
+def equity_audit_workbench_summary() -> dict[str, Any]:
+    """Ultra-fast (<2ms) summary for the persistent status bar above the main K-line chart."""
+    d = _data_dir()
+    snap = collect_unified_snapshot(d)
+    briefs = load_daily_briefs(d, limit=1)
+    latest_brief = briefs[-1] if briefs else None
+    return {
+        **snap,
+        "last_brief": {
+            "bjt_time": latest_brief.get("bjt_time"),
+            "summary": latest_brief.get("summary"),
+            "next_action": latest_brief.get("next_action"),
+        } if latest_brief else None,
+    }
+
+
+@router.get("/daily-brief")
+def equity_audit_get_daily_briefs(limit: int = 7) -> dict[str, Any]:
+    d = _data_dir()
+    briefs = load_daily_briefs(d, limit=max(1, min(30, limit)))
+    return {
+        "briefs": list(reversed(briefs)),
+        "latest": briefs[-1] if briefs else None,
+        "snapshot": collect_unified_snapshot(d),
+    }
+
+
+@router.post("/daily-brief/run")
+async def equity_audit_run_daily_brief(async_mode: bool = True) -> dict[str, Any]:
+    d = _data_dir()
+
+    async def _do_brief() -> dict[str, Any]:
+        brief = await run_unified_daily_brief(d)
+        return {"brief": brief, "briefs": list(reversed(load_daily_briefs(d, limit=7)))}
+
+    if async_mode:
+        return start_job("daily_brief", _do_brief, stage="三合一每日复盘生成中...")
+    return await _do_brief()
+
+
+# ── Event State Machine Routes ───────────────────────────────────────────────
+@router.get("/events/state")
+async def equity_audit_events_state(
+    symbol: str = "BTCUSDT",
+    market: str = "crypto",
+    interval: str = "1h",
+) -> dict[str, Any]:
+    sym = symbol.upper().strip()
+    mkt = market.lower().strip()
+    bars = await asyncio.to_thread(_safe_fetch_bars_for_event, sym, mkt, interval, 120)
+    structure = event_compute_bar_structure(bars, symbol=sym, market=mkt) if len(bars) >= 20 else None
+    return event_get_public_state(
+        _data_dir(),
+        symbol=sym,
+        market=mkt,
+        structure=structure,
+    )
+
+
+@router.post("/events/config")
+def equity_audit_events_config(req: EventConfigRequest) -> dict[str, Any]:
+    patch = {k: v for k, v in req.model_dump().items() if v is not None}
+    return event_save_config(_data_dir(), patch)
+
+
+@router.post("/events/run")
+async def equity_audit_events_run(req: EventRunRequest) -> dict[str, Any]:
+    """Kick off async event-intelligence cycle (returns job_id in <5ms to avoid Muse proxy timeout)."""
+    sym = req.symbol.upper().strip()
+    mkt = req.market.lower().strip()
+    job_id = uuid.uuid4().hex[:12]
+    _EVENT_JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "running",
+        "stage": "正在拉取方程式新闻与金十快讯...",
+        "created_at": time.time(),
+        "result": None,
+        "error": None,
+    }
+    if len(_EVENT_JOBS) > 32:
+        oldest = sorted(_EVENT_JOBS.items(), key=lambda kv: kv[1].get("created_at", 0))[:-24]
+        for k, _ in oldest:
+            _EVENT_JOBS.pop(k, None)
+
+    async def _worker() -> None:
+        try:
+            bars = await asyncio.to_thread(_safe_fetch_bars_for_event, sym, mkt, req.interval, req.limit)
+            _EVENT_JOBS[job_id]["stage"] = "正在执行实体别名过滤、指纹去重与空间模型研判..."
+            res = await event_run_cycle(
+                _data_dir(),
+                symbol=sym,
+                market=mkt,
+                interval=req.interval,
+                bars=bars,
+                force=req.force,
+            )
+            _EVENT_JOBS[job_id]["status"] = "done"
+            _EVENT_JOBS[job_id]["stage"] = "研判完成"
+            _EVENT_JOBS[job_id]["result"] = res
+        except Exception as exc:
+            _EVENT_JOBS[job_id]["status"] = "error"
+            _EVENT_JOBS[job_id]["error"] = str(exc) or type(exc).__name__
+
+    asyncio.create_task(_worker())
+    return {
+        "job_id": job_id,
+        "status": "running",
+        "stage": _EVENT_JOBS[job_id]["stage"],
+    }
+
+
+@router.get("/events/job/{job_id}")
+def equity_audit_events_job(job_id: str) -> dict[str, Any]:
+    job = _EVENT_JOBS.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="事件研判任务不存在或已过期")
+    return job
+
+
+@router.post("/events/ingest")
+def equity_audit_events_ingest(req: EventIngestRequest) -> dict[str, Any]:
+    return event_ingest_manual_headline(
+        _data_dir(),
+        title=req.title,
+        symbol=req.symbol,
+        channel=req.channel,
+    )
+
+
+@router.post("/events/reset")
+def equity_audit_events_reset() -> dict[str, Any]:
+    event_reset_state(_data_dir())
+    return {"ok": True}
+
+
+@router.post("/events/apply-paper")
+def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, Any]:
+    """Validate an armed wave plan through P0 hard risk gate and log it to unified paper ledger."""
+    data_dir = _data_dir()
+    ev_state = load_event_state(data_dir)
+    plans = ev_state.get("plans", {})
+    target = None
+    if req.plan_id:
+        for p in plans.values():
+            if p.get("id") == req.plan_id:
+                target = p
+                break
+    if not target and req.symbol:
+        target = plans.get(req.symbol.upper().strip())
+    if not target:
+        raise HTTPException(status_code=404, detail="未找到对应的已装配波段计划")
+
+    zone = target.get("entry_zone") or [0.0, 0.0]
+    mid_entry = (float(zone[0]) + float(zone[1])) / 2.0
+    stop_px = float(target.get("stop_price") or 0.0)
+    tp_px = float(target.get("take_profit_price") or 0.0)
+    sym = str(target.get("symbol") or "").upper()
+    side = str(target.get("side") or "long")
+
+    paper = load_paper_state(data_dir)
+    plan_id = str(target.get("id") or "")
+    existing_orders = list(paper.get("orders") or [])
+    if target.get("status") == "paper_submitted" or (
+        plan_id and any(str(o.get("plan_id") or "") == plan_id for o in existing_orders)
+    ):
+        return {"ok": True, "allowed": True, "duplicate": True, "plan": target}
+
+    def _block(reason_txt: str) -> dict[str, Any]:
+        append_audit(
+            ev_state,
+            ts=time.time(),
+            category="paper_blocked",
+            action="P0 风控拦截模拟单",
+            symbol=sym,
+            detail=reason_txt,
+            ok=False,
+        )
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": {"allowed": False, "reason": reason_txt}, "plan": target}
+
+    if side == "long" and not (stop_px > 0 and stop_px < mid_entry and (tp_px <= 0 or tp_px > mid_entry)):
+        return _block(f"多单价位方向错误: entry={mid_entry:.4f}, stop={stop_px:.4f}, tp={tp_px:.4f}")
+    if side == "short" and not (stop_px > mid_entry and (tp_px <= 0 or tp_px < mid_entry)):
+        return _block(f"空单价位方向错误: entry={mid_entry:.4f}, stop={stop_px:.4f}, tp={tp_px:.4f}")
+
+    cur_positions = list(paper.get("positions") or [])
+    max_pos = int(EVENT_POLICY.get("max_positions", 5))
+    if len(cur_positions) >= max_pos:
+        return _block(f"MaxPositions: 当前模拟盘持仓 {len(cur_positions)} 已达上限 {max_pos}")
+
+    daily_pnl_pct = float(paper.get("daily_pnl_pct") or 0.0)
+    tripped = [sw["label"] for sw in evaluate_kill_switches(day_pnl_pct=daily_pnl_pct) if sw.get("tripped")]
+    if tripped:
+        return _block(f"KillSwitch: {'; '.join(tripped)}")
+
+    cur_equity = float(paper.get("equity") or req.equity_usd)
+    peak_eq = float(paper.get("peak_equity") or cur_equity)
+
+    gate = evaluate_pre_trade(
+        equity=cur_equity,
+        peak=peak_eq,
+        entry=mid_entry,
+        stop=stop_px,
+        spread_bps=0.0,
+        data_age_ms=0.0,
+    )
+    gate_dict = gate.to_dict() if hasattr(gate, "to_dict") else dict(gate)
+    if not gate.allowed:
+        return _block(str(gate.reason or "未通过 P0 风控"))
+
+    now_ts = time.time()
+    qty = float(gate.recommended_units or 0.0)
+    paper_entry, is_dup = open_event_paper_position(
+        data_dir,
+        plan_id=plan_id,
+        symbol=sym,
+        side=side,
+        entry_price=mid_entry,
+        stop_loss=stop_px,
+        take_profit=tp_px,
+        units=qty,
+        note=str(target.get("reason") or ""),
+    )
+    paper_entry_compat = {**paper_entry, "qty": paper_entry["units"]}
+
+    target["status"] = "paper_submitted"
+    append_audit(
+        ev_state,
+        ts=now_ts,
+        category="paper_submitted",
+        action="波段计划提交模拟盘",
+        symbol=sym,
+        detail=f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f} | qty {paper_entry['units']:.6f}",
+        ok=True,
+    )
+    save_event_state(data_dir, ev_state)
+    return {"ok": True, "allowed": True, "duplicate": is_dup, "order": paper_entry_compat, "gate": gate_dict, "plan": target}
+
+
+@router.post("/events/tick")
+async def equity_audit_events_tick(req: EventTickRequest, async_mode: bool = True) -> dict[str, Any]:
+    """Run scheduler check for hourly patrol and 08:00 BJT unified daily brief (async job by default)."""
+    async def _do_tick() -> dict[str, Any]:
+        return await run_scheduler_tick(
+            _data_dir(),
+            fetch_bars_fn=_safe_fetch_bars_for_event,
+            force_patrol=req.force_patrol,
+            force_review=req.force_review,
+        )
+
+    if async_mode:
+        stage = "正在执行三合一每日复盘..." if req.force_review else "正在执行自动巡检..."
+        return start_job("events_tick", _do_tick, stage=stage)
+    return await _do_tick()

@@ -79,6 +79,7 @@ import {
   type StudioStrategyRecord,
 } from '@/components/trend/StrategyStudioModal'
 import { EventEngineModal } from '@/components/trend/EventEngineModal'
+import { WorkbenchStatusBar } from '@/components/trend/WorkbenchStatusBar'
 import { cn } from '@/lib/cn'
 
 type WatchTab = 'mine' | 'us' | 'crypto'
@@ -386,6 +387,9 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
   const [showGovernanceModal, setShowGovernanceModal] = useState(false)
   const [showStudioModal, setShowStudioModal] = useState(false)
   const [showEventModal, setShowEventModal] = useState(false)
+  const [eventInitialTab, setEventInitialTab] = useState<'overview' | 'events' | 'plans' | 'policy'>('overview')
+  const [govInitialTab, setGovInitialTab] = useState<'risk' | 'promote' | 'modeA'>('risk')
+  const [statusBarRefreshKey, setStatusBarRefreshKey] = useState(0)
   const [activeStudioStrategy, setActiveStudioStrategy] = useState<StudioStrategyRecord | null>(null)
   const [studioMarkers, setStudioMarkers] = useState<StrategySignalMarker[]>([])
   const [showMultiTf, setShowMultiTf] = useState(false)
@@ -1571,6 +1575,17 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
             )}
             {fullBars.length > 0 && (
               <>
+              <WorkbenchStatusBar
+                refreshKey={statusBarRefreshKey}
+                onOpenPositions={() => {
+                  setGovInitialTab('modeA')
+                  setShowGovernanceModal(true)
+                }}
+                onOpenEventPlans={() => {
+                  setEventInitialTab('plans')
+                  setShowEventModal(true)
+                }}
+              />
               <TrendKlineCanvas
                 bars={displayBars}
                 interval={interval}
@@ -1780,7 +1795,11 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
       <EventEngineModal
         open={showEventModal}
-        onClose={() => setShowEventModal(false)}
+        initialTab={eventInitialTab}
+        onClose={() => {
+          setShowEventModal(false)
+          setStatusBarRefreshKey(k => k + 1)
+        }}
         symbol={symbol}
         market={market}
         interval={interval}
@@ -1822,7 +1841,11 @@ export function TrendWorkbench({ embedded = false, watchlistItems }: TrendWorkbe
 
       <GovernanceModal
         open={showGovernanceModal}
-        onClose={() => setShowGovernanceModal(false)}
+        initialTab={govInitialTab}
+        onClose={() => {
+          setShowGovernanceModal(false)
+          setStatusBarRefreshKey(k => k + 1)
+        }}
         symbol={symbol}
         market={market}
         interval={interval}

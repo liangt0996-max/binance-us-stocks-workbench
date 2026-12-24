@@ -324,16 +324,10 @@ def reset_event_state(data_dir: Path) -> dict[str, Any]:
 
 # ── Pure-Math Helpers (Session, Stop Floor, Closed-Bar Coordinates, DD Brake) ─
 def drawdown_brake_scale(dd: float, consecutive_losses: int = 0) -> float:
-    if dd >= 0.08:
-        scale = 0.0
-    elif dd >= 0.06:
-        scale = 0.2
-    elif dd >= 0.04:
-        scale = 0.4
-    elif dd >= 0.02:
-        scale = 0.7
-    else:
-        scale = 1.0
+    """Single source of truth: delegates directly to risk_gate.drawdown_brake."""
+    from app.services.risk_gate import drawdown_brake
+
+    scale, _ = drawdown_brake(dd)
     if consecutive_losses >= 3:
         scale *= 0.5
     return round(scale, 3)
@@ -1441,14 +1435,14 @@ async def run_scheduler_tick(
     )
     if force_review or due_review:
         try:
-            from app.services.strategy_studio import run_daily_coach_review
+            from app.services.daily_brief import run_unified_daily_brief
 
-            rev = await run_daily_coach_review(data_dir)
+            rev = await run_unified_daily_brief(data_dir)
             state = load_event_state(data_dir)
             sched = state.setdefault("scheduler", {})
             sched["last_daily_review_day"] = bjt_day
             sched["last_daily_review_at"] = now
-            summary = str(rev.get("summary") or rev.get("lesson") or "已完成每日复盘")[:160]
+            summary = str(rev.get("summary") or "已完成三合一每日复盘")[:160]
             sched["last_daily_review_summary"] = summary
             append_audit(
                 state,

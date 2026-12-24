@@ -42,6 +42,7 @@ export interface EventWavePlan {
 interface EventEngineModalProps {
   open: boolean
   onClose: () => void
+  initialTab?: 'overview' | 'events' | 'plans' | 'policy' 
   symbol: string
   market: UnifiedMarket
   interval: string
@@ -217,8 +218,11 @@ function fmtPct(v: number | null | undefined, digits = 2): string {
   return `${v.toFixed(digits)}%`
 }
 
-export function EventEngineModal({ open, onClose, symbol, market, interval, onPlotPlan }: EventEngineModalProps) {
-  const [tab, setTab] = useState<ModalTab>('overview')
+export function EventEngineModal({ open, onClose, initialTab, symbol, market, interval, onPlotPlan }: EventEngineModalProps) {
+  const [tab, setTab] = useState<ModalTab>(initialTab || 'overview')
+  useEffect(() => {
+    if (open && initialTab) setTab(initialTab)
+  }, [open, initialTab])
   const [state, setState] = useState<EventStateResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)

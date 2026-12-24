@@ -16,6 +16,7 @@ import { cn } from '@/lib/cn'
 interface GovernanceModalProps {
   open: boolean
   onClose: () => void
+  initialTab?: 'risk' | 'promote' | 'modeA' 
   symbol: string
   market: string
   interval: string
@@ -214,6 +215,7 @@ const RULE_OPTIONS = [
 export function GovernanceModal({
   open,
   onClose,
+  initialTab,
   symbol,
   market,
   interval,
@@ -221,7 +223,10 @@ export function GovernanceModal({
   defaultStop,
   defaultSpreadBps,
 }: GovernanceModalProps) {
-  const [tab, setTab] = useState<'risk' | 'promote' | 'modeA'>('risk')
+  const [tab, setTab] = useState<'risk' | 'promote' | 'modeA'>(initialTab || 'risk')
+  useEffect(() => {
+    if (open && initialTab) setTab(initialTab)
+  }, [open, initialTab])
 
   // P0 Risk Gate form states
   const [equity, setEquity] = useState('100000')

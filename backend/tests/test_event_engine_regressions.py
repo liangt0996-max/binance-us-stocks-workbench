@@ -360,12 +360,13 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
         self.assertEqual(s_off["state"], "off_hours_thin")
         self.assertEqual(s_off["alloc_cap"], 0.55)
 
-    def test_v26_documents_drawdown_brake_curve_divergence(self) -> None:
-        # Known architectural divergence between event_engine.drawdown_brake_scale and risk_gate.drawdown_brake
-        # At 8% drawdown, event_engine forces 0.0x while risk_gate still allows 0.5x
-        self.assertEqual(ee.drawdown_brake_scale(0.08), 0.0)
-        self.assertEqual(rg.drawdown_brake(0.08)[0], 0.5)
-        self.assertEqual(rg.drawdown_brake(0.15)[0], 0.0)
+    def test_p1_unified_drawdown_brake_single_source_of_truth(self) -> None:
+        # P1 unified: event_engine.drawdown_brake_scale delegates directly to risk_gate.drawdown_brake
+        for dd in (0.0, 0.04, 0.05, 0.08, 0.10, 0.14, 0.15, 0.25):
+            self.assertEqual(ee.drawdown_brake_scale(dd), rg.drawdown_brake(dd)[0])
+        # Consecutive losses >= 3 halves the unified scale
+        self.assertEqual(ee.drawdown_brake_scale(0.08, consecutive_losses=3), 0.25)
+        self.assertEqual(ee.drawdown_brake_scale(0.15, consecutive_losses=3), 0.0)
 
     def test_v26_run_event_cycle_skips_redundant_disk_reread(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -492,6 +493,50 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
         self.assertEqual(norm_old["ts"], 1700000000.0)
         self.assertEqual(norm_old["detail"], "手动触发")
         self.assertFalse(norm_old["ok"])
+
+
+    def test_p1_unified_daily_brief_and_workbench_summary(self) -> None:
+        from app.services import auto_trader as at
+        from app.services import daily_brief as db
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            at.open_event_paper_position(
+                d, plan_id="P_BR_1", symbol="BTCUSDT", side="long",
+                entry_price=95000.0, stop_loss=92500.0, take_profit=101000.0, units=0.2, note="brief test",
+            )
+            with patch.object(db, "get_ai_provider_status", return_value={"configured": False}):
+                brief = asyncio.run(db.run_unified_daily_brief(d))
+            self.assertIn("持仓 1 笔", brief["summary"])
+            self.assertFalse(brief["used_llm"])
+            self.assertEqual(len(db.load_daily_briefs(d)), 1)
+            self.assertTrue((d / "governance" / "lessons.md").exists())
+
+            with patch.object(equity_audit._app_settings, "data_dir", d):
+                t0 = time.perf_counter()
+                wb = equity_audit.equity_audit_workbench_summary()
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                self.assertEqual(wb["open_positions_count"], 1)
+                self.assertIsNotNone(wb["last_brief"])
+                self.assertLess(dt_ms, 50.0)
+
+                pol = equity_audit.equity_audit_risk_gate_policy()
+                self.assertEqual(len(pol["drawdown_tiers"]), 4)
+                self.assertIn("limits", pol)
+
+    def test_p2_event_routes_mounted_on_equity_audit_router(self) -> None:
+        paths = {getattr(r, "path", "") for r in equity_audit.router.routes}
+        for required in (
+            "/api/equity-audit/events/state",
+            "/api/equity-audit/events/apply-paper",
+            "/api/equity-audit/events/tick",
+            "/api/equity-audit/risk-gate/policy",
+            "/api/equity-audit/workbench/summary",
+            "/api/equity-audit/daily-brief",
+            "/api/equity-audit/daily-brief/run",
+            "/api/equity-audit/jobs/{job_id}",
+        ):
+            self.assertIn(required, paths, f"Missing route: {required}")
 
 
 if __name__ == "__main__":
