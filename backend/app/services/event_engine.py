@@ -765,12 +765,35 @@ def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any
         "expires_at": now + max(15, min(2880, int(d.get("expire_minutes") or 180))) * 60,
     }
     state["funnel"]["plans_armed"] = int(state["funnel"].get("plans_armed", 0)) + 1
+    shadows = state.setdefault("shadow_results", [])
+    shadows.append({
+        "ts": now,
+        "symbol": sym,
+        "plan_id": plans[sym]["id"],
+        "ai_side": "long" if sign > 0 else "short",
+        "baseline_side": "flat",
+        "outcome": "tracking",
+        "pnl_pct": 0.0,
+        "note": f"已装配追踪（入场 {mid_entry:.2f} / 止损 {stop:.2f} / 止盈 {tp:.2f} / 净R:R {rr:.2f}）",
+    })
+    if len(shadows) > 30:
+        del shadows[:-30]
     return True
 
 
 def _apply_ai_updates(state: dict[str, Any], parsed: dict[str, Any], valid_ev_ids: set[str], structure: dict[str, Any], now: float) -> None:
     if parsed.get("market_bias"):
         state["last_bias"] = str(parsed["market_bias"])[:200]
+    decisions_raw = parsed.get("decisions") or []
+    dec_note = str(parsed.get("decision_note") or "").strip()
+    target_sym = str(structure.get("symbol") or "").upper()
+    if not decisions_raw and (dec_note or parsed.get("market_bias")):
+        _record_reject(
+            state,
+            target_sym or "TARGET",
+            f"模型未出单：{dec_note or state.get('last_bias', '当前盈亏比或催化不足')[:100]}",
+            now,
+        )
 
     # 1. Macro regimes + reserve (grey rhinos / latent)
     for ru in (parsed.get("regime_updates") or [])[:5]:
@@ -1094,14 +1117,15 @@ async def run_event_cycle(
             "你是事件状态机 v3.0 决策器，必须且只输出合法 JSON，严格使用以下字段名：\n"
             "{\n"
             '  "market_bias": "一句话概括当前盘面+事件综合偏置",\n'
+            '  "decision_note": "一句说明为什么出单或观望",\n'
             '  "regime_updates": [{"regime_id":"英文短ID","title":"主线标题","status":"developing|active|stalemate|ended","direction":"risk_on|risk_off|neutral","category":"宏观|AI|加密|地缘|其他","grey_rhino":false,"effect":"support|oppose","summary":"一句逻辑","invalidation":"失效条件","evidence_ids":["N..."]}],\n'
             '  "event_updates": [{"event_id":"英文短ID","title":"事件标题","stage":"emerging|active|fading|tail|resolved|invalidated","tier":"structural|sector|pulse","symbols":["NVDA"],"reason":"一句因果与影响","evidence_ids":["N..."]}],\n'
             '  "watch_updates": [{"symbol":"NVDA","direction":"up|down","thesis":"观察条件"}],\n'
-            '  "decisions": [{"symbol":"NVDA","side":"long|short","horizon":"swing|intraday","confidence":0.72,"entry_low":0,"entry_high":0,"structure_price":0,"stop_price":0,"take_profit_price":0,"reason":"一句理由","evidence_ids":["N..."]}]\n'
+            '  "decisions": [{"symbol":"target_symbol","side":"long|short","horizon":"swing|intraday","confidence":0.72,"entry_low":0,"entry_high":0,"structure_price":0,"stop_price":0,"take_profit_price":0,"reason":"一句理由","evidence_ids":["N..."]}]\n'
             "}\n"
-            "硬规则：1) 如果 news_batch 里有 T0/T1 或与 target_symbol 相关的事件（含 manual 注入），必须在 event_updates（和/或 regime_updates）中建档，不要留空！\n"
+            "硬规则：1) 如果 news_batch 里有 T0/T1 或与 target_symbol 相关的事件（含 manual 注入），必须在 event_updates（和/或 regime_updates）中建档。\n"
             "2) evidence_ids 只能引用输入 news_batch 中真实存在的 evidence_id。\n"
-            "3) decisions 仅在置信度>=0.68、净盈亏比>=1.5 且止损不小于 ATR 地板时才填写，否则返回 []。"
+            "3) 如果存在明确的宏观主线或热事件方向偏置，请在 decisions 中给出 1 条基于 structure 当前价位与 ATR 地板的候选波段计划（多单满足 stop < structure_price < entry_low <= entry_high < take_profit_price；空单相反），后端风控 _arm_plan 会自动做硬门槛审核（置信度>=0.68、净R/R>=1.5、止损>=ATR地板）；若确实完全无方向则填 [] 并在 decision_note 写明原因。"
         )
         try:
             raw_txt = await asyncio.wait_for(
