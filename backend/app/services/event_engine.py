@@ -491,12 +491,20 @@ def classify_news_item(item: dict[str, Any], allowed_channels: set[str], now: fl
 
     if ch not in allowed_channels and ch not in ("jin10_flash", "manual"):
         return False, "未订阅频道", "T2_CONTEXT", matched
+    if age_sec < -300 and ch != "manual":
+        return False, "未来时间戳异常", "T2_CONTEXT", matched
     if age_sec > MAX_NEWS_AGE_SEC and ch != "manual":
         return False, f"旧闻({int(age_sec // 60)}m前)", "T2_CONTEXT", matched
     if ch == "jin10_flash" and JIN10_AD_DROP_RE.search(text):
         return False, "广告/图示", "T2_CONTEXT", matched
     if ch == "jin10_flash" and A_SHARE_NOISE_RE.search(text) and not MACRO_RE.search(text):
-        non_cn = [s for s in matched if s in ("NVDA", "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "AMD", "BTC", "ETH", "SOL", "QQQ", "SPY", "CL")]
+        non_cn = [
+            s for s in matched
+            if s in (
+                "NVDA", "TSLA", "AAPL", "MSFT", "GOOGL", "AMZN", "META", "AMD",
+                "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "QQQ", "SPY", "SPX", "CL", "XAU", "GOLD",
+            )
+        ]
         if not non_cn:
             return False, "A股公司公告噪音", "T2_CONTEXT", []
 
@@ -515,12 +523,15 @@ def classify_news_item(item: dict[str, Any], allowed_channels: set[str], now: fl
     return True, "", tier, matched
 
 
+FP_STRIP_RE = re.compile(r"[\s\d.%+\-，。、：；！？【】\[\]()（）]")
+
+
 def coalesce_digest_batch(raw_batch: list[dict[str, Any]]) -> list[dict[str, Any]]:
     tier_rank = {"T0_EMERGENCY": 3, "T1_DIRECT": 2, "T2_CONTEXT": 1}
     dedup: dict[str, dict[str, Any]] = {}
     for n in raw_batch:
         base = str(n.get("title") or n.get("description") or "")
-        fp = re.sub(r"[\s\d.%+\-，。、：；！？【】\[\]()（）]", "", base)[:18].lower()
+        fp = FP_STRIP_RE.sub("", base)[:18].lower()
         key = f"{n.get('channel', '')}|{fp}" if len(fp) >= 6 else f"id|{n.get('no', '')}"
         prev = dedup.get(key)
         if not prev or tier_rank.get(n.get("signal_tier", ""), 1) >= tier_rank.get(prev.get("signal_tier", ""), 1):
@@ -636,13 +647,15 @@ def _fetch_jin10_mcp_sync(api_key: str) -> dict[str, Any]:
 
 
 # ── Evidence, State Machine & Dual-Layer Token Bucket ────────────────────────
+WS_RE = re.compile(r"\s+")
+
+
 def _add_evidence(state: dict[str, Any], item: dict[str, Any], now: float) -> str:
     title = str(item.get("title") or item.get("description") or "")[:200]
-    ev_id = "N" + _fnv1a(re.sub(r"\s+", "", title).lower() or str(item.get("no")))
+    ev_id = "N" + _fnv1a(WS_RE.sub("", title).lower() or str(item.get("no")))
     ev_list: list[dict[str, Any]] = state.setdefault("evidence", [])
-    for e in ev_list:
-        if e.get("id") == ev_id:
-            return ev_id
+    if any(e.get("id") == ev_id for e in ev_list):
+        return ev_id
     ev_list.append({
         "id": ev_id,
         "at": float(item.get("published_at") or now),
@@ -665,7 +678,7 @@ def _prune_buckets(state: dict[str, Any], now: float) -> None:
         state["daily_usage"] = {"calls": 0, "digest": 0, "tier0": 0, "failed": 0}
 
 
-def evaluate_ai_schedule(state: dict[str, Any], batch: list[dict[str, Any]], now: float, *, force: bool = False) -> dict[str, Any]:
+def evaluate_ai_schedule(state: dict[str, Any], batch: list[dict[str, Any]], now: float, *, force: bool = False, max_daily_calls: int | None = None) -> dict[str, Any]:
     _prune_buckets(state, now)
     if force:
         return {"fire": True, "mode": "manual", "reason": "手动触发研判"}
@@ -676,8 +689,9 @@ def evaluate_ai_schedule(state: dict[str, Any], batch: list[dict[str, Any]], now
         if now - float(state.get("last_fast_at") or 0) >= POLICY["tier0_min_gap_sec"]:
             return {"fire": True, "mode": "tier0_reflex", "reason": "一手硬催化/反转词"}
     usage = state.get("daily_usage", {})
-    if int(usage.get("digest", 0)) >= POLICY["tier1_max_per_day"]:
-        return {"fire": False, "mode": "bucket_full", "reason": "已达日均 Tier-1 上限(56)"}
+    daily_cap = int(max_daily_calls) if (max_daily_calls is not None and int(max_daily_calls) > 0) else int(POLICY["tier1_max_per_day"])
+    if int(usage.get("digest", 0)) >= daily_cap:
+        return {"fire": False, "mode": "bucket_full", "reason": f"已达日均 Tier-1 上限({daily_cap})"}
     if len(state["tier1_call_history"]) >= POLICY["tier1_max_per_hour"]:
         return {"fire": False, "mode": "bucket_full", "reason": "已达小时 Tier-1 令牌桶上限(4/h)"}
     has_t1 = any(n.get("signal_tier") == "T1_DIRECT" for n in batch)
@@ -730,7 +744,15 @@ def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any
         _record_reject(state, sym, "空单价位顺序违规(需 stop > structure > entry > tp)", now)
         return False
     mid_entry = (lo + hi) / 2.0
-    atr_pct = float(structure.get("atr1h_pct") or 0.0)
+    struct_sym = str(structure.get("symbol") or "").upper()
+    same_sym = bool(struct_sym) and struct_sym == sym
+    ref_close = float(structure.get("last_close") or 0.0) if (structure.get("available") and same_sym) else 0.0
+    if ref_close > 0:
+        dev_pct = abs(mid_entry - ref_close) / ref_close
+        if dev_pct > 0.20:
+            _record_reject(state, sym, f"入场均价 {mid_entry:.2f} 偏离现价 {ref_close:.2f} 达 {dev_pct*100:.1f}% (>20%)", now)
+            return False
+    atr_pct = float(structure.get("atr1h_pct") or 0.0) if same_sym else 0.0
     horizon = str(d.get("horizon") or "swing")
     min_stop_pct = compute_min_struct_stop_pct(sym, atr_pct, horizon)
     actual_stop_pct = abs(mid_entry - stop) / mid_entry
@@ -964,11 +986,13 @@ def get_public_event_state(
     symbol: str = "BTCUSDT",
     market: str = "crypto",
     structure: dict[str, Any] | None = None,
+    state_override: dict[str, Any] | None = None,
+    cfg_override: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     now = time.time()
-    state = load_event_state(data_dir)
+    state = state_override if state_override is not None else load_event_state(data_dir)
     _prune_buckets(state, now)
-    cfg = load_event_config(data_dir)
+    cfg = cfg_override if cfg_override is not None else load_event_config(data_dir)
     sess = get_market_session_info(symbol, market, now)
     return {
         "schema": 3,
@@ -1086,11 +1110,12 @@ async def run_event_cycle(
             merged_map[k] = item
     raw_for_ai = list(merged_map.values())
     batch = coalesce_digest_batch(raw_for_ai)
-    sched = evaluate_ai_schedule(state, batch, now, force=force)
+    sched = evaluate_ai_schedule(state, batch, now, force=force, max_daily_calls=cfg.get("max_daily_calls"))
     ai_status = get_ai_provider_status()
 
     used_llm = False
     ok_ai = False
+    ai_failed = False
     t0 = time.perf_counter()
     if sched["fire"] and ai_status["configured"] and batch:
         valid_ev_ids = {str(e.get("id")) for e in state.get("evidence", []) if e.get("id")}
@@ -1145,6 +1170,7 @@ async def run_event_cycle(
                 used_llm = True
                 ok_ai = True
         except Exception:
+            ai_failed = True
             state["daily_usage"]["failed"] = int(state["daily_usage"].get("failed", 0)) + 1
 
     # Deterministic fallback when LLM unconfigured/unavailable (still updates honest state without fake trades)
@@ -1191,7 +1217,7 @@ async def run_event_cycle(
         "news_new": len(new_accepted),
         "news_sent": len(batch),
         "used_llm": used_llm,
-        "ok": ok_ai or not used_llm,
+        "ok": (ok_ai or not used_llm) and not ai_failed,
         "ms": elapsed_ms,
     })
     state["audit"] = state["audit"][-60:]
@@ -1201,7 +1227,10 @@ async def run_event_cycle(
         "new_accepted": len(new_accepted),
         "used_llm": used_llm,
         "schedule": sched,
-        "state": get_public_event_state(data_dir, symbol=symbol, market=market, structure=structure),
+        "state": get_public_event_state(
+            data_dir, symbol=symbol, market=market, structure=structure,
+            state_override=state, cfg_override=cfg,
+        ),
     }
 
 

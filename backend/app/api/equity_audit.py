@@ -1516,6 +1516,45 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
     ):
         return {"ok": True, "allowed": True, "duplicate": True, "plan": target}
 
+    from app.services.event_engine import POLICY as _EV_POLICY
+    from app.services.risk_gate import evaluate_kill_switches
+
+    # Enforce side/stop/tp directional ordering before side-blind pre-trade math
+    if side == "long" and not (stop_px > 0 and stop_px < mid_entry and (tp_px <= 0 or tp_px > mid_entry)):
+        reason_txt = f"多单价位方向错误: entry={mid_entry:.4f}, stop={stop_px:.4f}, tp={tp_px:.4f}"
+        ev_state.setdefault("audit", []).append({
+            "ts": _time.time(), "type": "paper_blocked", "action": "P0 风控拦截模拟单", "symbol": sym, "detail": reason_txt,
+        })
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": {"allowed": False, "reason": reason_txt}, "plan": target}
+    if side == "short" and not (stop_px > mid_entry and (tp_px <= 0 or tp_px < mid_entry)):
+        reason_txt = f"空单价位方向错误: entry={mid_entry:.4f}, stop={stop_px:.4f}, tp={tp_px:.4f}"
+        ev_state.setdefault("audit", []).append({
+            "ts": _time.time(), "type": "paper_blocked", "action": "P0 风控拦截模拟单", "symbol": sym, "detail": reason_txt,
+        })
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": {"allowed": False, "reason": reason_txt}, "plan": target}
+
+    cur_positions = list(paper.get("positions") or [])
+    max_pos = int(_EV_POLICY.get("max_positions", 5))
+    if len(cur_positions) >= max_pos:
+        reason_txt = f"MaxPositions: 当前模拟盘持仓 {len(cur_positions)} 已达上限 {max_pos}"
+        ev_state.setdefault("audit", []).append({
+            "ts": _time.time(), "type": "paper_blocked", "action": "P0 风控拦截模拟单", "symbol": sym, "detail": reason_txt,
+        })
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": {"allowed": False, "reason": reason_txt}, "plan": target}
+
+    daily_pnl_pct = float(paper.get("daily_pnl_pct") or 0.0)
+    tripped = [sw["label"] for sw in evaluate_kill_switches(day_pnl_pct=daily_pnl_pct) if sw.get("tripped")]
+    if tripped:
+        reason_txt = f"KillSwitch: {'; '.join(tripped)}"
+        ev_state.setdefault("audit", []).append({
+            "ts": _time.time(), "type": "paper_blocked", "action": "P0 风控拦截模拟单", "symbol": sym, "detail": reason_txt,
+        })
+        save_event_state(data_dir, ev_state)
+        return {"ok": False, "allowed": False, "gate": {"allowed": False, "reason": reason_txt}, "plan": target}
+
     cur_equity = float(paper.get("equity") or req.equity_usd)
     peak_eq = float(paper.get("peak_equity") or cur_equity)
 

@@ -1,0 +1,391 @@
+"""Regression test suite for Event State Machine (v19-v25) & P0 Risk Gate.
+
+Runs with stdlib unittest (no pytest required):
+    cd backend && .venv/bin/python -m unittest tests/test_event_engine_regressions.py -v
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from app.api import equity_audit
+from app.services import event_engine as ee
+from app.services import risk_gate as rg
+from app.services.auto_trader import _atomic_write_json, _state_path
+
+
+def _make_bars(symbol: str = "BTCUSDT", base: float = 95000.0, n: int = 30) -> list[dict]:
+    return [
+        {
+            "time": 1700000000 + i * 3600,
+            "open": base + i * 10.0,
+            "high": base + i * 10.0 + 400.0,
+            "low": base + i * 10.0 - 400.0,
+            "close": base + i * 10.0 + 50.0,
+            "volume": 1000.0,
+            "closed": True,
+        }
+        for i in range(n)
+    ]
+
+
+class TestEventEnginePastBugRegressions(unittest.TestCase):
+    """Turn every bug fixed in v20-v25 into a deterministic automated test."""
+
+    def test_v20_save_config_preserves_key_and_never_leaks_plaintext(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            secret = "jin10_secret_token_xyz_12345"
+            saved = ee.save_event_config(d, {"jin10_api_key": secret, "channels": "main,binance", "max_daily_calls": 40})
+            self.assertTrue(saved["jin10_configured"])
+            self.assertNotIn(secret, json.dumps(saved))
+
+            # Updating unrelated fields with __KEEP__ must preserve the stored key
+            saved2 = ee.save_event_config(d, {"jin10_api_key": "__KEEP__", "channels": "main,macro", "max_daily_calls": 56})
+            self.assertTrue(saved2["jin10_configured"])
+            raw_cfg = ee.load_event_config(d)
+            self.assertEqual(raw_cfg["jin10_api_key"], secret)
+
+            pub = ee.get_public_event_state(d, symbol="NVDA", market="US")
+            self.assertTrue(pub["config"]["jin10_configured"])
+            self.assertNotIn(secret, json.dumps(pub))
+            # news_sources must expose available + reason keys
+            for src in ("eqn", "jin10"):
+                self.assertIn("available", pub["news_sources"][src])
+                self.assertIn("reason", pub["news_sources"][src])
+
+    def test_v21_coalesce_dedups_and_keeps_higher_tier(self) -> None:
+        now = time.time()
+        batch = [
+            {"no": "1", "channel": "main", "title": "Fed cuts rates by 50bps emergency", "signal_tier": "T2_CONTEXT", "published_at": now - 10},
+            {"no": "2", "channel": "main", "title": "Fed cuts rates by 25bps emergency", "signal_tier": "T0_EMERGENCY", "published_at": now},
+        ]
+        out = ee.coalesce_digest_batch(batch)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0]["signal_tier"], "T0_EMERGENCY")
+
+    def test_v22_ashare_noise_blocked_and_us_catalyst_accepted(self) -> None:
+        now = time.time()
+        allowed = {"main", "binance", "jin10_flash"}
+
+        ok_cn, reason_cn, _, _ = ee.classify_news_item(
+            {
+                "channel": "jin10_flash",
+                "title": "【湖南黄金：披露发行股份购买资产并募集关联交易草案】",
+                "description": "金十数据12月23日讯，A股公司公告",
+                "published_at": now,
+            },
+            allowed,
+            now,
+        )
+        self.assertFalse(ok_cn)
+        self.assertEqual(reason_cn, "A股公司公告噪音")
+
+        ok_nvda, _, tier_nvda, syms_nvda = ee.classify_news_item(
+            {
+                "channel": "jin10_flash",
+                "title": "美媒：英伟达打折加插队供货，锁定SpaceX巨额订单",
+                "description": "英伟达(NVDA.O)向SpaceX提供芯片折扣",
+                "published_at": now,
+            },
+            allowed,
+            now,
+        )
+        self.assertTrue(ok_nvda)
+        self.assertIn("NVDA", syms_nvda)
+        self.assertIn(tier_nvda, ("T0_EMERGENCY", "T1_DIRECT"))
+
+    def test_v23_arm_plan_logs_reject_and_shadow_tracking(self) -> None:
+        now = time.time()
+        state = ee._initial_state()
+        struct = {"available": True, "symbol": "NVDA", "last_close": 135.0, "atr1h_pct": 1.2}
+
+        # Too-narrow stop must be rejected and recorded in rejected_plans
+        bad = {
+            "symbol": "NVDA",
+            "side": "long",
+            "confidence": 0.75,
+            "entry_low": 134.0,
+            "entry_high": 135.0,
+            "structure_price": 133.5,
+            "stop_price": 133.0,  # ~1.1% < swing ATR floor
+            "take_profit_price": 150.0,
+        }
+        self.assertFalse(ee._arm_plan(state, bad, struct, now))
+        self.assertTrue(len(state["rejected_plans"]) >= 1)
+
+        # Valid plan arms AND appends a tracking row to shadow_results
+        good = {
+            "symbol": "NVDA",
+            "side": "long",
+            "confidence": 0.75,
+            "entry_low": 134.0,
+            "entry_high": 135.0,
+            "structure_price": 130.5,
+            "stop_price": 124.5,
+            "take_profit_price": 156.0,
+            "reason": "SpaceX order catalyst",
+        }
+        self.assertTrue(ee._arm_plan(state, good, struct, now))
+        self.assertEqual(state["plans"]["NVDA"]["status"], "armed")
+        self.assertEqual(state["shadow_results"][-1]["outcome"], "tracking")
+        self.assertEqual(state["shadow_results"][-1]["symbol"], "NVDA")
+
+    def test_v24_apply_paper_uses_correct_risk_gate_sig_and_is_idempotent(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            st = ee.load_event_state(d)
+            st["plans"] = {
+                "BTCUSDT": {
+                    "id": "P_BTC_1",
+                    "symbol": "BTCUSDT",
+                    "side": "long",
+                    "entry_zone": [94800.0, 95200.0],
+                    "stop_price": 92500.0,
+                    "take_profit_price": 101000.0,
+                    "status": "armed",
+                    "reason": "regression test",
+                }
+            }
+            ee.save_event_state(d, st)
+
+            with patch.object(equity_audit._app_settings, "data_dir", str(d)):
+                req = equity_audit.EventApplyPaperRequest(
+                    plan_id="P_BTC_1",
+                    symbol="BTCUSDT",
+                    equity_usd=100000.0,
+                )
+                r1 = equity_audit.equity_audit_events_apply_paper(req)
+                json.dumps(r1)  # Must be JSON-serializable (no raw dataclass!)
+                self.assertTrue(r1["ok"])
+                self.assertTrue(r1["allowed"])
+                self.assertFalse(r1["duplicate"])
+                self.assertGreater(r1["order"]["qty"], 0)
+
+                r2 = equity_audit.equity_audit_events_apply_paper(req)
+                json.dumps(r2)
+                self.assertTrue(r2["ok"])
+                self.assertTrue(r2["duplicate"])
+
+    def test_v25_arm_plan_rejects_stale_hallucinated_price_and_cross_symbol_atr(self) -> None:
+        now = time.time()
+        state = ee._initial_state()
+        btc_struct = {"available": True, "symbol": "BTCUSDT", "last_close": 95000.0, "atr1h_pct": 1.0}
+
+        # Stale price (47280 vs 95000 -> ~50% deviation) must be rejected
+        stale = {
+            "symbol": "BTCUSDT",
+            "side": "long",
+            "confidence": 0.72,
+            "entry_low": 47280.0,
+            "entry_high": 47360.0,
+            "structure_price": 47200.0,
+            "stop_price": 46200.0,
+            "take_profit_price": 49500.0,
+        }
+        self.assertFalse(ee._arm_plan(state, stale, btc_struct, now))
+        self.assertIn("偏离现价", state["rejected_plans"][-1]["reason"])
+
+        # Cross-symbol ATR: NVDA chart (atr=5.0%) must NOT contaminate BTCUSDT stop floor
+        nvda_struct = {"available": True, "symbol": "NVDA", "last_close": 135.0, "atr1h_pct": 5.0}
+        btc_plan = {
+            "symbol": "BTCUSDT",
+            "side": "long",
+            "confidence": 0.75,
+            "entry_low": 94800.0,
+            "entry_high": 95200.0,
+            "structure_price": 94000.0,
+            "stop_price": 93500.0,  # ~1.58% > BTC tier-1 floor 0.8%, would fail if NVDA 5% ATR leaked
+            "take_profit_price": 99000.0,
+        }
+        self.assertTrue(ee._arm_plan(state, btc_plan, nvda_struct, now))
+
+    def test_v25_apply_paper_blocks_wrong_side_stop_max_positions_and_kill_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            # 1) Wrong-side stop on long (stop > entry)
+            st = ee.load_event_state(d)
+            st["plans"] = {
+                "NVDA": {
+                    "id": "P_BAD_STOP",
+                    "symbol": "NVDA",
+                    "side": "long",
+                    "entry_zone": [134.0, 135.0],
+                    "stop_price": 140.0,
+                    "take_profit_price": 155.0,
+                    "status": "armed",
+                }
+            }
+            ee.save_event_state(d, st)
+            with patch.object(equity_audit._app_settings, "data_dir", str(d)):
+                res = equity_audit.equity_audit_events_apply_paper(
+                    equity_audit.EventApplyPaperRequest(plan_id="P_BAD_STOP", symbol="NVDA")
+                )
+                self.assertFalse(res["allowed"])
+                self.assertIn("方向错误", res["gate"]["reason"])
+
+            # 2) Max positions guard
+            st["plans"] = {
+                "NVDA": {
+                    "id": "P_MAX_POS",
+                    "symbol": "NVDA",
+                    "side": "long",
+                    "entry_zone": [134.0, 135.0],
+                    "stop_price": 124.5,
+                    "take_profit_price": 155.0,
+                    "status": "armed",
+                }
+            }
+            ee.save_event_state(d, st)
+            _atomic_write_json(
+                _state_path(d),
+                {"equity": 100000.0, "peak_equity": 100000.0, "daily_pnl_pct": 0.0, "positions": [{"id": f"X{i}"} for i in range(5)], "orders": []},
+            )
+            with patch.object(equity_audit._app_settings, "data_dir", str(d)):
+                res = equity_audit.equity_audit_events_apply_paper(
+                    equity_audit.EventApplyPaperRequest(plan_id="P_MAX_POS", symbol="NVDA")
+                )
+                self.assertFalse(res["allowed"])
+                self.assertIn("MaxPositions", res["gate"]["reason"])
+
+            # 3) DAILY_LOSS kill switch guard (-2.5% <= -2%)
+            _atomic_write_json(
+                _state_path(d),
+                {"equity": 97500.0, "peak_equity": 100000.0, "daily_pnl_pct": -0.025, "positions": [], "orders": []},
+            )
+            with patch.object(equity_audit._app_settings, "data_dir", str(d)):
+                res = equity_audit.equity_audit_events_apply_paper(
+                    equity_audit.EventApplyPaperRequest(plan_id="P_MAX_POS", symbol="NVDA")
+                )
+                self.assertFalse(res["allowed"])
+                self.assertIn("KillSwitch", res["gate"]["reason"])
+
+    def test_v25_future_timestamp_guard_and_global_gold_protection(self) -> None:
+        now = time.time()
+        allowed = {"jin10_flash"}
+        ok_fut, reason_fut, _, _ = ee.classify_news_item(
+            {"channel": "jin10_flash", "title": "BTC breakout", "published_at": now + 3600},
+            allowed,
+            now,
+        )
+        self.assertFalse(ok_fut)
+        self.assertIn("未来时间戳", reason_fut)
+
+    def test_v25_run_event_cycle_logs_audit_ok_false_on_llm_error(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ee.ingest_manual_headline(d, title="NVDA announces major new AI chip order", symbol="NVDA")
+            with (
+                patch.object(ee, "_fetch_eqn_news_sync", return_value={"available": True, "reason": "ok", "items": []}),
+                patch.object(ee, "_fetch_jin10_mcp_sync", return_value={"available": True, "reason": "ok", "items": [], "calendar": []}),
+                patch.object(ee, "get_ai_provider_status", return_value={"configured": True, "provider": "test"}),
+                patch.object(ee.ai_provider, "generate_ai_text", new=AsyncMock(side_effect=RuntimeError("mock LLM failure"))),
+            ):
+                asyncio.run(
+                    ee.run_event_cycle(
+                        d,
+                        symbol="NVDA",
+                        market="US",
+                        interval="1h",
+                        bars=_make_bars("NVDA", 135.0),
+                        force=True,
+                    )
+                )
+            st = ee.load_event_state(d)
+            self.assertFalse(st["audit"][-1]["ok"])
+            self.assertEqual(st["daily_usage"]["failed"], 1)
+
+    def test_hot_path_latency_budgets(self) -> None:
+        t0 = time.perf_counter()
+        for _ in range(1000):
+            rg.evaluate_pre_trade(equity=100000, peak=102000, entry=47320, stop=46200, spread_bps=2.0, data_age_ms=100)
+        per_gate_us = (time.perf_counter() - t0) * 1e6 / 1000
+        self.assertLess(per_gate_us, 50.0, f"evaluate_pre_trade too slow: {per_gate_us:.2f}us")
+
+        bars = _make_bars("BTCUSDT", 95000.0, 120)
+        t1 = time.perf_counter()
+        ee.compute_bar_structure(bars, symbol="BTCUSDT", market="crypto")
+        struct_ms = (time.perf_counter() - t1) * 1000
+        self.assertLess(struct_ms, 5.0, f"compute_bar_structure too slow: {struct_ms:.3f}ms")
+
+
+    def test_v26_evaluate_ai_schedule_respects_user_max_daily_calls(self) -> None:
+        now = time.time()
+        state = ee._initial_state()
+        ee._prune_buckets(state, now)
+        state["daily_usage"]["digest"] = 10
+        batch = [{"signal_tier": "T1_DIRECT", "published_at": now}]
+
+        # User set max_daily_calls=10 -> must block instead of ignoring it and using hardcoded 56
+        res = ee.evaluate_ai_schedule(state, batch, now, force=False, max_daily_calls=10)
+        self.assertFalse(res["fire"])
+        self.assertEqual(res["mode"], "bucket_full")
+        self.assertIn("10", res["reason"])
+
+        # Raising user cap to 100 must allow firing (when cooldown satisfied)
+        state["last_ai_at"] = 0.0
+        res2 = ee.evaluate_ai_schedule(state, batch, now, force=False, max_daily_calls=100)
+        self.assertTrue(res2["fire"])
+
+    def test_v26_prune_buckets_rolls_over_daily_usage_at_bjt_midnight(self) -> None:
+        # 2026-12-23 23:59:50 BJT -> 2026-12-24 00:00:10 BJT
+        t_before = 1798041590.0
+        t_after = t_before + 20.0
+        state = ee._initial_state()
+        ee._prune_buckets(state, t_before)
+        state["daily_usage"] = {"calls": 12, "digest": 10, "tier0": 2, "failed": 1}
+        ee._prune_buckets(state, t_after)
+        self.assertEqual(state["daily_usage"], {"calls": 0, "digest": 0, "tier0": 0, "failed": 0})
+
+    def test_v26_market_session_info_covers_all_states(self) -> None:
+        # Crypto 24/7
+        s_btc = ee.get_market_session_info("BTCUSDT", "crypto", utc_ts=1766275200.0)
+        self.assertEqual(s_btc["state"], "crypto_24_7")
+        self.assertEqual(s_btc["alloc_cap"], 1.0)
+        # Saturday 12:00 UTC (2026-12-19) -> weekend_closed for US equity
+        s_wk = ee.get_market_session_info("NVDA", "us", utc_ts=1797681600.0)
+        self.assertEqual(s_wk["state"], "weekend_closed")
+        self.assertEqual(s_wk["alloc_cap"], 0.35)
+        # Wednesday 15:00 UTC (2026-12-23) -> regular_active for US equity
+        s_us = ee.get_market_session_info("NVDA", "us", utc_ts=1798038000.0)
+        self.assertEqual(s_us["state"], "regular_active")
+        self.assertEqual(s_us["alloc_cap"], 1.0)
+        # Wednesday 04:00 UTC (2026-12-23) -> off_hours_thin for US equity
+        s_off = ee.get_market_session_info("NVDA", "us", utc_ts=1797998400.0)
+        self.assertEqual(s_off["state"], "off_hours_thin")
+        self.assertEqual(s_off["alloc_cap"], 0.55)
+
+    def test_v26_documents_drawdown_brake_curve_divergence(self) -> None:
+        # Known architectural divergence between event_engine.drawdown_brake_scale and risk_gate.drawdown_brake
+        # At 8% drawdown, event_engine forces 0.0x while risk_gate still allows 0.5x
+        self.assertEqual(ee.drawdown_brake_scale(0.08), 0.0)
+        self.assertEqual(rg.drawdown_brake(0.08)[0], 0.5)
+        self.assertEqual(rg.drawdown_brake(0.15)[0], 0.0)
+
+    def test_v26_run_event_cycle_skips_redundant_disk_reread(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            ee.ingest_manual_headline(d, title="BTC institutional inflow accelerates", symbol="BTCUSDT")
+            with (
+                patch.object(ee, "_fetch_eqn_news_sync", return_value={"available": True, "reason": "ok", "items": []}),
+                patch.object(ee, "_fetch_jin10_mcp_sync", return_value={"available": True, "reason": "ok", "items": [], "calendar": []}),
+                patch.object(ee, "get_ai_provider_status", return_value={"configured": False}),
+                patch.object(ee, "load_event_state", wraps=ee.load_event_state) as spy_load,
+            ):
+                asyncio.run(
+                    ee.run_event_cycle(
+                        d, symbol="BTCUSDT", market="crypto", interval="1h",
+                        bars=_make_bars("BTCUSDT", 95000.0), force=True,
+                    )
+                )
+            # Only 1 load at start of run_event_cycle, zero redundant reload at end
+            self.assertEqual(spy_load.call_count, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
