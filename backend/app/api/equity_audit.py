@@ -1507,38 +1507,42 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
     sym = str(target.get("symbol") or "").upper()
     side = str(target.get("side") or "long")
 
-    # P0 hard risk gate check
+    # P0 hard risk gate check + plan_id idempotency guard
     paper = load_paper_state(data_dir)
+    plan_id = str(target.get("id") or "")
+    existing_orders = list(paper.get("orders") or [])
+    if target.get("status") == "paper_submitted" or (
+        plan_id and any(str(o.get("plan_id") or "") == plan_id for o in existing_orders)
+    ):
+        return {"ok": True, "allowed": True, "duplicate": True, "plan": target}
+
     cur_equity = float(paper.get("equity") or req.equity_usd)
-    cur_positions = list(paper.get("positions") or [])
-    daily_pnl_pct = float(paper.get("daily_pnl_pct") or 0.0)
     peak_eq = float(paper.get("peak_equity") or cur_equity)
-    dd_pct = max(0.0, (peak_eq - cur_equity) / peak_eq) if peak_eq > 0 else 0.0
 
     gate = evaluate_pre_trade(
-        symbol=sym,
-        side=side,
-        entry_price=mid_entry,
-        stop_price=stop_px,
         equity=cur_equity,
-        open_positions=len(cur_positions),
-        daily_pnl_pct=daily_pnl_pct,
-        drawdown_pct=dd_pct,
+        peak=peak_eq,
+        entry=mid_entry,
+        stop=stop_px,
+        spread_bps=0.0,
+        data_age_ms=0.0,
     )
-    if not gate.get("allowed", False):
+    gate_dict = gate.to_dict() if hasattr(gate, "to_dict") else dict(gate)
+    if not gate.allowed:
+        reason_txt = str(gate.reason or "未通过 P0 风控")
         ev_state.setdefault("audit", []).append({
             "ts": _time.time(),
             "type": "paper_blocked",
             "action": "P0 风控拦截模拟单",
             "symbol": sym,
-            "detail": "; ".join(gate.get("reasons") or ["未通过 P0 风控"]),
+            "detail": reason_txt,
         })
         save_event_state(data_dir, ev_state)
-        return {"ok": False, "allowed": False, "gate": gate, "plan": target}
+        return {"ok": False, "allowed": False, "gate": gate_dict, "plan": target}
 
     # Record paper order/position atomically
     now_ts = _time.time()
-    qty = float(gate.get("max_qty") or gate.get("qty") or 0.0)
+    qty = float(gate.recommended_units or 0.0)
     order_id = f"EVP_{int(now_ts)}_{sym}"
     paper_entry = {
         "id": order_id,
@@ -1564,10 +1568,10 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
         "type": "paper_submitted",
         "action": "波段计划提交模拟盘",
         "symbol": sym,
-        "detail": f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f}",
+        "detail": f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f} | qty {qty:.6f}",
     })
     save_event_state(data_dir, ev_state)
-    return {"ok": True, "allowed": True, "order": paper_entry, "gate": gate, "plan": target}
+    return {"ok": True, "allowed": True, "duplicate": False, "order": paper_entry, "gate": gate_dict, "plan": target}
 
 
 @router.post("/events/tick")

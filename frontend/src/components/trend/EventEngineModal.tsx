@@ -429,7 +429,7 @@ export function EventEngineModal({ open, onClose, symbol, market, interval, onPl
     setSubmittingPlanId(pid)
     setError(null)
     const ctrl = new AbortController()
-    const timer = window.setTimeout(() => ctrl.abort(), 10_000)
+    const timer = window.setTimeout(() => ctrl.abort(), 25_000)
     try {
       const res = await fetch('/api/equity-audit/events/apply-paper', {
         method: 'POST',
@@ -441,15 +441,29 @@ export function EventEngineModal({ open, onClose, symbol, market, interval, onPl
         const txt = await res.text().catch(() => '')
         throw new Error(txt || `HTTP ${res.status}`)
       }
-      const data = (await res.json()) as { allowed?: boolean; gate?: { reasons?: string[] } }
+      const data = (await res.json()) as {
+        allowed?: boolean
+        duplicate?: boolean
+        gate?: { reason?: string | null; reasons?: string[] }
+      }
       if (data.allowed) {
-        showToast(`${plan.symbol} 波段计划已通过 P0 风控并写入模拟盘`)
+        showToast(
+          data.duplicate
+            ? `${plan.symbol} 波段计划已在模拟盘中，跳过重复提交`
+            : `${plan.symbol} 波段计划已通过 P0 风控并写入模拟盘`
+        )
       } else {
-        setError(`P0 风控拦截：${(data.gate?.reasons || ['未满足硬风控']).join('；')}`)
+        const reasonList = data.gate?.reason ? [data.gate.reason] : (data.gate?.reasons || ['未满足硬风控'])
+        setError(`P0 风控拦截：${reasonList.join('；')}`)
       }
       void fetchState()
     } catch (err) {
-      setError(err instanceof DOMException && err.name === 'AbortError' ? '提交模拟盘超时（>10s）' : (err instanceof Error ? err.message : '提交模拟盘失败'))
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setError('提交模拟盘超时（>25s），已自动刷新状态核对是否写入。')
+        void fetchState()
+      } else {
+        setError(err instanceof Error ? err.message : '提交模拟盘失败')
+      }
     } finally {
       window.clearTimeout(timer)
       setSubmittingPlanId(null)
