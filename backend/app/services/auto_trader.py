@@ -49,6 +49,8 @@ DEFAULT_PAPER_STATE: dict[str, Any] = {
     "day_date": "",
     "day_start_equity": 100000.0,
     "position": None,
+    "positions": [],
+    "orders": [],
     "closed_trades": [],
     "last_heartbeat_ts": 0.0,
     "last_tick_at": None,
@@ -134,17 +136,124 @@ def save_playbook(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
     return pb
 
 
+def _normalize_position(raw: dict[str, Any]) -> dict[str, Any]:
+    entry = float(raw.get("entry_price") or 0.0)
+    units = float(raw.get("units") if raw.get("units") is not None else (raw.get("qty") or 0.0))
+    stop = float(raw.get("stop_loss") if raw.get("stop_loss") is not None else (raw.get("stop_price") or 0.0))
+    tp = float(raw.get("take_profit") if raw.get("take_profit") is not None else (raw.get("take_profit_price") or 0.0))
+    notional = float(raw.get("notional") or (entry * units))
+    return {
+        "id": str(raw.get("id") or f"POS_{raw.get('symbol', 'UNK')}"),
+        "source": str(raw.get("source") or "auto_trader"),
+        "plan_id": str(raw.get("plan_id") or ""),
+        "symbol": str(raw.get("symbol") or "").upper(),
+        "interval": str(raw.get("interval") or "1h"),
+        "rule": str(raw.get("rule") or raw.get("source") or "event_state_machine"),
+        "side": "short" if str(raw.get("side") or "long").lower() == "short" else "long",
+        "entry_price": round(entry, 4),
+        "stop_loss": round(stop, 4),
+        "take_profit": round(tp, 4),
+        "units": round(units, 6),
+        "notional": round(notional, 2),
+        "entry_fee": round(float(raw.get("entry_fee") or 0.0), 4),
+        "best_price": round(float(raw.get("best_price") or entry), 4),
+        "worst_price": round(float(raw.get("worst_price") or entry), 4),
+        "opened_at": raw.get("opened_at") or _utc_iso(),
+        "note": str(raw.get("note") or ""),
+    }
+
+
+def _sync_positions_container(st: dict[str, Any], *, migrate_legacy: bool = False) -> dict[str, Any]:
+    raw_list = list(st.get("positions") or [])
+    legacy = st.get("position")
+    if migrate_legacy and isinstance(legacy, dict) and not raw_list:
+        raw_list = [legacy]
+    normalized = [_normalize_position(p) for p in raw_list if isinstance(p, dict) and float(p.get("units") or p.get("qty") or 0.0) > 0]
+    st["positions"] = normalized
+    st["position"] = normalized[0] if normalized else None
+    st.setdefault("orders", [])
+    return st
+
+
 def load_paper_state(data_dir: Path) -> dict[str, Any]:
     path = _state_path(data_dir)
     if not path.exists():
-        st = {**DEFAULT_PAPER_STATE, "day_date": _utc_day()}
+        st = _sync_positions_container({**DEFAULT_PAPER_STATE, "day_date": _utc_day()})
         _atomic_write_json(path, st)
         return st
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        return {**DEFAULT_PAPER_STATE, **(raw if isinstance(raw, dict) else {})}
+        has_plural = isinstance(raw, dict) and ("positions" in raw)
+        return _sync_positions_container(
+            {**DEFAULT_PAPER_STATE, **(raw if isinstance(raw, dict) else {})},
+            migrate_legacy=not has_plural,
+        )
     except Exception:
-        return {**DEFAULT_PAPER_STATE, "day_date": _utc_day()}
+        return _sync_positions_container({**DEFAULT_PAPER_STATE, "day_date": _utc_day()})
+
+
+def open_event_paper_position(
+    data_dir: Path,
+    *,
+    plan_id: str,
+    symbol: str,
+    side: str,
+    entry_price: float,
+    stop_loss: float,
+    take_profit: float,
+    units: float,
+    note: str = "",
+    fee_bps: float = 10.0,
+) -> tuple[dict[str, Any], bool]:
+    """Atomically record an event wave-plan position into the unified paper ledger."""
+    st = load_paper_state(data_dir)
+    sym = symbol.upper().strip()
+    existing_orders = list(st.get("orders") or [])
+    if plan_id and any(str(o.get("plan_id") or "") == plan_id for o in existing_orders):
+        for p in st["positions"]:
+            if p.get("plan_id") == plan_id:
+                return p, True
+        return existing_orders[-1], True
+
+    now_ts = time.time()
+    fee_rate = float(fee_bps) / 1e4
+    cash = float(st.get("cash") or 0.0)
+    raw_notional = float(units) * float(entry_price)
+    capped_notional = min(raw_notional, max(0.0, cash * 0.95)) if cash > 0 else raw_notional
+    final_units = (capped_notional / float(entry_price)) if entry_price > 0 else float(units)
+    entry_fee = capped_notional * fee_rate
+    st["cash"] = round(max(0.0, cash - capped_notional - entry_fee), 2)
+
+    entry = _normalize_position({
+        "id": f"EVP_{int(now_ts)}_{sym}",
+        "source": "event_state_machine",
+        "plan_id": plan_id,
+        "symbol": sym,
+        "interval": "1h",
+        "rule": "event_wave_plan",
+        "side": side,
+        "entry_price": entry_price,
+        "stop_loss": stop_loss,
+        "take_profit": take_profit,
+        "units": final_units,
+        "notional": capped_notional,
+        "entry_fee": entry_fee,
+        "best_price": entry_price,
+        "worst_price": entry_price,
+        "opened_at": _utc_iso(),
+        "note": note,
+    })
+    st["positions"].append(entry)
+    st["orders"].append({**entry, "status": "open"})
+    st["orders"] = st["orders"][-200:]
+    st["last_action"] = "EVENT_OPENED"
+    st["last_action_note"] = (
+        f"事件计划入模拟盘：{entry['side']} {sym} {entry['units']:.4f} @ {entry['entry_price']:.4f} "
+        f"(SL {entry['stop_loss']:.4f} / TP {entry['take_profit']:.4f})"
+    )
+    _sync_positions_container(st)
+    _atomic_write_json(_state_path(data_dir), st)
+    return entry, False
 
 
 def reset_paper_state(data_dir: Path, initial_equity: float = 100000.0) -> dict[str, Any]:
@@ -211,12 +320,14 @@ def run_auto_paper_tick(
     data_dir: Path,
     bars: list[dict[str, Any]],
     *,
+    symbol: str | None = None,
     spread_bps: float = 2.0,
     data_age_ms: float = 200.0,
 ) -> dict[str, Any]:
-    """Execute one pure-code deterministic paper tick against live OHLCV bars."""
+    """Execute one pure-code deterministic paper tick across all open positions for `symbol`."""
     pb = load_playbook(data_dir)
     st = load_paper_state(data_dir)
+    tick_sym = (symbol or pb["symbol"]).upper().strip()
     now_ts = time.time()
     today = _utc_day()
 
@@ -241,73 +352,97 @@ def run_auto_paper_tick(
     target_sig = int(sig_series[-2]) if len(sig_series) >= 2 else 0
 
     fee_rate = float(pb.get("fee_bps", 10.0)) / 1e4
-    pos = st.get("position")
     action = "HOLD_FLAT"
     note = f"当前空仓 · 冠军规则 {pb['champion_rule']} 信号={target_sig}"
     risk_verdict: dict[str, Any] | None = None
 
-    # 1. Manage existing open position (update excursion, check stop-loss or exit signal)
-    if pos is not None:
-        pos["best_price"] = max(float(pos.get("best_price", pos["entry_price"])), last_high)
-        pos["worst_price"] = min(float(pos.get("worst_price", pos["entry_price"])), last_low)
-        stop_hit = last_low <= float(pos["stop_loss"])
-        symbol_changed = pos.get("symbol") != pb["symbol"]
+    # 1. Manage all open positions matching tick_sym (both auto_trader & event_state_machine)
+    remaining: list[dict[str, Any]] = []
+    closed_notes: list[str] = []
+    for p in list(st.get("positions") or []):
+        if p.get("symbol") != tick_sym:
+            remaining.append(p)
+            continue
 
-        if stop_hit or target_sig == 0 or symbol_changed:
-            exit_price = float(pos["stop_loss"]) if stop_hit else last_close
-            units = float(pos["units"])
-            gross_pnl = (exit_price - float(pos["entry_price"])) * units
+        is_short = p.get("side") == "short"
+        sign = -1.0 if is_short else 1.0
+        p["best_price"] = min(float(p.get("best_price", p["entry_price"])), last_low) if is_short else max(float(p.get("best_price", p["entry_price"])), last_high)
+        p["worst_price"] = max(float(p.get("worst_price", p["entry_price"])), last_high) if is_short else min(float(p.get("worst_price", p["entry_price"])), last_low)
+
+        sl = float(p.get("stop_loss") or 0.0)
+        tp = float(p.get("take_profit") or 0.0)
+        stop_hit = (sl > 0) and ((last_high >= sl) if is_short else (last_low <= sl))
+        tp_hit = (tp > 0) and ((last_low <= tp) if is_short else (last_high >= tp))
+        is_event = p.get("source") == "event_state_machine"
+        sig_exit = (not is_event) and (target_sig == 0)
+
+        if stop_hit or tp_hit or sig_exit:
+            exit_price = sl if stop_hit else (tp if tp_hit else last_close)
+            units = float(p["units"])
+            gross_pnl = (exit_price - float(p["entry_price"])) * units * sign
             exit_fee = exit_price * units * fee_rate
-            total_costs = float(pos.get("entry_fee", 0.0)) + exit_fee
+            total_costs = float(p.get("entry_fee", 0.0)) + exit_fee
             net_pnl = gross_pnl - exit_fee
 
-            st["cash"] = round(float(st["cash"]) + float(pos["notional"]) + net_pnl, 2)
+            st["cash"] = round(float(st["cash"]) + float(p["notional"]) + net_pnl, 2)
             autopsy = evaluate_trade_autopsy(
-                side="long",
-                expected_fill=float(pos["entry_price"]),
-                actual_fill=float(pos["entry_price"]),
-                stop_loss=float(pos["stop_loss"]),
+                side=p["side"],
+                expected_fill=float(p["entry_price"]),
+                actual_fill=float(p["entry_price"]),
+                stop_loss=sl if sl > 0 else float(p["entry_price"]) * (1.02 if is_short else 0.98),
                 exit_price=exit_price,
-                worst_price=float(pos["worst_price"]),
-                best_price=float(pos["best_price"]),
+                worst_price=float(p["worst_price"]),
+                best_price=float(p["best_price"]),
                 costs=total_costs,
             )
+            exit_reason = "STOP_LOSS" if stop_hit else ("TAKE_PROFIT" if tp_hit else "SIGNAL_EXIT")
             trade_record = {
-                "id": f"at-{int(now_ts)}",
-                "symbol": pos["symbol"],
-                "interval": pos.get("interval", pb["interval"]),
-                "rule": pos.get("rule", pb["champion_rule"]),
-                "side": "long",
-                "entry_price": round(float(pos["entry_price"]), 4),
-                "stop_loss": round(float(pos["stop_loss"]), 4),
+                "id": f"at-{int(now_ts)}-{p['symbol']}",
+                "source": p.get("source", "auto_trader"),
+                "plan_id": p.get("plan_id", ""),
+                "symbol": p["symbol"],
+                "interval": p.get("interval", pb["interval"]),
+                "rule": p.get("rule", pb["champion_rule"]),
+                "side": p["side"],
+                "entry_price": round(float(p["entry_price"]), 4),
+                "stop_loss": round(sl, 4),
+                "take_profit": round(tp, 4),
                 "exit_price": round(exit_price, 4),
                 "units": round(units, 6),
                 "net_pnl": round(net_pnl, 2),
-                "exit_reason": "STOP_LOSS" if stop_hit else ("SYMBOL_SWITCH" if symbol_changed else "SIGNAL_EXIT"),
+                "exit_reason": exit_reason,
                 "closed_at": _utc_iso(),
                 **autopsy,
             }
             closed = list(st.get("closed_trades") or [])
             closed.insert(0, trade_record)
             st["closed_trades"] = closed[:100]
-            st["position"] = None
-            pos = None
-            action = "CLOSED_STOP" if stop_hit else "CLOSED_SIGNAL"
-            note = f"平仓 {trade_record['symbol']} @ {exit_price:.2f} · 净盈亏 ${net_pnl:+.2f} · 解剖：{autopsy['diagnosis']}"
+            action = "CLOSED_TP" if tp_hit else ("CLOSED_STOP" if stop_hit else "CLOSED_SIGNAL")
+            closed_notes.append(f"平仓 {p['symbol']}({exit_reason}) @ {exit_price:.2f} 净盈亏 ${net_pnl:+.2f}")
         else:
-            unrealized = (last_close - float(pos["entry_price"])) * float(pos["units"])
-            action = "HOLD_LONG"
-            note = f"持仓 {pos['symbol']} {float(pos['units']):.4f} · 浮盈 ${unrealized:+.2f} · 止损 {float(pos['stop_loss']):.2f}"
+            remaining.append(p)
+            unrealized = (last_close - float(p["entry_price"])) * float(p["units"]) * sign
+            action = "HOLD_SHORT" if is_short else "HOLD_LONG"
+            note = f"持仓 {p['symbol']} {float(p['units']):.4f} · 浮盈 ${unrealized:+.2f} · 止损 {sl:.2f}"
 
-    # Recompute mark-to-market equity before potential new entry
+    st["positions"] = remaining
+    if closed_notes:
+        note = "；".join(closed_notes)
+
+    # Recompute mark-to-market equity across cash + all open positions
     mtm_equity = float(st["cash"])
-    if pos is not None:
-        mtm_equity += float(pos["notional"]) + (last_close - float(pos["entry_price"])) * float(pos["units"])
+    for p in remaining:
+        if p.get("symbol") == tick_sym:
+            sign = -1.0 if p.get("side") == "short" else 1.0
+            mtm_equity += float(p["notional"]) + (last_close - float(p["entry_price"])) * float(p["units"]) * sign
+        else:
+            mtm_equity += float(p["notional"])
     st["equity"] = round(mtm_equity, 2)
     st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm_equity), mtm_equity), 2)
 
-    # 2. If flat and signal == 1, pass strictly through P0 Hard Risk Gate + 4 Kill Switches
-    if pos is None and target_sig == 1:
+    # 2. If no auto_trader position open for pb["symbol"] and signal == 1, check P0 Hard Risk Gate
+    has_rule_pos = any(p.get("symbol") == pb["symbol"] and p.get("source") != "event_state_machine" for p in remaining)
+    if tick_sym == pb["symbol"] and (not has_rule_pos) and (not closed_notes) and target_sig == 1:
         stop_loss = max(last_close - float(pb.get("stop_atr_mult", 2.0)) * atr, last_close * 0.5)
         pre = evaluate_pre_trade(
             equity=float(st["equity"]),
@@ -337,20 +472,24 @@ def run_auto_paper_tick(
             units = notional / last_close
             entry_fee = notional * fee_rate
             st["cash"] = round(float(st["cash"]) - notional - entry_fee, 2)
-            st["position"] = {
+            new_pos = _normalize_position({
+                "id": f"AT_{int(now_ts)}_{pb['symbol']}",
+                "source": "auto_trader",
                 "symbol": pb["symbol"],
                 "interval": pb["interval"],
                 "rule": pb["champion_rule"],
                 "side": "long",
                 "entry_price": round(last_close, 4),
                 "stop_loss": round(stop_loss, 4),
+                "take_profit": 0.0,
                 "units": round(units, 6),
                 "notional": round(notional, 2),
                 "entry_fee": round(entry_fee, 4),
                 "best_price": round(last_close, 4),
                 "worst_price": round(last_close, 4),
                 "opened_at": _utc_iso(),
-            }
+            })
+            st["positions"].append(new_pos)
             action = "OPENED_LONG"
             note = (
                 f"硬风控放行 · 开多 {pb['symbol']} {units:.4f} @ {last_close:.2f} "
@@ -361,6 +500,7 @@ def run_auto_paper_tick(
             reason = pre.reason or "触发硬熔断开关"
             note = f"硬风控拦截开仓：{reason}"
 
+    _sync_positions_container(st)
     st["last_heartbeat_ts"] = now_ts
     st["last_tick_at"] = _utc_iso()
     st["last_action"] = action

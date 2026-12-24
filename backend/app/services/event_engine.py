@@ -701,6 +701,142 @@ def evaluate_ai_schedule(state: dict[str, Any], batch: list[dict[str, Any]], now
     return {"fire": False, "mode": "cooldown", "reason": "微批聚合冷却中"}
 
 
+def normalize_audit_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    ts = float(raw.get("ts") or raw.get("at") or 0.0)
+    mode = str(raw.get("mode") or raw.get("type") or "event")
+    action = str(raw.get("action") or raw.get("type") or mode)
+    detail = str(raw.get("detail") or raw.get("reason") or "")
+    ok = bool(raw.get("ok", True))
+    ms = int(raw.get("ms") or 0)
+    return {
+        "ts": ts,
+        "at": ts,
+        "type": str(raw.get("type") or mode),
+        "mode": mode,
+        "action": action,
+        "symbol": str(raw.get("symbol") or ""),
+        "detail": detail,
+        "reason": str(raw.get("reason") or detail),
+        "ok": ok,
+        "ms": ms,
+        "news_new": int(raw.get("news_new") or 0),
+        "news_sent": int(raw.get("news_sent") or 0),
+        "used_llm": bool(raw.get("used_llm", False)),
+    }
+
+
+def append_audit(
+    state: dict[str, Any],
+    *,
+    ts: float,
+    category: str,
+    action: str,
+    detail: str,
+    symbol: str = "",
+    ok: bool = True,
+    ms: int = 0,
+    news_new: int = 0,
+    news_sent: int = 0,
+    used_llm: bool = False,
+) -> None:
+    arr = state.setdefault("audit", [])
+    arr.append(normalize_audit_entry({
+        "ts": ts,
+        "at": ts,
+        "type": category,
+        "mode": category,
+        "action": action,
+        "symbol": symbol,
+        "detail": detail,
+        "reason": detail,
+        "ok": ok,
+        "ms": ms,
+        "news_new": news_new,
+        "news_sent": news_sent,
+        "used_llm": used_llm,
+    }))
+    if len(arr) > 60:
+        state["audit"] = arr[-60:]
+
+
+def settle_shadow_results(
+    state: dict[str, Any],
+    *,
+    symbol: str,
+    bars: list[dict[str, Any]] | None = None,
+    last_close: float | None = None,
+    now: float | None = None,
+) -> int:
+    """Auto-settle tracking shadow_results rows against live OHLCV bars (hit_tp / hit_sl / expired / mark-to-market)."""
+    shadows = state.get("shadow_results")
+    if not shadows:
+        return 0
+    sym = symbol.upper().strip()
+    now_ts = float(now if now is not None else time.time())
+    hi = lo = close = 0.0
+    if bars:
+        b = bars[-1]
+        close = float(b.get("close") or 0.0)
+        hi = float(b.get("high") or close)
+        lo = float(b.get("low") or close)
+    elif last_close and last_close > 0:
+        hi = lo = close = float(last_close)
+    if close <= 0:
+        return 0
+
+    plans_by_id = {str(p.get("id") or ""): p for p in (state.get("plans") or {}).values() if isinstance(p, dict)}
+    settled_count = 0
+    for r in shadows:
+        if not isinstance(r, dict) or r.get("outcome") != "tracking":
+            continue
+        if str(r.get("symbol") or "").upper() != sym:
+            continue
+        p = plans_by_id.get(str(r.get("plan_id") or "")) or (state.get("plans") or {}).get(sym)
+        entry = float(r.get("entry_price") or 0.0)
+        if entry <= 0 and isinstance(p, dict):
+            z = p.get("entry_zone") or [0.0, 0.0]
+            if isinstance(z, list) and len(z) == 2:
+                entry = (float(z[0]) + float(z[1])) / 2.0
+        sl = float(r.get("stop_price") or (p.get("stop_price") if isinstance(p, dict) else 0.0) or 0.0)
+        tp = float(r.get("take_profit_price") or (p.get("take_profit_price") if isinstance(p, dict) else 0.0) or 0.0)
+        exp = float(r.get("expires_at") or (p.get("expires_at") if isinstance(p, dict) else 0.0) or 0.0)
+        if entry <= 0:
+            continue
+
+        is_short = str(r.get("ai_side") or "long").lower() == "short"
+        sign = -1.0 if is_short else 1.0
+        hit_tp = tp > 0 and ((lo <= tp) if is_short else (hi >= tp))
+        hit_sl = sl > 0 and ((hi >= sl) if is_short else (lo <= sl))
+        expired = exp > 0 and now_ts >= exp
+
+        if hit_tp:
+            pnl = (tp - entry) / entry * 100.0 * sign
+            r["outcome"] = "hit_tp"
+            r["pnl_pct"] = round(pnl, 2)
+            r["settled_at"] = now_ts
+            r["note"] = f"止盈命中 @ {tp:.2f}（入场 {entry:.2f} / 净收益 {pnl:+.2f}%）"
+            settled_count += 1
+        elif hit_sl:
+            pnl = (sl - entry) / entry * 100.0 * sign
+            r["outcome"] = "hit_sl"
+            r["pnl_pct"] = round(pnl, 2)
+            r["settled_at"] = now_ts
+            r["note"] = f"止损触发 @ {sl:.2f}（入场 {entry:.2f} / 净收益 {pnl:+.2f}%）"
+            settled_count += 1
+        elif expired:
+            pnl = (close - entry) / entry * 100.0 * sign
+            r["outcome"] = "expired"
+            r["pnl_pct"] = round(pnl, 2)
+            r["settled_at"] = now_ts
+            r["note"] = f"计划到期按现价 {close:.2f} 结算（入场 {entry:.2f} / 收益 {pnl:+.2f}%）"
+            settled_count += 1
+        else:
+            pnl = (close - entry) / entry * 100.0 * sign
+            r["pnl_pct"] = round(pnl, 2)
+            r["mark_price"] = round(close, 4)
+    return settled_count
+
+
 def _record_reject(state: dict[str, Any], sym: str, reason: str, now: float) -> None:
     arr = state.setdefault("rejected_plans", [])
     arr.append({"ts": now, "symbol": sym, "reason": reason[:140]})
@@ -794,6 +930,10 @@ def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any
         "plan_id": plans[sym]["id"],
         "ai_side": "long" if sign > 0 else "short",
         "baseline_side": "flat",
+        "entry_price": round(mid_entry, 4),
+        "stop_price": round(stop, 4),
+        "take_profit_price": round(tp, 4),
+        "expires_at": plans[sym]["expires_at"],
         "outcome": "tracking",
         "pnl_pct": 0.0,
         "note": f"已装配追踪（入场 {mid_entry:.2f} / 止损 {stop:.2f} / 止盈 {tp:.2f} / 净R:R {rr:.2f}）",
@@ -1034,7 +1174,7 @@ def get_public_event_state(
         "news_history": list(reversed(state.get("news_history", [])[-25:])),
         "noise_news": list(reversed(state.get("noise_news", [])[-15:])),
         "macro_calendar": state.get("macro_calendar", [])[:10],
-        "audit": list(reversed(state.get("audit", [])[-20:])),
+        "audit": [normalize_audit_entry(a) for a in reversed(state.get("audit", [])[-20:]) if isinstance(a, dict)],
         "risk": state.get("risk", {}),
     }
 
@@ -1210,17 +1350,20 @@ async def run_event_cycle(
             state["tier1_call_history"].append(now)
             state["daily_usage"]["digest"] = int(state["daily_usage"].get("digest", 0)) + (1 if used_llm else 0)
 
-    state["audit"].append({
-        "at": now,
-        "mode": sched["mode"],
-        "reason": sched["reason"],
-        "news_new": len(new_accepted),
-        "news_sent": len(batch),
-        "used_llm": used_llm,
-        "ok": (ok_ai or not used_llm) and not ai_failed,
-        "ms": elapsed_ms,
-    })
-    state["audit"] = state["audit"][-60:]
+    settle_shadow_results(state, symbol=symbol, bars=bars, last_close=structure.get("last_close"), now=now)
+    append_audit(
+        state,
+        ts=now,
+        category=str(sched["mode"]),
+        action=f"{sched['mode']} · {'空间模型' if used_llm else '规则'}",
+        symbol=symbol.upper(),
+        detail=f"{sched['reason']} · 新入池 {len(new_accepted)} / 送研判 {len(batch)} · {elapsed_ms}ms",
+        ok=(ok_ai or not used_llm) and not ai_failed,
+        ms=elapsed_ms,
+        news_new=len(new_accepted),
+        news_sent=len(batch),
+        used_llm=used_llm,
+    )
     save_event_state(data_dir, state)
 
     return {
@@ -1273,13 +1416,14 @@ async def run_scheduler_tick(
             sched = state.setdefault("scheduler", {})
             sched["last_patrol_at"] = now
             sched["last_patrol_status"] = "ok"
-            state.setdefault("audit", []).append({
-                "ts": now,
-                "type": "auto_patrol",
-                "action": "每小时自动巡检",
-                "symbol": "BTCUSDT",
-                "detail": "定时巡检已完成（BTCUSDT 1h）",
-            })
+            append_audit(
+                state,
+                ts=now,
+                category="auto_patrol",
+                action="每小时自动巡检",
+                symbol="BTCUSDT",
+                detail="定时巡检已完成（BTCUSDT 1h）",
+            )
             save_event_state(data_dir, state)
             actions.append("patrol")
         except Exception as exc:
@@ -1306,13 +1450,14 @@ async def run_scheduler_tick(
             sched["last_daily_review_at"] = now
             summary = str(rev.get("summary") or rev.get("lesson") or "已完成每日复盘")[:160]
             sched["last_daily_review_summary"] = summary
-            state.setdefault("audit", []).append({
-                "ts": now,
-                "type": "daily_review",
-                "action": f"每日 {target_hour:02d}:00 复盘",
-                "symbol": "PORTFOLIO",
-                "detail": summary,
-            })
+            append_audit(
+                state,
+                ts=now,
+                category="daily_review",
+                action=f"每日 {target_hour:02d}:00 复盘",
+                symbol="PORTFOLIO",
+                detail=summary,
+            )
             save_event_state(data_dir, state)
             actions.append("daily_review")
         except Exception as exc:

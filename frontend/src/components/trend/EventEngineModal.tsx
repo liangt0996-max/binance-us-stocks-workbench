@@ -481,7 +481,18 @@ export function EventEngineModal({ open, onClose, symbol, market, interval, onPl
         body: JSON.stringify({ force_patrol: false, force_review: true }),
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      showToast('已触发每日 Coach 复盘并记录审计流水')
+      const init = (await res.json()) as { job_id?: string }
+      if (init.job_id) {
+        for (let i = 0; i < 60; i++) {
+          await new Promise(r => window.setTimeout(r, 1500))
+          const jr = await fetch(`/api/equity-audit/jobs/${encodeURIComponent(init.job_id)}`)
+          if (!jr.ok) throw new Error(`轮询复盘任务失败 HTTP ${jr.status}`)
+          const jd = (await jr.json()) as { status: string; error?: string | null }
+          if (jd.status === 'done') break
+          if (jd.status === 'error') throw new Error(jd.error || '每日复盘执行失败')
+        }
+      }
+      showToast('每日 Coach 复盘已完成并写入审计流水')
       void fetchState()
     } catch (err) {
       setError(err instanceof Error ? err.message : '触发复盘失败')
@@ -1001,19 +1012,36 @@ export function EventEngineModal({ open, onClose, symbol, market, interval, onPl
                     {(state?.shadow_results ?? []).length === 0 ? (
                       <div className="py-4 text-center text-xs text-muted">暂无影子对照结果</div>
                     ) : (
-                      state?.shadow_results.map((r, i) => (
-                        <div key={i} className="rounded-lg border border-border/60 bg-surface px-2.5 py-1.5 text-[11px]">
-                          <div className="flex items-center justify-between">
-                            <span className="font-mono font-semibold text-foreground">
-                              {r.symbol} · AI {r.ai_side} vs 基准 {r.baseline_side}
-                            </span>
-                            <span className={cn('font-mono text-[10px]', (r.pnl_pct ?? 0) >= 0 ? 'text-bull' : 'text-danger')}>
-                              {fmtPct(r.pnl_pct)}
-                            </span>
+                      state?.shadow_results.map((r, i) => {
+                        const out = String(r.outcome || 'tracking')
+                        const outLabel =
+                          out === 'hit_tp' ? '止盈命中' : out === 'hit_sl' ? '止损触发' : out === 'expired' ? '已到期' : '追踪中'
+                        const outCls =
+                          out === 'hit_tp'
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            : out === 'hit_sl'
+                              ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                              : out === 'expired'
+                                ? 'border-slate-500/40 bg-slate-500/15 text-slate-300'
+                                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                        return (
+                          <div key={i} className="rounded-lg border border-border/60 bg-surface px-2.5 py-1.5 text-[11px]">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 font-mono font-semibold text-foreground">
+                                <span>{r.symbol}</span>
+                                <span className={cn('rounded px-1 text-[10px]', r.ai_side === 'short' ? 'bg-rose-500/15 text-rose-300' : 'bg-emerald-500/15 text-emerald-300')}>
+                                  {r.ai_side === 'short' ? '空' : '多'}
+                                </span>
+                                <span className={cn('rounded border px-1 text-[10px] font-normal', outCls)}>{outLabel}</span>
+                              </div>
+                              <span className={cn('font-mono text-[10.5px] font-semibold', (r.pnl_pct ?? 0) >= 0 ? 'text-bull' : 'text-danger')}>
+                                {(r.pnl_pct ?? 0) > 0 ? '+' : ''}{fmtPct(r.pnl_pct)}
+                              </span>
+                            </div>
+                            {r.note && <div className="mt-0.5 text-[10.5px] text-secondary">{r.note}</div>}
                           </div>
-                          {r.note && <div className="mt-0.5 text-[10.5px] text-secondary">{r.note}</div>}
-                        </div>
-                      ))
+                        )
+                      })
                     )}
                   </div>
                 </div>
@@ -1026,15 +1054,24 @@ export function EventEngineModal({ open, onClose, symbol, market, interval, onPl
                     {(state?.audit ?? []).length === 0 ? (
                       <div className="py-4 text-center text-xs text-muted">暂无审计流水</div>
                     ) : (
-                      state?.audit.map((a, i) => (
-                        <div key={i} className="rounded border border-border/60 bg-surface px-2.5 py-1.5 text-[11px]">
-                          <div className="flex items-center justify-between text-[10px] text-muted">
-                            <span className="font-mono text-amber-300/90">{a.type || a.action}</span>
-                            <span>{fmtTime(a.ts)}</span>
+                      state?.audit.map((a, i) => {
+                        const raw = a as Record<string, unknown>
+                        const isErr = raw.ok === false
+                        const title = String(a.action || a.type || raw.mode || 'event')
+                        const tsVal = Number(a.ts || raw.at || 0)
+                        const detail = String(a.detail || raw.reason || a.symbol || '')
+                        return (
+                          <div key={i} className={cn('rounded border px-2.5 py-1.5 text-[11px]', isErr ? 'border-danger/40 bg-danger/5' : 'border-border/60 bg-surface')}>
+                            <div className="flex items-center justify-between text-[10px] text-muted">
+                              <span className={cn('font-mono', isErr ? 'text-danger' : 'text-amber-300/90')}>
+                                {title}{a.symbol ? ` · ${a.symbol}` : ''}{isErr ? ' [异常]' : ''}
+                              </span>
+                              <span>{fmtTime(tsVal)}</span>
+                            </div>
+                            <div className="mt-0.5 text-secondary">{detail}</div>
                           </div>
-                          <div className="mt-0.5 text-secondary">{a.detail || a.symbol}</div>
-                        </div>
-                      ))
+                        )
+                      })
                     )}
                   </div>
                 </div>

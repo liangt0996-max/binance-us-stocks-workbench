@@ -132,16 +132,33 @@ interface AutoTradeStatusResponse {
     last_action: string
     last_action_note: string
     position: null | {
+      id?: string
       symbol: string
       interval: string
       rule: string
       side: string
       entry_price: number
       stop_loss: number
+      take_profit?: number
+      source?: string
       units: number
       notional: number
       opened_at: string
     }
+    positions?: Array<{
+      id?: string
+      symbol: string
+      interval: string
+      rule: string
+      source?: string
+      side: string
+      entry_price: number
+      stop_loss: number
+      take_profit?: number
+      units: number
+      notional: number
+      opened_at: string
+    }>
     closed_trades: Array<{
       id: string
       symbol: string
@@ -403,10 +420,28 @@ export function GovernanceModal({
         const errJson = await resp.json().catch(() => null)
         throw new Error(errJson?.detail || `HTTP ${resp.status}`)
       }
-      const data = await resp.json()
+      let data = await resp.json()
+      if (data.job_id) {
+        setModeAMsg('夜间研发任务已提交，正在后台执行...')
+        for (let i = 0; i < 60; i++) {
+          await new Promise(r => window.setTimeout(r, 1500))
+          const jr = await fetch(`/api/equity-audit/jobs/${encodeURIComponent(data.job_id)}`)
+          if (!jr.ok) throw new Error(`轮询夜间研发任务失败 HTTP ${jr.status}`)
+          const jd = await jr.json()
+          if (jd.status === 'done' && jd.result) {
+            data = jd.result
+            break
+          }
+          if (jd.status === 'error') {
+            throw new Error(jd.error || '夜间研发运行失败')
+          }
+        }
+      }
       const rep = data.report
       setModeAMsg(
-        `夜间研发完成（${rep.ai_used ? 'Muse 官方模型' : '启发式降级'}）：挑战者 ${rep.challenger_proposed} -> 裁决 ${rep.final_action}`,
+        rep
+          ? `夜间研发完成（${rep.ai_used ? 'Muse 官方模型' : '启发式降级'}）：挑战者 ${rep.challenger_proposed} -> 裁决 ${rep.final_action}`
+          : '夜间研发已完成',
       )
       await Promise.all([loadAutoStatus(), loadTrials()])
     } catch (err) {
@@ -1091,16 +1126,37 @@ export function GovernanceModal({
                   <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
                     <div className="mb-1.5 font-semibold text-secondary">当前纯代码模拟盘持仓 / 最新 Tick</div>
                     <div className="text-[11px] text-foreground">{autoStatus.state.last_action_note}</div>
-                    {autoStatus.state.position ? (
-                      <div className="mt-2 grid grid-cols-2 gap-1.5 rounded border border-bull/30 bg-bull/5 p-2 font-mono text-[11px]">
-                        <div>标的：{autoStatus.state.position.symbol}</div>
-                        <div>数量：{autoStatus.state.position.units.toFixed(4)}</div>
-                        <div>入场：{autoStatus.state.position.entry_price}</div>
-                        <div className="text-danger">止损：{autoStatus.state.position.stop_loss}</div>
-                      </div>
-                    ) : (
-                      <div className="mt-2 text-[11px] text-muted">当前无持仓（等待下一根 K 线收盘信号通过 P0 硬风控后开仓）</div>
-                    )}
+                    {(() => {
+                      const list = autoStatus.state.positions?.length
+                        ? autoStatus.state.positions
+                        : (autoStatus.state.position ? [autoStatus.state.position] : [])
+                      if (list.length === 0) {
+                        return (
+                          <div className="mt-2 text-[11px] text-muted">
+                            当前无持仓（等待下一根 K 线收盘信号或事件波段计划通过 P0 硬风控后开仓）
+                          </div>
+                        )
+                      }
+                      return (
+                        <div className="mt-2 space-y-1.5">
+                          {list.map((p, idx) => (
+                            <div key={p.id || idx} className="grid grid-cols-2 gap-1 rounded border border-bull/30 bg-bull/5 p-2 font-mono text-[11px]">
+                              <div>
+                                {p.symbol} · {p.side === 'short' ? '空' : '多'}
+                                {p.source === 'event_state_machine' && (
+                                  <span className="ml-1 rounded bg-amber-500/20 px-1 text-[9.5px] text-amber-300">事件</span>
+                                )}
+                              </div>
+                              <div>数量：{Number(p.units).toFixed(4)}</div>
+                              <div>入场：{p.entry_price}</div>
+                              <div className="text-danger">
+                                止损：{p.stop_loss}{p.take_profit ? ` / 止盈：${p.take_profit}` : ''}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )
+                    })()}
                   </div>
 
                   <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">

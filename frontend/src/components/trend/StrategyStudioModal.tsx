@@ -319,9 +319,25 @@ export function StrategyStudioModal({
         method: 'POST',
       })
       const ct = r.headers.get('content-type') || ''
-      const data = ct.includes('application/json') ? await r.json() : { detail: await r.text() }
+      let data = ct.includes('application/json') ? await r.json() : { detail: await r.text() }
       if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`)
-      setState(data.state)
+      if (data.job_id) {
+        for (let i = 0; i < 60; i++) {
+          await new Promise(res => window.setTimeout(res, 1500))
+          const jr = await fetch(`/api/equity-audit/jobs/${encodeURIComponent(data.job_id)}`)
+          if (!jr.ok) throw new Error(`轮询每日复盘失败 HTTP ${jr.status}`)
+          const jd = await jr.json()
+          if (jd.status === 'done' && jd.result) {
+            data = jd.result
+            break
+          }
+          if (jd.status === 'error') {
+            throw new Error(jd.error || '每日复盘生成失败')
+          }
+        }
+      }
+      if (data.state) setState(data.state)
+      else await loadState()
     } catch (e) {
       setError((e as Error).message)
     } finally {

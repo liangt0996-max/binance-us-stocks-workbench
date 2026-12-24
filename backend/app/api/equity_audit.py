@@ -1105,31 +1105,47 @@ def equity_audit_auto_trade_reset() -> dict[str, Any]:
     }
 
 
+@router.get("/jobs/{job_id}")
+def equity_audit_get_job(job_id: str) -> dict[str, Any]:
+    from app.services.job_runner import get_job
+    rec = get_job(job_id)
+    if rec is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已过期")
+    return rec
+
+
 @router.post("/research/night-run")
-async def equity_audit_night_research_run(req: NightResearchRunRequest) -> dict[str, Any]:
-    data_dir = Path(_app_settings.data_dir)
-    pb = load_playbook(data_dir)
-    k_res = await asyncio.to_thread(
-        equity_audit_klines,
-        pb["symbol"],
-        pb["market"],
-        pb["interval"],
-        360,
-    )
-    bars = k_res.get("bars") or []
-    try:
+async def equity_audit_night_research_run(req: NightResearchRunRequest, async_mode: bool = True) -> dict[str, Any]:
+    from app.services.job_runner import start_job
+
+    async def _do_night() -> dict[str, Any]:
+        data_dir = Path(_app_settings.data_dir)
+        pb = load_playbook(data_dir)
+        k_res = await asyncio.to_thread(
+            equity_audit_klines,
+            pb["symbol"],
+            pb["market"],
+            pb["interval"],
+            360,
+        )
+        bars = k_res.get("bars") or []
         report = await run_night_research_cycle(
             data_dir,
             bars,
             exam_split_ratio=req.exam_split_ratio,
         )
+        return {
+            "report": report,
+            "playbook": load_playbook(data_dir),
+            "lessons": read_lessons_tail(data_dir, max_lines=20),
+        }
+
+    if async_mode:
+        return start_job("night_research", _do_night, stage="Muse AI 夜间研发运行中...")
+    try:
+        return await _do_night()
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return {
-        "report": report,
-        "playbook": load_playbook(data_dir),
-        "lessons": read_lessons_tail(data_dir, max_lines=20),
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -1301,8 +1317,15 @@ async def equity_audit_studio_signals(req: StudioSignalsRequest) -> dict[str, An
 
 
 @router.post("/studio/daily-review")
-async def equity_audit_studio_daily_review() -> dict[str, Any]:
-    return await studio_daily_review(Path(_app_settings.data_dir))
+async def equity_audit_studio_daily_review(async_mode: bool = True) -> dict[str, Any]:
+    from app.services.job_runner import start_job
+
+    async def _do_review() -> dict[str, Any]:
+        return await studio_daily_review(Path(_app_settings.data_dir))
+
+    if async_mode:
+        return start_job("studio_review", _do_review, stage="AI Coach 每日复盘生成中...")
+    return await _do_review()
 
 
 # ==============================================================================
@@ -1579,48 +1602,54 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
         save_event_state(data_dir, ev_state)
         return {"ok": False, "allowed": False, "gate": gate_dict, "plan": target}
 
-    # Record paper order/position atomically
+    # Record paper position atomically into unified auto_trader ledger (monitored & settled by run_auto_paper_tick)
+    from app.services.auto_trader import open_event_paper_position
+    from app.services.event_engine import append_audit
+
     now_ts = _time.time()
     qty = float(gate.recommended_units or 0.0)
-    order_id = f"EVP_{int(now_ts)}_{sym}"
-    paper_entry = {
-        "id": order_id,
-        "source": "event_state_machine",
-        "plan_id": target.get("id"),
-        "symbol": sym,
-        "side": side,
-        "entry_price": round(mid_entry, 4),
-        "stop_price": round(stop_px, 4),
-        "take_profit_price": round(tp_px, 4),
-        "qty": round(qty, 6),
-        "status": "open",
-        "opened_at": now_ts,
-        "note": target.get("reason") or "",
-    }
-    paper.setdefault("positions", []).append(paper_entry)
-    paper.setdefault("orders", []).append(paper_entry)
-    _paper_write(_paper_state_path(data_dir), paper)
+    paper_entry, is_dup = open_event_paper_position(
+        data_dir,
+        plan_id=str(target.get("id") or ""),
+        symbol=sym,
+        side=side,
+        entry_price=mid_entry,
+        stop_loss=stop_px,
+        take_profit=tp_px,
+        units=qty,
+        note=str(target.get("reason") or ""),
+    )
+    paper_entry_compat = {**paper_entry, "qty": paper_entry["units"]}
 
     target["status"] = "paper_submitted"
-    ev_state.setdefault("audit", []).append({
-        "ts": now_ts,
-        "type": "paper_submitted",
-        "action": "波段计划提交模拟盘",
-        "symbol": sym,
-        "detail": f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f} | qty {qty:.6f}",
-    })
+    append_audit(
+        ev_state,
+        ts=now_ts,
+        category="paper_submitted",
+        action="波段计划提交模拟盘",
+        symbol=sym,
+        detail=f"{side} {sym} @ {mid_entry:.4f} | SL {stop_px:.4f} | TP {tp_px:.4f} | qty {paper_entry['units']:.6f}",
+        ok=True,
+    )
     save_event_state(data_dir, ev_state)
-    return {"ok": True, "allowed": True, "duplicate": False, "order": paper_entry, "gate": gate_dict, "plan": target}
+    return {"ok": True, "allowed": True, "duplicate": is_dup, "order": paper_entry_compat, "gate": gate_dict, "plan": target}
 
 
 @router.post("/events/tick")
-async def equity_audit_events_tick(req: EventTickRequest) -> dict[str, Any]:
-    """Run scheduler check for hourly patrol and 08:00 BJT daily Coach review."""
+async def equity_audit_events_tick(req: EventTickRequest, async_mode: bool = True) -> dict[str, Any]:
+    """Run scheduler check for hourly patrol and 08:00 BJT daily Coach review (async job by default)."""
     from app.services.event_engine import run_scheduler_tick
+    from app.services.job_runner import start_job
 
-    return await run_scheduler_tick(
-        Path(_app_settings.data_dir),
-        fetch_bars_fn=_safe_fetch_bars_for_event,
-        force_patrol=req.force_patrol,
-        force_review=req.force_review,
-    )
+    async def _do_tick() -> dict[str, Any]:
+        return await run_scheduler_tick(
+            Path(_app_settings.data_dir),
+            fetch_bars_fn=_safe_fetch_bars_for_event,
+            force_patrol=req.force_patrol,
+            force_review=req.force_review,
+        )
+
+    if async_mode:
+        stage = "正在执行每日 Coach 复盘..." if req.force_review else "正在执行自动巡检..."
+        return start_job("events_tick", _do_tick, stage=stage)
+    return await _do_tick()

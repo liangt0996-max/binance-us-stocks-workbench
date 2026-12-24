@@ -244,7 +244,7 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             ee.save_event_state(d, st)
             _atomic_write_json(
                 _state_path(d),
-                {"equity": 100000.0, "peak_equity": 100000.0, "daily_pnl_pct": 0.0, "positions": [{"id": f"X{i}"} for i in range(5)], "orders": []},
+                {"equity": 100000.0, "peak_equity": 100000.0, "daily_pnl_pct": 0.0, "positions": [{"id": f"X{i}", "symbol": f"S{i}", "units": 1.0, "entry_price": 100.0} for i in range(5)], "orders": []},
             )
             with patch.object(equity_audit._app_settings, "data_dir", str(d)):
                 res = equity_audit.equity_audit_events_apply_paper(
@@ -385,6 +385,113 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
                 )
             # Only 1 load at start of run_event_cycle, zero redundant reload at end
             self.assertEqual(spy_load.call_count, 1)
+
+
+    def test_p0_e2e_event_apply_paper_settled_by_auto_trader_tick(self) -> None:
+        from app.services import auto_trader as at
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            st = ee.load_event_state(d)
+            st["plans"] = {
+                "BTCUSDT": {
+                    "id": "P_E2E_BTC_TP",
+                    "symbol": "BTCUSDT",
+                    "side": "long",
+                    "entry_zone": [94900.0, 95100.0],
+                    "stop_price": 92500.0,
+                    "take_profit_price": 98000.0,
+                    "status": "armed",
+                    "reason": "E2E TP test",
+                }
+            }
+            ee.save_event_state(d, st)
+
+            with patch.object(equity_audit._app_settings, "data_dir", str(d)):
+                res = equity_audit.equity_audit_events_apply_paper(
+                    equity_audit.EventApplyPaperRequest(plan_id="P_E2E_BTC_TP", symbol="BTCUSDT")
+                )
+                self.assertTrue(res["ok"] and res["allowed"])
+
+            # Verify unified ledger immediately sees the event position in both `positions` and `position`
+            summary = at.build_state_summary(d)
+            self.assertEqual(len(summary["positions"]), 1)
+            self.assertIsNotNone(summary["position"])
+            self.assertEqual(summary["positions"][0]["source"], "event_state_machine")
+
+            # Feed 65 bars where final bar hits TP (98500 >= 98000) -> must auto-close & credit cash!
+            bars = _make_bars("BTCUSDT", 95000.0, 65)
+            bars[-1]["high"] = 98500.0
+            bars[-1]["close"] = 98200.0
+            tick_res = at.run_auto_paper_tick(d, bars, symbol="BTCUSDT")
+            self.assertEqual(tick_res["action"], "CLOSED_TP")
+            after = tick_res["state"]
+            self.assertEqual(len(after["positions"]), 0)
+            self.assertGreater(len(after["closed_trades"]), 0)
+            self.assertEqual(after["closed_trades"][0]["exit_reason"], "TAKE_PROFIT")
+            self.assertGreater(after["closed_trades"][0]["net_pnl"], 0.0)
+            self.assertGreater(after["equity"], 100000.0)
+
+    def test_p0_shadow_results_auto_settle_tp_sl_and_expiry(self) -> None:
+        now = time.time()
+        state = ee._initial_state()
+        state["shadow_results"] = [
+            {
+                "ts": now - 600, "symbol": "BTCUSDT", "plan_id": "P1", "ai_side": "long",
+                "baseline_side": "flat", "entry_price": 95000.0, "stop_price": 93000.0,
+                "take_profit_price": 99000.0, "expires_at": now + 3600, "outcome": "tracking", "pnl_pct": 0.0,
+            },
+            {
+                "ts": now - 600, "symbol": "ETHUSDT", "plan_id": "P2", "ai_side": "long",
+                "baseline_side": "flat", "entry_price": 3500.0, "stop_price": 3400.0,
+                "take_profit_price": 3800.0, "expires_at": now + 3600, "outcome": "tracking", "pnl_pct": 0.0,
+            },
+            {
+                "ts": now - 7200, "symbol": "NVDA", "plan_id": "P3", "ai_side": "short",
+                "baseline_side": "flat", "entry_price": 140.0, "stop_price": 148.0,
+                "take_profit_price": 125.0, "expires_at": now - 60, "outcome": "tracking", "pnl_pct": 0.0,
+            },
+        ]
+        # BTC hits TP
+        c1 = ee.settle_shadow_results(state, symbol="BTCUSDT", bars=[{"high": 99500.0, "low": 94800.0, "close": 99200.0}], now=now)
+        self.assertEqual(c1, 1)
+        self.assertEqual(state["shadow_results"][0]["outcome"], "hit_tp")
+        self.assertGreater(state["shadow_results"][0]["pnl_pct"], 4.0)
+
+        # ETH hits SL
+        c2 = ee.settle_shadow_results(state, symbol="ETHUSDT", bars=[{"high": 3510.0, "low": 3380.0, "close": 3390.0}], now=now)
+        self.assertEqual(c2, 1)
+        self.assertEqual(state["shadow_results"][1]["outcome"], "hit_sl")
+        self.assertLess(state["shadow_results"][1]["pnl_pct"], -2.5)
+
+        # NVDA expires in profit for short (close 135 < entry 140)
+        c3 = ee.settle_shadow_results(state, symbol="NVDA", bars=[{"high": 137.0, "low": 134.0, "close": 135.0}], now=now)
+        self.assertEqual(c3, 1)
+        self.assertEqual(state["shadow_results"][2]["outcome"], "expired")
+        self.assertGreater(state["shadow_results"][2]["pnl_pct"], 3.0)
+
+    def test_p0_job_runner_and_unified_audit_schema(self) -> None:
+        from app.services import job_runner
+
+        async def _exercise() -> dict:
+            job = job_runner.start_job("test_kind", lambda: asyncio.sleep(0.01, result={"ok": True, "val": 42}))
+            self.assertEqual(job["status"], "running")
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+                cur = job_runner.get_job(job["job_id"])
+                if cur and cur["status"] == "done":
+                    return cur
+            raise AssertionError("job did not finish")
+
+        done = asyncio.run(_exercise())
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["result"], {"ok": True, "val": 42})
+
+        # Audit normalization preserves canonical keys from both old & new formats
+        norm_old = ee.normalize_audit_entry({"at": 1700000000.0, "mode": "manual", "reason": "手动触发", "ok": False, "ms": 120})
+        self.assertEqual(norm_old["ts"], 1700000000.0)
+        self.assertEqual(norm_old["detail"], "手动触发")
+        self.assertFalse(norm_old["ok"])
 
 
 if __name__ == "__main__":
