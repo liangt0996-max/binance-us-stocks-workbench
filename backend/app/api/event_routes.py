@@ -15,7 +15,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.services.auto_trader import build_state_summary, load_paper_state, open_event_paper_position
-from app.services.trial_governance import calc_trade_stats
+from app.services.trial_governance import ALL_STRATEGY_RULES, calc_trade_stats, compare_rules_walk_forward
 from app.services.workbench_db import get_ledger_stats
 from app.services.daily_brief import (
     collect_unified_snapshot,
@@ -416,3 +416,38 @@ async def equity_audit_events_tick(req: EventTickRequest, async_mode: bool = Tru
         stage = "正在执行三合一每日复盘..." if req.force_review else "正在执行自动巡检..."
         return start_job("events_tick", _do_tick, stage=stage)
     return await _do_tick()
+
+
+class WalkForwardRequest(BaseModel):
+    symbol: str = Field(default="BTCUSDT", min_length=1, max_length=24)
+    market: str = Field(default="crypto", min_length=1, max_length=16)
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    limit: int = Field(default=300, ge=100, le=1000)
+    folds: int = Field(default=3, ge=2, le=5)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+    stop_atr_mult: float = Field(default=2.0, ge=0.8, le=6.0)
+    rules: list[str] | None = None
+
+
+@router.post("/walk-forward/run")
+def equity_audit_walk_forward_run(req: WalkForwardRequest) -> dict[str, Any]:
+    """Pure-code 3-fold rolling Walk-Forward OOS falsification across all strategy rules (<1s, zero LLM)."""
+    bars = _safe_fetch_bars_for_event(req.symbol, req.market, req.interval, req.limit)
+    if len(bars) < 90:
+        raise HTTPException(status_code=400, detail=f"可用 K 线不足（仅 {len(bars)} 根，至少需要 90 根）")
+    rules = [r for r in (req.rules or list(ALL_STRATEGY_RULES)) if r in ALL_STRATEGY_RULES]
+    res = compare_rules_walk_forward(
+        bars,
+        rules=rules or list(ALL_STRATEGY_RULES),
+        folds=req.folds,
+        fee_bps=req.fee_bps,
+        stop_atr_mult=req.stop_atr_mult,
+        market=req.market,
+        interval=req.interval,
+    )
+    return {
+        "symbol": req.symbol.upper(),
+        "market": req.market.lower(),
+        "interval": req.interval,
+        **res,
+    }

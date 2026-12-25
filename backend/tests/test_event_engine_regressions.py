@@ -713,5 +713,86 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
                 self.assertGreater(ledger_res["portfolio"]["open_risk_pct"], 0.0)
                 self.assertEqual(get_ledger_stats(d)["counts"]["positions"], 3)
 
+    def test_phase3_llm_regime_bias_only_pure_code_structural_pricing(self) -> None:
+        """Phase 3: LLM supplies Regime Bias without prices -> pure code computes valid ATR-anchored entry/SL/TP1/TP2."""
+        now = time.time()
+        st = ee._initial_state(now)
+        structure = {
+            "available": True,
+            "symbol": "BTCUSDT",
+            "last_close": 90000.0,
+            "atr1h_pct": 1.2,
+        }
+        # LLM outputs ONLY directional bias + invalidation, ZERO price fields!
+        decision = {
+            "symbol": "BTCUSDT",
+            "action": "open_short",
+            "playbook": "macro_headwind",
+            "horizon": "swing",
+            "confidence": 0.78,
+            "invalidation_condition": "突破48h高点则逻辑失效",
+            "reason": "宏观利率鹰派+资金费率极端拥挤",
+        }
+        ok = ee._arm_plan(st, decision, structure, now)
+        self.assertTrue(ok)
+        plan = st["plans"]["BTCUSDT"]
+        self.assertEqual(plan["pricing_source"], "code_structural")
+        self.assertEqual(plan["side"], "short")
+        self.assertGreater(plan["stop_price"], plan["structure_price"])
+        self.assertGreater(plan["structure_price"], plan["entry_zone"][1])
+        self.assertLess(plan["take_profit_price"], plan["tp1_price"])
+        self.assertLess(plan["tp1_price"], plan["entry_zone"][0])
+        self.assertGreaterEqual(plan["rr_net"], 1.5)
+
+    def test_phase3_bidirectional_rules_walk_forward_and_30_trade_ai_lock(self) -> None:
+        """Phase 3: Bidirectional rules generate -1 shorts, 3-fold Walk-Forward ranks all 8 rules, <30 trades locks AI tuning."""
+        import asyncio
+        from app.services.night_research import run_night_research_cycle
+        from app.services.trial_governance import (
+            ALL_STRATEGY_RULES,
+            compare_rules_walk_forward,
+            generate_rule_signals,
+        )
+
+        # Build a 220-bar dataset with clear uptrend -> sharp downtrend -> rebound
+        now = time.time()
+        bars = []
+        px = 100.0
+        for i in range(220):
+            if i < 75:
+                px *= 1.005
+            elif i < 150:
+                px *= 0.992
+            else:
+                px *= 1.006
+            bars.append({
+                "ts": now - (220 - i) * 3600,
+                "open": px * 0.999,
+                "high": px * 1.007,
+                "low": px * 0.993,
+                "close": px,
+            })
+
+        # Bidirectional rules must emit -1 (short) during the downtrend phase
+        for bi_rule in ("donchian_20_10_bi", "trend50_bi"):
+            sigs = generate_rule_signals(bars, bi_rule)
+            self.assertIn(-1, sigs, f"{bi_rule} must generate short (-1) signals")
+            self.assertIn(1, sigs, f"{bi_rule} must generate long (+1) signals")
+
+        # 3-fold Walk-Forward across all 8 rules runs cleanly and returns ranked OOS metrics
+        wf = compare_rules_walk_forward(bars, rules=list(ALL_STRATEGY_RULES), folds=3, fee_bps=10.0)
+        self.assertEqual(len(wf["results"]), len(ALL_STRATEGY_RULES))
+        self.assertIsNotNone(wf["best_rule"])
+        for row in wf["results"]:
+            self.assertEqual(row["total_folds"], 3)
+            self.assertIn(row["verdict"], ("PASS_OOS", "INSUFFICIENT_SAMPLES", "REJECT_NEGATIVE_EDGE"))
+
+        # < 30 closed trades must lock AI parameter tuning in night_research
+        with tempfile.TemporaryDirectory() as tmp:
+            res = asyncio.run(run_night_research_cycle(Path(tmp), bars))
+            self.assertTrue(res["ai_tuning_locked"])
+            self.assertEqual(res["min_trades_required"], 30)
+            self.assertFalse(res["ai_used"])
+
 if __name__ == "__main__":
     unittest.main()

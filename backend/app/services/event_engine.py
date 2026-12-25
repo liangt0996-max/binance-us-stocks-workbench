@@ -838,6 +838,57 @@ def _record_reject(state: dict[str, Any], sym: str, reason: str, now: float) -> 
         del arr[:-15]
 
 
+def compute_structural_plan_levels(
+    *,
+    side: str,
+    structure: dict[str, Any],
+    horizon: str = "swing",
+    rr_target: float = 2.0,
+) -> dict[str, Any] | None:
+    """Pure-code deterministic pricing from live K-line structure & ATR floor (LLM never invents prices)."""
+    if not structure or not structure.get("available"):
+        return None
+    price = float(structure.get("last_close") or 0.0)
+    if price <= 0:
+        return None
+    sym = str(structure.get("symbol") or "").upper()
+    atr_pct = float(structure.get("atr1h_pct") or 0.0) / 100.0
+    if atr_pct <= 0:
+        atr_pct = 0.015
+    min_stop_pct = compute_min_struct_stop_pct(sym, atr_pct * 100.0, horizon)
+    stop_pct = max(min_stop_pct * 1.15, atr_pct * 1.8)
+    band_half = min(stop_pct * 0.12, max(0.001, atr_pct * 0.15))
+
+    is_short = str(side or "long").lower() == "short"
+    if not is_short:
+        lo = price * (1.0 - band_half)
+        hi = price * (1.0 + band_half)
+        mid = (lo + hi) / 2.0
+        struct_px = mid * (1.0 - stop_pct * 0.65)
+        stop_px = mid * (1.0 - stop_pct)
+        risk_dist = mid - stop_px
+        tp1_px = mid + 1.5 * risk_dist
+        tp_px = mid + max(rr_target, 2.0) * risk_dist
+    else:
+        lo = price * (1.0 - band_half)
+        hi = price * (1.0 + band_half)
+        mid = (lo + hi) / 2.0
+        struct_px = mid * (1.0 + stop_pct * 0.65)
+        stop_px = mid * (1.0 + stop_pct)
+        risk_dist = stop_px - mid
+        tp1_px = max(0.0, mid - 1.5 * risk_dist)
+        tp_px = max(0.0, mid - max(rr_target, 2.0) * risk_dist)
+
+    return {
+        "entry_zone": [round(lo, 4), round(hi, 4)],
+        "structure_price": round(struct_px, 4),
+        "stop_price": round(stop_px, 4),
+        "tp1_price": round(tp1_px, 4),
+        "take_profit_price": round(tp_px, 4),
+        "pricing_source": "code_structural",
+    }
+
+
 def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any], now: float) -> bool:
     sym = str(d.get("symbol") or "").upper()
     action = str(d.get("action") or "")
@@ -857,7 +908,31 @@ def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any
             zone = [lo_raw, hi_raw]
     stop = float(d.get("stop_price") or 0.0)
     tp = float(d.get("take_profit_price") or 0.0)
+    tp1 = float(d.get("tp1_price") or 0.0)
     struct_px = float(d.get("structure_price") or 0.0)
+    pricing_source = "explicit"
+
+    # Phase 3 (LLM 去定价权): when LLM outputs Regime Bias only (no prices) or requests code pricing,
+    # pure deterministic code computes exact structural entry/SL/TP1/TP2 from live K-line structure.
+    has_explicit_prices = bool(
+        isinstance(zone, list) and len(zone) == 2 and float(zone[0]) > 0 and stop > 0 and tp > 0 and struct_px > 0
+    )
+    if (not has_explicit_prices) or str(d.get("pricing_mode") or "") == "code_structural":
+        struct_sym_chk = str(structure.get("symbol") or "").upper()
+        if structure.get("available") and (not struct_sym_chk or struct_sym_chk == sym):
+            auto_lvl = compute_structural_plan_levels(
+                side="long" if action == "open_long" else "short",
+                structure=structure,
+                horizon=str(d.get("horizon") or "swing"),
+                rr_target=max(2.0, float(d.get("rr_target") or 2.0)),
+            )
+            if auto_lvl:
+                zone = auto_lvl["entry_zone"]
+                struct_px = auto_lvl["structure_price"]
+                stop = auto_lvl["stop_price"]
+                tp1 = auto_lvl["tp1_price"]
+                tp = auto_lvl["take_profit_price"]
+                pricing_source = "code_structural"
     if not (isinstance(zone, list) and len(zone) == 2 and float(zone[0]) > 0 and float(zone[1]) >= float(zone[0])):
         _record_reject(state, sym, "缺少有效入场区间 entry_zone", now)
         return False
@@ -908,7 +983,10 @@ def _arm_plan(state: dict[str, Any], d: dict[str, Any], structure: dict[str, Any
         "entry_zone": [round(lo, 4), round(hi, 4)],
         "structure_price": round(struct_px, 4),
         "stop_price": round(stop, 4),
+        "tp1_price": round(tp1 if tp1 > 0 else (mid_entry + sign * 1.5 * abs(mid_entry - stop)), 4),
         "take_profit_price": round(tp, 4),
+        "pricing_source": pricing_source,
+        "invalidation_condition": str(d.get("invalidation_condition") or "")[:120],
         "rr_net": round(rr, 2),
         "confidence": round(conf, 2),
         "status": "armed",
@@ -1284,7 +1362,7 @@ async def run_event_cycle(
             "}\n"
             "硬规则：1) 如果 news_batch 里有 T0/T1 或与 target_symbol 相关的事件（含 manual 注入），必须在 event_updates（和/或 regime_updates）中建档。\n"
             "2) evidence_ids 只能引用输入 news_batch 中真实存在的 evidence_id。\n"
-            "3) 如果存在明确的宏观主线或热事件方向偏置，请在 decisions 中给出 1 条基于 structure 当前价位与 ATR 地板的候选波段计划（多单满足 stop < structure_price < entry_low <= entry_high < take_profit_price；空单相反），后端风控 _arm_plan 会自动做硬门槛审核（置信度>=0.68、净R/R>=1.5、止损>=ATR地板）；若确实完全无方向则填 [] 并在 decision_note 写明原因。"
+            "3) Phase 3 职责分工（LLM 仅定方向与叙事，严禁猜精确价格）：如果存在明确宏观主线或热事件方向偏置，请在 decisions 中给出 1 条方向偏置对象 {symbol, action: open_long|open_short, playbook, horizon, confidence, invalidation_condition, reason}，不要填具体价格，后端纯代码引擎将基于实时 K 线结构与 ATR 地板自动计算入场区间、止损、1.5R 减半位与 2.0R 止盈位；若无方向则填 [] 并在 decision_note 写明原因。"
         )
         try:
             raw_txt = await asyncio.wait_for(

@@ -28,6 +28,17 @@ TRIAL_COLS = [
 ]
 
 EULER_MASCHERONI = 0.5772156649015329
+MIN_TRADES_FOR_AI_TUNING = 30
+ALL_STRATEGY_RULES: tuple[str, ...] = (
+    "trend50",
+    "trend50_vol_filter",
+    "ema_cross",
+    "snapback",
+    "donchian_20_10_bi",
+    "vcp_breakout_bi",
+    "trend50_bi",
+    "lsr_contrarian_bi",
+)
 
 
 def norm_ppf(p: float) -> float:
@@ -306,6 +317,103 @@ def generate_rule_signals(bars: list[dict[str, Any]], rule: str) -> list[int]:
             sig[i] = 1 if (base == 1 and calm) else 0
         return sig
 
+    if rule == "donchian_20_10_bi":
+        highs = [float(b.get("high") or b["close"]) for b in bars]
+        lows = [float(b.get("low") or b["close"]) for b in bars]
+        sig = [0] * n
+        state = 0
+        for i in range(20, n):
+            h20 = max(closes[i - 20 : i])
+            l20 = min(closes[i - 20 : i])
+            h10 = max(closes[i - 10 : i])
+            l10 = min(closes[i - 10 : i])
+            c = closes[i]
+            if c > h20:
+                state = 1
+            elif c < l20:
+                state = -1
+            elif state == 1 and c < l10:
+                state = 0
+            elif state == -1 and c > h10:
+                state = 0
+            sig[i] = state
+        return sig
+
+    if rule == "vcp_breakout_bi":
+        highs = [float(b.get("high") or b["close"]) for b in bars]
+        lows = [float(b.get("low") or b["close"]) for b in bars]
+        trs = [0.0] + [
+            max(highs[i] - lows[i], abs(highs[i] - closes[i - 1]), abs(lows[i] - closes[i - 1]))
+            for i in range(1, n)
+        ]
+        sig = [0] * n
+        state = 0
+        for i in range(50, n):
+            atr14 = sum(trs[i - 14 : i]) / 14.0
+            atr50 = sum(trs[i - 50 : i]) / 50.0
+            h20 = max(closes[i - 20 : i])
+            l20 = min(closes[i - 20 : i])
+            h10 = max(closes[i - 10 : i])
+            l10 = min(closes[i - 10 : i])
+            compressed = atr50 > 0 and (atr14 / atr50) <= 0.85
+            if state == 0 and compressed:
+                if closes[i] > h20:
+                    state = 1
+                elif closes[i] < l20:
+                    state = -1
+            elif state == 1 and closes[i] < l10:
+                state = 0
+            elif state == -1 and closes[i] > h10:
+                state = 0
+            sig[i] = state
+        return sig
+
+    if rule == "trend50_bi":
+        ma50 = _sma(closes, 50)
+        rets = [0.0] + [(closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9) for i in range(1, n)]
+        sig = [0] * n
+        for i in range(50, n):
+            window_rets = rets[max(1, i - 20) : i]
+            vol = math.sqrt(sum(r * r for r in window_rets) / max(len(window_rets), 1))
+            long_rets = rets[max(1, i - 60) : i]
+            long_vol = math.sqrt(sum(r * r for r in long_rets) / max(len(long_rets), 1))
+            calm = vol <= max(long_vol * 1.6, 1e-9)
+            if not calm or ma50[i] is None:
+                sig[i] = 0
+            elif closes[i] > ma50[i] * 1.003:
+                sig[i] = 1
+            elif closes[i] < ma50[i] * 0.997:
+                sig[i] = -1
+            else:
+                sig[i] = 0
+        return sig
+
+    if rule == "lsr_contrarian_bi":
+        ma20 = _sma(closes, 20)
+        sig = [0] * n
+        for i in range(20, n):
+            m = ma20[i] or closes[i]
+            sd = math.sqrt(sum((closes[j] - m) ** 2 for j in range(i - 19, i + 1)) / 20.0)
+            z = (closes[i] - m) / sd if sd > 1e-9 else 0.0
+            lsr_val = bars[i].get("lsr")
+            if lsr_val is not None:
+                lsr = float(lsr_val)
+                if lsr >= 2.0 and z >= 1.2:
+                    sig[i] = -1
+                elif lsr <= 0.7 and z <= -1.2:
+                    sig[i] = 1
+                else:
+                    sig[i] = 0
+            else:
+                # Price-crowding z-score proxy when live LSR column absent on historical bars
+                if z >= 1.8:
+                    sig[i] = -1
+                elif z <= -1.8:
+                    sig[i] = 1
+                else:
+                    sig[i] = 0
+        return sig
+
     raise ValueError(f"未知规则: {rule}")
 
 
@@ -402,3 +510,140 @@ def run_honest_backtest_split(
     prac_trades = sum(1 for t in trades if int(t.get("exit_idx", 0)) < split_idx)
     exam_trades = sum(1 for t in trades if int(t.get("exit_idx", 0)) >= split_idx)
     return prac_rets, prac_trades, exam_rets, exam_trades
+
+
+def run_walk_forward_validation(
+    bars: list[dict[str, Any]],
+    rule_name: str,
+    *,
+    folds: int = 3,
+    fee_bps: float = 10.0,
+    stop_atr_mult: float = 2.0,
+    risk_per_trade: float = 0.005,
+    market: str = "crypto",
+    interval: str = "1h",
+) -> dict[str, Any]:
+    """3-fold rolling out-of-sample (OOS) Walk-Forward falsification using unified execution physics."""
+    from app.services.execution_core import FrictionModel, run_unified_backtest
+
+    n = len(bars)
+    k = max(2, min(5, int(folds)))
+    if n < 90:
+        return {
+            "rule": rule_name,
+            "verdict": "INSUFFICIENT_DATA",
+            "folds": [],
+            "oos_stats": calc_trade_stats([]),
+            "positive_folds": 0,
+            "total_folds": k,
+            "total_return_pct": 0.0,
+        }
+
+    signals = generate_rule_signals(bars, rule_name)
+    warmup = 55
+    usable = n - warmup
+    fold_len = max(15, usable // k)
+
+    fold_reports: list[dict[str, Any]] = []
+    oos_trades_all: list[dict[str, Any]] = []
+    compounded_eq = 1.0
+    positive_folds = 0
+
+    for f_idx in range(k):
+        oos_start = warmup + f_idx * fold_len
+        oos_end = n if f_idx == k - 1 else min(n, oos_start + fold_len)
+        if oos_end - oos_start < 10:
+            continue
+        # Feed full history up to oos_end so indicators/ATR are strictly causal, evaluate only OOS slice
+        slice_bars = bars[:oos_end]
+        slice_sigs = signals[:oos_end]
+        res = run_unified_backtest(
+            slice_bars,
+            slice_sigs,
+            risk_per_trade=risk_per_trade,
+            stop_atr_mult=stop_atr_mult,
+            interval=interval,
+            market=market,
+            friction=FrictionModel(fee_bps=fee_bps),
+            use_stop_and_sizing=True,
+        )
+        fold_trades = [t for t in res["trades"] if int(t.get("exit_idx", -1)) >= oos_start]
+        fold_rets = res["bar_returns"][oos_start:oos_end]
+        fold_eq = 1.0
+        for r in fold_rets:
+            fold_eq *= max(1e-6, 1.0 + r)
+        fold_ret_pct = round((fold_eq - 1.0) * 100.0, 2)
+        compounded_eq *= fold_eq
+        if fold_ret_pct > 0:
+            positive_folds += 1
+        oos_trades_all.extend(fold_trades)
+        fold_reports.append({
+            "fold": f_idx + 1,
+            "start_idx": oos_start,
+            "end_idx": oos_end,
+            "return_pct": fold_ret_pct,
+            "max_dd_pct": round(calc_max_drawdown(fold_rets) * 100.0, 2),
+            "stats": calc_trade_stats(fold_trades),
+        })
+
+    oos_stats = calc_trade_stats(oos_trades_all)
+    if oos_stats["trade_count"] < 6:
+        verdict = "INSUFFICIENT_SAMPLES"
+    elif oos_stats["expectancy_r"] > 0.0 and oos_stats["profit_factor"] >= 1.15 and positive_folds >= max(1, (len(fold_reports) + 1) // 2):
+        verdict = "PASS_OOS"
+    else:
+        verdict = "REJECT_NEGATIVE_EDGE"
+
+    return {
+        "rule": rule_name,
+        "verdict": verdict,
+        "positive_folds": positive_folds,
+        "total_folds": len(fold_reports),
+        "oos_return_pct": round((compounded_eq - 1.0) * 100.0, 2),
+        "oos_stats": oos_stats,
+        "folds": fold_reports,
+    }
+
+
+def compare_rules_walk_forward(
+    bars: list[dict[str, Any]],
+    rules: tuple[str, ...] | list[str] | None = None,
+    *,
+    folds: int = 3,
+    fee_bps: float = 10.0,
+    stop_atr_mult: float = 2.0,
+    market: str = "crypto",
+    interval: str = "1h",
+) -> dict[str, Any]:
+    """Run 3-fold Walk-Forward falsification across all rules and rank by OOS Expectancy R."""
+    rule_list = list(rules or ALL_STRATEGY_RULES)
+    results = [
+        run_walk_forward_validation(
+            bars,
+            r,
+            folds=folds,
+            fee_bps=fee_bps,
+            stop_atr_mult=stop_atr_mult,
+            market=market,
+            interval=interval,
+        )
+        for r in rule_list
+    ]
+    results.sort(
+        key=lambda x: (
+            1 if x["verdict"] == "PASS_OOS" else 0,
+            float(x["oos_stats"].get("expectancy_r") or -99.0),
+            float(x.get("oos_return_pct") or -99.0),
+        ),
+        reverse=True,
+    )
+    passed = [r["rule"] for r in results if r["verdict"] == "PASS_OOS"]
+    return {
+        "bars_count": len(bars),
+        "folds": folds,
+        "fee_bps": fee_bps,
+        "stop_atr_mult": stop_atr_mult,
+        "passed_rules": passed,
+        "best_rule": results[0]["rule"] if results else None,
+        "results": results,
+    }

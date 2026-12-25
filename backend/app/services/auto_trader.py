@@ -36,7 +36,7 @@ from app.services.risk_gate import (
     evaluate_pre_trade,
     evaluate_trade_autopsy,
 )
-from app.services.trial_governance import generate_rule_signals
+from app.services.trial_governance import ALL_STRATEGY_RULES, generate_rule_signals
 from app.services.workbench_db import (
     get_ledger_stats,
     load_paper_state_db,
@@ -45,7 +45,7 @@ from app.services.workbench_db import (
     save_full_paper_state_db,
 )
 
-ALLOWED_RULES = ("trend50", "trend50_vol_filter", "ema_cross", "snapback")
+ALLOWED_RULES = ALL_STRATEGY_RULES
 
 DEFAULT_PLAYBOOK: dict[str, Any] = {
     "enabled": False,

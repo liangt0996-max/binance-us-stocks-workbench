@@ -27,6 +27,7 @@ from app.services.trial_governance import (
     calc_tstat,
     count_trials,
     evaluate_promotion_gate,
+    MIN_TRADES_FOR_AI_TUNING,
     run_honest_backtest_split,
 )
 
@@ -155,7 +156,10 @@ async def run_night_research_cycle(
     ai_error: str | None = None
     proposal: dict[str, Any] | None = None
 
-    if ai_status["configured"]:
+    ai_tuning_locked = len(closed_trades) < MIN_TRADES_FOR_AI_TUNING
+    if ai_tuning_locked:
+        ai_error = f"实盘/模拟盘平仓样本不足（{len(closed_trades)}/{MIN_TRADES_FOR_AI_TUNING} 笔），已锁定 AI 调参，仅执行纯代码样本外证伪"
+    if ai_status["configured"] and not ai_tuning_locked:
         prompt = (
             "你是量化交易台的夜间研究团队（依次扮演 Coach 复盘官、Scout 策略研究员、Skeptic 证伪裁判）。\n"
             "你只能从以下白名单挑战者规则中选择 1 个（不能修改风控参数，不能编造规则名）：\n"
@@ -201,7 +205,7 @@ async def run_night_research_cycle(
     # Stage 3: Skeptic + Deterministic Math Referee (Zero-Warmup-Loss Causal Split + P1 3-Gate)
     split_idx = max(55, int(len(bars) * (1.0 - exam_split_ratio)))
     exam_cutoff_str = datetime.datetime.fromtimestamp(
-        int(bars[split_idx]["time"]), tz=datetime.timezone.utc
+        int(bars[split_idx].get("time") or bars[split_idx].get("ts") or 0), tz=datetime.timezone.utc
     ).strftime("%Y-%m-%d")
 
     fee_bps = float(pb.get("fee_bps", 10.0))
@@ -270,6 +274,8 @@ async def run_night_research_cycle(
     report = {
         "run_at": _utc_iso(),
         "ai_used": ai_used,
+        "ai_tuning_locked": ai_tuning_locked,
+        "min_trades_required": MIN_TRADES_FOR_AI_TUNING,
         "model": ai_status["model"] if ai_used else (ai_error or ai_status["model"]),
         "symbol": pb["symbol"],
         "market": pb["market"],

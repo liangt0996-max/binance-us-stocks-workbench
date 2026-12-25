@@ -206,11 +206,41 @@ interface AutoTradeStatusResponse {
 }
 
 const RULE_OPTIONS = [
-  { id: 'trend50', label: 'Trend50 趋势突破 (基准冠军)' },
-  { id: 'trend50_vol_filter', label: 'Trend50 + 量能过滤' },
-  { id: 'ema_cross', label: 'EMA 12/26 趋势交叉' },
-  { id: 'snapback', label: 'RSI20 超卖回归 (Snapback)' },
+  { id: 'trend50', label: 'Trend50 趋势突破 (纯多)' },
+  { id: 'trend50_vol_filter', label: 'Trend50 + 波动过滤 (纯多)' },
+  { id: 'ema_cross', label: 'EMA 12/26 趋势交叉 (纯多)' },
+  { id: 'snapback', label: 'SMA20 超卖回归 (纯多)' },
+  { id: 'donchian_20_10_bi', label: 'Donchian 20/10 双向通道突破' },
+  { id: 'vcp_breakout_bi', label: 'VCP 波动收缩双向突破' },
+  { id: 'trend50_bi', label: 'Trend50 双向波动过滤' },
+  { id: 'lsr_contrarian_bi', label: 'LSR 拥挤度双向过滤' },
 ]
+
+interface WalkForwardRuleRow {
+  rule: string
+  verdict: string
+  positive_folds: number
+  total_folds: number
+  oos_return_pct: number
+  oos_stats: {
+    trade_count: number
+    win_rate_pct: number
+    expectancy_r: number
+    profit_factor: number
+    trade_tstat: number
+    net_pnl: number
+  }
+}
+
+interface WalkForwardRes {
+  symbol: string
+  interval: string
+  bars_count: number
+  folds: number
+  passed_rules: string[]
+  best_rule: string | null
+  results: WalkForwardRuleRow[]
+}
 
 export function GovernanceModal({
   open,
@@ -250,6 +280,9 @@ export function GovernanceModal({
   const [examSplit, setExamSplit] = useState('0.35')
   const [feeBps, setFeeBps] = useState('10')
   const [promoteLoading, setPromoteLoading] = useState(false)
+  const [wfLoading, setWfLoading] = useState(false)
+  const [wfRes, setWfRes] = useState<WalkForwardRes | null>(null)
+  const [wfErr, setWfErr] = useState<string | null>(null)
   const [promoteErr, setPromoteErr] = useState<string | null>(null)
   const [promoteRes, setPromoteRes] = useState<PromotionGateResponse | null>(null)
 
@@ -465,6 +498,33 @@ export function GovernanceModal({
       await loadAutoStatus()
     }
   }, [loadAutoStatus])
+
+  const runWalkForward = useCallback(async () => {
+    setWfLoading(true)
+    setWfErr(null)
+    try {
+      const r = await fetch('/api/equity-audit/walk-forward/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol,
+          market,
+          interval,
+          limit: 300,
+          folds: 3,
+          fee_bps: Math.max(0, Number(feeBps) || 10),
+          stop_atr_mult: 2.0,
+        }),
+      })
+      const data = await r.json()
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`)
+      setWfRes(data as WalkForwardRes)
+    } catch (e) {
+      setWfErr(e instanceof Error ? e.message : 'Walk-Forward 检验失败')
+    } finally {
+      setWfLoading(false)
+    }
+  }, [symbol, market, interval, feeBps])
 
   const runPromotion = useCallback(async () => {
     setPromoteLoading(true)
@@ -838,16 +898,92 @@ export function GovernanceModal({
                 <span className="text-[11px] text-muted">
                   每次检验都会永久写入 trials.csv 并拉高未来门槛，防止无限试参过拟合。
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void runPromotion()}
-                  disabled={promoteLoading}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
-                >
-                  <Trophy className="h-3.5 w-3.5" />
-                  <span>{promoteLoading ? '样本外检验中...' : '运行三关晋升测试'}</span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void runWalkForward()}
+                    disabled={wfLoading}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/50 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50"
+                  >
+                    <span>{wfLoading ? '3段滚动回放中...' : '3段滚动 Walk-Forward 全池证伪'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void runPromotion()}
+                    disabled={promoteLoading}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    <Trophy className="h-3.5 w-3.5" />
+                    <span>{promoteLoading ? '样本外检验中...' : '运行三关晋升测试'}</span>
+                  </button>
+                </div>
               </div>
+
+              {wfErr && (
+                <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+                  {wfErr}
+                </div>
+              )}
+
+              {wfRes && (
+                <div className="space-y-2 rounded-lg border border-sky-500/30 bg-base/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-sky-300">
+                      3段滚动 Walk-Forward 样本外排行（{wfRes.symbol} · {wfRes.interval} · {wfRes.bars_count}K · 扣双边费/滑点/资金费率）
+                    </span>
+                    <span className="font-mono text-[11px] text-secondary">
+                      通过规则：{wfRes.passed_rules.length}/{wfRes.results.length}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead>
+                        <tr className="border-b border-border/60 text-muted">
+                          <th className="py-1 pr-2">规则</th>
+                          <th className="py-1 pr-2">裁决</th>
+                          <th className="py-1 pr-2 text-right">净期望(R)</th>
+                          <th className="py-1 pr-2 text-right">盈亏比</th>
+                          <th className="py-1 pr-2 text-right">胜率</th>
+                          <th className="py-1 pr-2 text-right">OOS笔数</th>
+                          <th className="py-1 pr-2 text-right">正折数</th>
+                          <th className="py-1 text-right">OOS收益</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {wfRes.results.map(row => (
+                          <tr key={row.rule} className="border-b border-border/30">
+                            <td className="py-1 pr-2 text-foreground">{row.rule}</td>
+                            <td className="py-1 pr-2">
+                              <span
+                                className={cn(
+                                  'rounded px-1.5 py-0.5 text-[10px]',
+                                  row.verdict === 'PASS_OOS'
+                                    ? 'bg-bull/15 text-bull'
+                                    : row.verdict === 'INSUFFICIENT_SAMPLES'
+                                      ? 'bg-amber-500/15 text-amber-300'
+                                      : 'bg-danger/15 text-danger',
+                                )}
+                              >
+                                {row.verdict}
+                              </span>
+                            </td>
+                            <td className={cn('py-1 pr-2 text-right', row.oos_stats.expectancy_r > 0 ? 'text-bull' : 'text-danger')}>
+                              {row.oos_stats.expectancy_r >= 0 ? '+' : ''}{row.oos_stats.expectancy_r.toFixed(3)}R
+                            </td>
+                            <td className="py-1 pr-2 text-right text-secondary">{row.oos_stats.profit_factor.toFixed(2)}</td>
+                            <td className="py-1 pr-2 text-right text-secondary">{row.oos_stats.win_rate_pct.toFixed(1)}%</td>
+                            <td className="py-1 pr-2 text-right text-secondary">{row.oos_stats.trade_count}</td>
+                            <td className="py-1 pr-2 text-right text-secondary">{row.positive_folds}/{row.total_folds}</td>
+                            <td className={cn('py-1 text-right', row.oos_return_pct >= 0 ? 'text-bull' : 'text-danger')}>
+                              {row.oos_return_pct >= 0 ? '+' : ''}{row.oos_return_pct.toFixed(2)}%
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {promoteErr && (
                 <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">

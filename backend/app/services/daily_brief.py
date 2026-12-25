@@ -88,6 +88,11 @@ def collect_unified_snapshot(data_dir: Path) -> dict[str, Any]:
             for p in positions[:10]
         ],
         "closed_trades_count": len(closed),
+        "ai_review_sample_gate": {
+            "closed_trades": len(closed),
+            "min_required": 30,
+            "tuning_locked": len(closed) < 30,
+        },
         "closed_win_rate_pct": round(len(closed_wins) / len(closed) * 100.0, 1) if closed else 0.0,
         "total_realized_pnl": total_realized,
         "hot_events_count": len(ev.get("events") or {}),
