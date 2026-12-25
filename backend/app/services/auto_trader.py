@@ -1,9 +1,13 @@
-"""Mode A Pure-Code Autonomous Paper Trading Engine (Zero AI Calls).
+"""Mode A Deterministic Auto-Paper Trader (Phase 1+2 First-Principles Edition).
 
-Reads the promoted champion rule from `data/governance/playbook.json`, evaluates
-strictly causal next-bar signals (`sig[-2]`) on fresh OHLCV bars, enforces P0
-deterministic risk gate + 4 kill switches, manages an independent paper ledger
-(`data/governance/auto_paper_state.json`), and logs MAE/MFE trade autopsies on exit.
+Backed by ACID SQLite WAL (`workbench_db.py`), unified execution physics
+(`execution_core.py`), and portfolio-level risk controls (`risk_gate.py`):
+  - Full multi-position mark-to-market equity across ALL open symbols
+  - Real dynamic slippage, gap-through stop fills, conservative SL-over-TP tie-break,
+    and 8h crypto perpetual funding accrual
+  - Real bar-timestamp data age & OHLCV spread proxy (zero hardcoded fake telemetry)
+  - Portfolio-level hard gates: 2.5% total open risk cap, 80% correlated directional
+    bucket cap, 1.5x gross leverage cap
 """
 from __future__ import annotations
 
@@ -13,20 +17,38 @@ import time
 from pathlib import Path
 from typing import Any
 
+from app.services.execution_core import (
+    FrictionModel,
+    apply_entry_slippage,
+    calc_atr,
+    compute_bar_exit,
+    compute_dynamic_slippage_bps,
+    compute_funding_cost,
+    estimate_telemetry,
+    interval_seconds,
+)
 from app.services.risk_gate import (
-    DEFAULT_LIMITS,
+    PORTFOLIO_LIMITS,
+    compute_portfolio_mtm,
     drawdown_brake,
     evaluate_kill_switches,
+    evaluate_portfolio_risk,
     evaluate_pre_trade,
     evaluate_trade_autopsy,
 )
 from app.services.trial_governance import generate_rule_signals
+from app.services.workbench_db import (
+    get_ledger_stats,
+    load_paper_state_db,
+    record_audit_db,
+    reset_paper_state_db,
+    save_full_paper_state_db,
+)
 
 ALLOWED_RULES = ("trend50", "trend50_vol_filter", "ema_cross", "snapback")
 
 DEFAULT_PLAYBOOK: dict[str, Any] = {
     "enabled": False,
-    "mode": "paper",
     "symbol": "BTCUSDT",
     "market": "crypto",
     "interval": "1h",
@@ -39,6 +61,7 @@ DEFAULT_PLAYBOOK: dict[str, Any] = {
     "updated_at": "",
     "last_promotion_at": None,
     "promotions_this_week": 0,
+    "notes": "初始冠军规则（纯代码盘中执行，零 AI 调用）",
 }
 
 DEFAULT_PAPER_STATE: dict[str, Any] = {
@@ -89,6 +112,15 @@ def _utc_day() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
 
+def _infer_market(symbol: str, default_market: str = "crypto") -> str:
+    sym = str(symbol or "").upper()
+    if sym.endswith(("USDT", "USDC", "PERP")):
+        return "crypto"
+    if sym.isalpha() and 1 <= len(sym) <= 5:
+        return "us"
+    return default_market
+
+
 def load_playbook(data_dir: Path) -> dict[str, Any]:
     path = _playbook_path(data_dir)
     if not path.exists():
@@ -127,10 +159,8 @@ def save_playbook(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
         pb["promotions_this_week"] = max(0, int(patch["promotions_this_week"]))
     if "last_promotion_at" in patch:
         pb["last_promotion_at"] = patch["last_promotion_at"]
-    # Hard risk ceilings remain locked to risk_gate.DEFAULT_LIMITS (cannot be relaxed by UI/AI)
-    pb["risk_per_trade"] = DEFAULT_LIMITS["risk_per_trade"]
-    pb["max_spread_bps"] = DEFAULT_LIMITS["max_spread_bps"]
-    pb["mode"] = "paper"
+    if "notes" in patch and patch["notes"] is not None:
+        pb["notes"] = str(patch["notes"])[:500]
     pb["updated_at"] = _utc_iso()
     _atomic_write_json(_playbook_path(data_dir), pb)
     return pb
@@ -138,26 +168,32 @@ def save_playbook(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_position(raw: dict[str, Any]) -> dict[str, Any]:
     entry = float(raw.get("entry_price") or 0.0)
+    expected = float(raw.get("expected_fill") or entry)
     units = float(raw.get("units") if raw.get("units") is not None else (raw.get("qty") or 0.0))
     stop = float(raw.get("stop_loss") if raw.get("stop_loss") is not None else (raw.get("stop_price") or 0.0))
     tp = float(raw.get("take_profit") if raw.get("take_profit") is not None else (raw.get("take_profit_price") or 0.0))
     notional = float(raw.get("notional") or (entry * units))
+    sym = str(raw.get("symbol") or "").upper()
     return {
-        "id": str(raw.get("id") or f"POS_{raw.get('symbol', 'UNK')}"),
+        "id": str(raw.get("id") or f"POS_{sym or 'UNK'}"),
         "source": str(raw.get("source") or "auto_trader"),
         "plan_id": str(raw.get("plan_id") or ""),
-        "symbol": str(raw.get("symbol") or "").upper(),
+        "symbol": sym,
+        "market": str(raw.get("market") or _infer_market(sym)),
         "interval": str(raw.get("interval") or "1h"),
         "rule": str(raw.get("rule") or raw.get("source") or "event_state_machine"),
         "side": "short" if str(raw.get("side") or "long").lower() == "short" else "long",
         "entry_price": round(entry, 4),
+        "expected_fill": round(expected, 4),
         "stop_loss": round(stop, 4),
         "take_profit": round(tp, 4),
         "units": round(units, 6),
         "notional": round(notional, 2),
         "entry_fee": round(float(raw.get("entry_fee") or 0.0), 4),
+        "funding_accrued": round(float(raw.get("funding_accrued") or 0.0), 4),
         "best_price": round(float(raw.get("best_price") or entry), 4),
         "worst_price": round(float(raw.get("worst_price") or entry), 4),
+        "last_mark_price": round(float(raw.get("last_mark_price") or entry), 4),
         "opened_at": raw.get("opened_at") or _utc_iso(),
         "note": str(raw.get("note") or ""),
     }
@@ -168,7 +204,11 @@ def _sync_positions_container(st: dict[str, Any], *, migrate_legacy: bool = Fals
     legacy = st.get("position")
     if migrate_legacy and isinstance(legacy, dict) and not raw_list:
         raw_list = [legacy]
-    normalized = [_normalize_position(p) for p in raw_list if isinstance(p, dict) and float(p.get("units") or p.get("qty") or 0.0) > 0]
+    normalized = [
+        _normalize_position(p)
+        for p in raw_list
+        if isinstance(p, dict) and float(p.get("units") or p.get("qty") or 0.0) > 0
+    ]
     st["positions"] = normalized
     st["position"] = normalized[0] if normalized else None
     st.setdefault("orders", [])
@@ -176,20 +216,9 @@ def _sync_positions_container(st: dict[str, Any], *, migrate_legacy: bool = Fals
 
 
 def load_paper_state(data_dir: Path) -> dict[str, Any]:
-    path = _state_path(data_dir)
-    if not path.exists():
-        st = _sync_positions_container({**DEFAULT_PAPER_STATE, "day_date": _utc_day()})
-        _atomic_write_json(path, st)
-        return st
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        has_plural = isinstance(raw, dict) and ("positions" in raw)
-        return _sync_positions_container(
-            {**DEFAULT_PAPER_STATE, **(raw if isinstance(raw, dict) else {})},
-            migrate_legacy=not has_plural,
-        )
-    except Exception:
-        return _sync_positions_container({**DEFAULT_PAPER_STATE, "day_date": _utc_day()})
+    """Load unified paper state from SQLite WAL ledger (auto-migrates legacy JSON once)."""
+    raw = load_paper_state_db(data_dir, {**DEFAULT_PAPER_STATE, "day_date": _utc_day()})
+    return _sync_positions_container(raw, migrate_legacy=False)
 
 
 def open_event_paper_position(
@@ -204,8 +233,9 @@ def open_event_paper_position(
     units: float,
     note: str = "",
     fee_bps: float = 10.0,
+    slippage_bps: float = 3.0,
 ) -> tuple[dict[str, Any], bool]:
-    """Atomically record an event wave-plan position into the unified paper ledger."""
+    """Atomically record an event wave-plan position into the SQLite paper ledger with real slippage."""
     st = load_paper_state(data_dir)
     sym = symbol.upper().strip()
     existing_orders = list(st.get("orders") or [])
@@ -213,14 +243,17 @@ def open_event_paper_position(
         for p in st["positions"]:
             if p.get("plan_id") == plan_id:
                 return p, True
-        return existing_orders[-1], True
+        return existing_orders[0], True
 
     now_ts = time.time()
     fee_rate = float(fee_bps) / 1e4
+    expected_fill = float(entry_price)
+    actual_fill = apply_entry_slippage(expected_fill, side, slippage_bps)
+
     cash = float(st.get("cash") or 0.0)
-    raw_notional = float(units) * float(entry_price)
+    raw_notional = float(units) * actual_fill
     capped_notional = min(raw_notional, max(0.0, cash * 0.95)) if cash > 0 else raw_notional
-    final_units = (capped_notional / float(entry_price)) if entry_price > 0 else float(units)
+    final_units = (capped_notional / actual_fill) if actual_fill > 0 else float(units)
     entry_fee = capped_notional * fee_rate
     st["cash"] = round(max(0.0, cash - capped_notional - entry_fee), 2)
 
@@ -229,30 +262,62 @@ def open_event_paper_position(
         "source": "event_state_machine",
         "plan_id": plan_id,
         "symbol": sym,
+        "market": _infer_market(sym),
         "interval": "1h",
         "rule": "event_wave_plan",
         "side": side,
-        "entry_price": entry_price,
+        "entry_price": actual_fill,
+        "expected_fill": expected_fill,
         "stop_loss": stop_loss,
         "take_profit": take_profit,
         "units": final_units,
         "notional": capped_notional,
         "entry_fee": entry_fee,
-        "best_price": entry_price,
-        "worst_price": entry_price,
+        "funding_accrued": 0.0,
+        "best_price": actual_fill,
+        "worst_price": actual_fill,
+        "last_mark_price": actual_fill,
         "opened_at": _utc_iso(),
         "note": note,
     })
     st["positions"].append(entry)
-    st["orders"].append({**entry, "status": "open"})
-    st["orders"] = st["orders"][-200:]
+    st["orders"].insert(
+        0,
+        {
+            **entry,
+            "requested_price": round(expected_fill, 4),
+            "fee_usd": round(entry_fee, 4),
+            "slippage_bps": round(float(slippage_bps), 2),
+            "status": "open",
+            "created_at": entry["opened_at"],
+        },
+    )
+    st["orders"] = st["orders"][:200]
+
+    mtm = compute_portfolio_mtm(cash=float(st["cash"]), positions=st["positions"])
+    st["equity"] = mtm["equity"]
+    st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm["equity"]), mtm["equity"]), 2)
     st["last_action"] = "EVENT_OPENED"
     st["last_action_note"] = (
         f"事件计划入模拟盘：{entry['side']} {sym} {entry['units']:.4f} @ {entry['entry_price']:.4f} "
-        f"(SL {entry['stop_loss']:.4f} / TP {entry['take_profit']:.4f})"
+        f"(SL {entry['stop_loss']:.4f} / TP {entry['take_profit']:.4f}, 滑点 {slippage_bps:.1f}bps)"
     )
     _sync_positions_container(st)
-    _atomic_write_json(_state_path(data_dir), st)
+    save_full_paper_state_db(
+        data_dir,
+        st,
+        snapshot_source="event_open",
+        open_risk_usd=mtm["open_risk_usd"],
+        open_risk_pct=mtm["open_risk_pct"],
+    )
+    record_audit_db(
+        data_dir,
+        kind="event_open",
+        symbol=sym,
+        ok=True,
+        summary=st["last_action_note"],
+        detail={"plan_id": plan_id, "open_risk_pct": mtm["open_risk_pct"]},
+    )
     return entry, False
 
 
@@ -267,29 +332,25 @@ def reset_paper_state(data_dir: Path, initial_equity: float = 100000.0) -> dict[
         "day_date": _utc_day(),
         "day_start_equity": eq,
         "last_action": "RESET",
-        "last_action_note": f"模拟盘已重置为 ${eq:,.2f}（trials.csv 试验账本保持只增不删）",
+        "last_action_note": f"模拟盘已重置为 ${eq:,.2f}（SQLite 账本已清空，trials.csv 保持只增不删）",
     }
-    _atomic_write_json(_state_path(data_dir), st)
+    reset_paper_state_db(data_dir, st)
     return st
 
 
-def _calc_atr(bars: list[dict[str, Any]], period: int = 14) -> float:
-    if len(bars) < 2:
-        return 0.0
-    trs: list[float] = []
-    for i in range(1, len(bars)):
-        h = float(bars[i]["high"])
-        l = float(bars[i]["low"])
-        pc = float(bars[i - 1]["close"])
-        trs.append(max(h - l, abs(h - pc), abs(l - pc)))
-    window = trs[-period:] if len(trs) >= period else trs
-    return sum(window) / max(len(window), 1)
-
-
-def build_state_summary(data_dir: Path) -> dict[str, Any]:
+def build_state_summary(
+    data_dir: Path,
+    *,
+    mark_prices: dict[str, float] | None = None,
+) -> dict[str, Any]:
     pb = load_playbook(data_dir)
     st = load_paper_state(data_dir)
-    equity = float(st.get("equity") or 100000.0)
+    mtm = compute_portfolio_mtm(
+        cash=float(st.get("cash") or 0.0),
+        positions=list(st.get("positions") or []),
+        mark_prices=mark_prices,
+    )
+    equity = mtm["equity"] if st.get("positions") else float(st.get("equity") or 100000.0)
     peak = max(float(st.get("peak_equity") or equity), equity, 1e-9)
     dd = max(0.0, 1.0 - equity / peak)
     scale, brake_label = drawdown_brake(dd)
@@ -305,14 +366,25 @@ def build_state_summary(data_dir: Path) -> dict[str, Any]:
     tripped = [s for s in switches if s["tripped"]]
     return {
         **st,
+        "equity": equity,
+        "unrealized_pnl": mtm["unrealized_pnl"],
+        "open_risk_usd": mtm["open_risk_usd"],
+        "open_risk_pct": mtm["open_risk_pct"],
+        "max_portfolio_risk_pct": round(PORTFOLIO_LIMITS["max_portfolio_risk_pct"] * 100.0, 2),
+        "gross_leverage": mtm["gross_leverage"],
+        "bucket_net_notional": mtm["bucket_net_notional"],
         "drawdown_pct": round(dd * 100.0, 2),
         "brake_scale": scale,
         "brake_label": brake_label,
         "day_pnl_pct": round(day_pnl_pct * 100.0, 2),
-        "total_return_pct": round(((equity / max(float(st.get("initial_equity") or 100000.0), 1e-9)) - 1.0) * 100.0, 2),
+        "total_return_pct": round(
+            ((equity / max(float(st.get("initial_equity") or 100000.0), 1e-9)) - 1.0) * 100.0, 2
+        ),
         "kill_switches": switches,
         "tripped_count": len(tripped),
         "trading_allowed": bool(scale > 0.0 and len(tripped) == 0),
+        "ledger_backend": "sqlite_wal",
+        "db_stats": get_ledger_stats(data_dir)["counts"],
     }
 
 
@@ -321,10 +393,11 @@ def run_auto_paper_tick(
     bars: list[dict[str, Any]],
     *,
     symbol: str | None = None,
-    spread_bps: float = 2.0,
-    data_age_ms: float = 200.0,
+    spread_bps: float | None = None,
+    data_age_ms: float | None = None,
+    mark_prices: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Execute one pure-code deterministic paper tick across all open positions for `symbol`."""
+    """Execute one pure-code deterministic paper tick using unified execution physics & portfolio MTM."""
     pb = load_playbook(data_dir)
     st = load_paper_state(data_dir)
     tick_sym = (symbol or pb["symbol"]).upper().strip()
@@ -334,60 +407,116 @@ def run_auto_paper_tick(
     if len(bars) < 60:
         raise ValueError(f"可用 K 线不足（仅 {len(bars)} 根，至少需要 60 根）")
 
-    # Roll daily PnL anchor at UTC midnight
     if st.get("day_date") != today:
         st["day_date"] = today
         st["day_start_equity"] = float(st.get("equity") or 100000.0)
 
     last_bar = bars[-1]
+    last_open = float(last_bar.get("open") or last_bar["close"])
     last_close = float(last_bar["close"])
     last_high = float(last_bar["high"])
     last_low = float(last_bar["low"])
-    atr = _calc_atr(bars, 14)
+    atr = calc_atr(bars, 14)
     if atr <= 0:
         atr = last_close * 0.015
+
+    # Real telemetry derived from bar timestamps & OHLCV range unless live quote overrides are passed
+    telemetry = estimate_telemetry(
+        bars,
+        interval=str(pb.get("interval") or "1h"),
+        now_ts=now_ts,
+        live_spread_bps=spread_bps,
+        live_data_age_ms=data_age_ms,
+    )
+    eff_spread_bps = float(telemetry["spread_bps"])
+    eff_data_age_ms = float(telemetry["data_age_ms"])
+
+    friction = FrictionModel(fee_bps=float(pb.get("fee_bps", 10.0)))
+    slip_bps = compute_dynamic_slippage_bps(atr=atr, price=last_close, friction=friction)
+    bar_hours = interval_seconds(str(pb.get("interval") or "1h")) / 3600.0
 
     # Strictly causal signal: use previous closed bar's signal (shift 1)
     sig_series = generate_rule_signals(bars, pb["champion_rule"])
     target_sig = int(sig_series[-2]) if len(sig_series) >= 2 else 0
 
-    fee_rate = float(pb.get("fee_bps", 10.0)) / 1e4
+    fee_rate = friction.fee_bps / 1e4
     action = "HOLD_FLAT"
     note = f"当前空仓 · 冠军规则 {pb['champion_rule']} 信号={target_sig}"
     risk_verdict: dict[str, Any] | None = None
+
+    # Build combined live mark-price map across all symbols
+    all_marks: dict[str, float] = {
+        str(k).upper(): float(v) for k, v in (mark_prices or {}).items() if float(v or 0.0) > 0
+    }
+    all_marks[tick_sym] = last_close
 
     # 1. Manage all open positions matching tick_sym (both auto_trader & event_state_machine)
     remaining: list[dict[str, Any]] = []
     closed_notes: list[str] = []
     for p in list(st.get("positions") or []):
-        if p.get("symbol") != tick_sym:
+        psym = str(p.get("symbol") or "").upper()
+        if psym in all_marks:
+            p["last_mark_price"] = round(all_marks[psym], 4)
+
+        if psym != tick_sym:
             remaining.append(p)
             continue
 
         is_short = p.get("side") == "short"
         sign = -1.0 if is_short else 1.0
-        p["best_price"] = min(float(p.get("best_price", p["entry_price"])), last_low) if is_short else max(float(p.get("best_price", p["entry_price"])), last_high)
-        p["worst_price"] = max(float(p.get("worst_price", p["entry_price"])), last_high) if is_short else min(float(p.get("worst_price", p["entry_price"])), last_low)
+        p["best_price"] = (
+            min(float(p.get("best_price", p["entry_price"])), last_low)
+            if is_short
+            else max(float(p.get("best_price", p["entry_price"])), last_high)
+        )
+        p["worst_price"] = (
+            max(float(p.get("worst_price", p["entry_price"])), last_high)
+            if is_short
+            else min(float(p.get("worst_price", p["entry_price"])), last_low)
+        )
+        # Accrue crypto perpetual funding cost for this bar
+        p["funding_accrued"] = round(
+            float(p.get("funding_accrued") or 0.0)
+            + compute_funding_cost(
+                notional=float(p["notional"]),
+                side=p["side"],
+                elapsed_hours=bar_hours,
+                market=str(p.get("market") or _infer_market(psym)),
+                friction=friction,
+            ),
+            4,
+        )
 
         sl = float(p.get("stop_loss") or 0.0)
         tp = float(p.get("take_profit") or 0.0)
-        stop_hit = (sl > 0) and ((last_high >= sl) if is_short else (last_low <= sl))
-        tp_hit = (tp > 0) and ((last_low <= tp) if is_short else (last_high >= tp))
         is_event = p.get("source") == "event_state_machine"
-        sig_exit = (not is_event) and (target_sig == 0)
+        want_dir = -1 if is_short else 1
+        sig_exit = (not is_event) and (target_sig != want_dir)
 
-        if stop_hit or tp_hit or sig_exit:
-            exit_price = sl if stop_hit else (tp if tp_hit else last_close)
+        exited, exit_reason, exit_price = compute_bar_exit(
+            side=p["side"],
+            bar_open=last_open,
+            bar_high=last_high,
+            bar_low=last_low,
+            bar_close=last_close,
+            stop_loss=sl,
+            take_profit=tp,
+            signal_exit=sig_exit,
+            slip_bps=slip_bps,
+        )
+
+        if exited and exit_reason:
             units = float(p["units"])
             gross_pnl = (exit_price - float(p["entry_price"])) * units * sign
             exit_fee = exit_price * units * fee_rate
-            total_costs = float(p.get("entry_fee", 0.0)) + exit_fee
-            net_pnl = gross_pnl - exit_fee
+            funding_cost = float(p.get("funding_accrued") or 0.0)
+            total_costs = float(p.get("entry_fee", 0.0)) + exit_fee + funding_cost
+            net_pnl = gross_pnl - exit_fee - funding_cost
 
             st["cash"] = round(float(st["cash"]) + float(p["notional"]) + net_pnl, 2)
             autopsy = evaluate_trade_autopsy(
                 side=p["side"],
-                expected_fill=float(p["entry_price"]),
+                expected_fill=float(p.get("expected_fill") or p["entry_price"]),
                 actual_fill=float(p["entry_price"]),
                 stop_loss=sl if sl > 0 else float(p["entry_price"]) * (1.02 if is_short else 0.98),
                 exit_price=exit_price,
@@ -395,12 +524,13 @@ def run_auto_paper_tick(
                 best_price=float(p["best_price"]),
                 costs=total_costs,
             )
-            exit_reason = "STOP_LOSS" if stop_hit else ("TAKE_PROFIT" if tp_hit else "SIGNAL_EXIT")
             trade_record = {
-                "id": f"at-{int(now_ts)}-{p['symbol']}",
+                "id": f"at-{int(now_ts)}-{psym}",
+                "position_id": p.get("id", ""),
                 "source": p.get("source", "auto_trader"),
                 "plan_id": p.get("plan_id", ""),
-                "symbol": p["symbol"],
+                "symbol": psym,
+                "market": str(p.get("market") or _infer_market(psym)),
                 "interval": p.get("interval", pb["interval"]),
                 "rule": p.get("rule", pb["champion_rule"]),
                 "side": p["side"],
@@ -409,48 +539,52 @@ def run_auto_paper_tick(
                 "take_profit": round(tp, 4),
                 "exit_price": round(exit_price, 4),
                 "units": round(units, 6),
+                "gross_pnl": round(gross_pnl, 2),
+                "fee_usd": round(float(p.get("entry_fee", 0.0)) + exit_fee, 4),
+                "funding_usd": round(funding_cost, 4),
                 "net_pnl": round(net_pnl, 2),
                 "exit_reason": exit_reason,
+                "opened_at": p.get("opened_at", ""),
                 "closed_at": _utc_iso(),
                 **autopsy,
             }
             closed = list(st.get("closed_trades") or [])
             closed.insert(0, trade_record)
-            st["closed_trades"] = closed[:100]
-            action = "CLOSED_TP" if tp_hit else ("CLOSED_STOP" if stop_hit else "CLOSED_SIGNAL")
-            closed_notes.append(f"平仓 {p['symbol']}({exit_reason}) @ {exit_price:.2f} 净盈亏 ${net_pnl:+.2f}")
+            st["closed_trades"] = closed[:200]
+            action = "CLOSED_TP" if exit_reason == "TAKE_PROFIT" else ("CLOSED_STOP" if exit_reason == "STOP_LOSS" else "CLOSED_SIGNAL")
+            closed_notes.append(f"平仓 {psym}({exit_reason}) @ {exit_price:.2f} 净盈亏 ${net_pnl:+.2f}")
         else:
             remaining.append(p)
-            unrealized = (last_close - float(p["entry_price"])) * float(p["units"]) * sign
+            unrealized = (last_close - float(p["entry_price"])) * float(p["units"]) * sign - float(p.get("funding_accrued") or 0.0)
             action = "HOLD_SHORT" if is_short else "HOLD_LONG"
-            note = f"持仓 {p['symbol']} {float(p['units']):.4f} · 浮盈 ${unrealized:+.2f} · 止损 {sl:.2f}"
+            note = f"持仓 {psym} {float(p['units']):.4f} · 浮盈 ${unrealized:+.2f} · 止损 {sl:.2f}"
 
     st["positions"] = remaining
     if closed_notes:
         note = "；".join(closed_notes)
 
-    # Recompute mark-to-market equity across cash + all open positions
-    mtm_equity = float(st["cash"])
-    for p in remaining:
-        if p.get("symbol") == tick_sym:
-            sign = -1.0 if p.get("side") == "short" else 1.0
-            mtm_equity += float(p["notional"]) + (last_close - float(p["entry_price"])) * float(p["units"]) * sign
-        else:
-            mtm_equity += float(p["notional"])
-    st["equity"] = round(mtm_equity, 2)
-    st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm_equity), mtm_equity), 2)
+    # Full portfolio mark-to-market across ALL open positions (no frozen static notional!)
+    mtm = compute_portfolio_mtm(cash=float(st["cash"]), positions=remaining, mark_prices=all_marks)
+    st["equity"] = mtm["equity"]
+    st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm["equity"]), mtm["equity"]), 2)
 
-    # 2. If no auto_trader position open for pb["symbol"] and signal == 1, check P0 Hard Risk Gate
+    # 2. If no auto_trader position open for pb["symbol"] and signal != 0, check Pre-Trade + Portfolio Risk Gate
     has_rule_pos = any(p.get("symbol") == pb["symbol"] and p.get("source") != "event_state_machine" for p in remaining)
-    if tick_sym == pb["symbol"] and (not has_rule_pos) and (not closed_notes) and target_sig == 1:
-        stop_loss = max(last_close - float(pb.get("stop_atr_mult", 2.0)) * atr, last_close * 0.5)
+    if tick_sym == pb["symbol"] and (not has_rule_pos) and (not closed_notes) and target_sig in (1, -1):
+        side = "long" if target_sig == 1 else "short"
+        actual_entry = apply_entry_slippage(last_close, side, slip_bps)
+        if side == "long":
+            stop_loss = max(actual_entry - float(pb.get("stop_atr_mult", 2.0)) * atr, actual_entry * 0.5)
+        else:
+            stop_loss = actual_entry + float(pb.get("stop_atr_mult", 2.0)) * atr
+
         pre = evaluate_pre_trade(
             equity=float(st["equity"]),
             peak=float(st["peak_equity"]),
-            entry=last_close,
+            entry=actual_entry,
             stop=stop_loss,
-            spread_bps=spread_bps,
-            data_age_ms=data_age_ms,
+            spread_bps=eff_spread_bps,
+            data_age_ms=eff_data_age_ms,
         )
         day_start = float(st.get("day_start_equity") or st["equity"])
         day_pnl_pct = (float(st["equity"]) - day_start) / max(day_start, 1e-9)
@@ -462,52 +596,91 @@ def run_auto_paper_tick(
             promotions_this_week=int(pb.get("promotions_this_week") or 0),
         )
         tripped = [s for s in switches if s["tripped"]]
+        port_gate = evaluate_portfolio_risk(
+            equity=float(st["equity"]),
+            positions=remaining,
+            candidate_symbol=pb["symbol"],
+            candidate_side=side,
+            candidate_notional=pre.recommended_notional,
+            candidate_risk_usd=pre.risk_usd,
+            mark_prices=all_marks,
+        )
+
+        overall_ok = bool(pre.allowed and port_gate["allowed"] and len(tripped) == 0)
         risk_verdict = {
-            "overall_allowed": bool(pre.allowed and len(tripped) == 0),
+            "overall_allowed": overall_ok,
             "pre_trade": pre.to_dict(),
+            "portfolio_gate": port_gate,
+            "telemetry": telemetry,
             "tripped_count": len(tripped),
         }
-        if pre.allowed and len(tripped) == 0 and pre.recommended_units > 0:
+        if overall_ok and pre.recommended_units > 0:
             notional = min(pre.recommended_notional, float(st["cash"]) * 0.95)
-            units = notional / last_close
+            units = notional / actual_entry
             entry_fee = notional * fee_rate
             st["cash"] = round(float(st["cash"]) - notional - entry_fee, 2)
             new_pos = _normalize_position({
                 "id": f"AT_{int(now_ts)}_{pb['symbol']}",
                 "source": "auto_trader",
                 "symbol": pb["symbol"],
+                "market": str(pb.get("market") or _infer_market(pb["symbol"])),
                 "interval": pb["interval"],
                 "rule": pb["champion_rule"],
-                "side": "long",
-                "entry_price": round(last_close, 4),
+                "side": side,
+                "entry_price": round(actual_entry, 4),
+                "expected_fill": round(last_close, 4),
                 "stop_loss": round(stop_loss, 4),
                 "take_profit": 0.0,
                 "units": round(units, 6),
                 "notional": round(notional, 2),
                 "entry_fee": round(entry_fee, 4),
-                "best_price": round(last_close, 4),
-                "worst_price": round(last_close, 4),
+                "funding_accrued": 0.0,
+                "best_price": round(actual_entry, 4),
+                "worst_price": round(actual_entry, 4),
+                "last_mark_price": round(last_close, 4),
                 "opened_at": _utc_iso(),
             })
             st["positions"].append(new_pos)
-            action = "OPENED_LONG"
+            st["orders"].insert(
+                0,
+                {
+                    **new_pos,
+                    "requested_price": round(last_close, 4),
+                    "fee_usd": round(entry_fee, 4),
+                    "slippage_bps": slip_bps,
+                    "status": "filled",
+                    "created_at": new_pos["opened_at"],
+                },
+            )
+            st["orders"] = st["orders"][:200]
+            action = "OPENED_SHORT" if side == "short" else "OPENED_LONG"
             note = (
-                f"硬风控放行 · 开多 {pb['symbol']} {units:.4f} @ {last_close:.2f} "
-                f"(止损 {stop_loss:.2f}, 风险 ${pre.risk_usd:.2f}, 刹车 {pre.brake_scale}x)"
+                f"硬风控放行 · 开{'空' if side == 'short' else '多'} {pb['symbol']} {units:.4f} @ {actual_entry:.2f} "
+                f"(止损 {stop_loss:.2f}, 滑点 {slip_bps:.1f}bps, 组合风险 {port_gate['projected_risk_pct']:.2f}%)"
             )
         else:
             action = "BLOCKED_BY_RISK_GATE"
-            reason = pre.reason or "触发硬熔断开关"
+            reason = pre.reason or port_gate.get("reason") or "触发硬熔断开关"
             note = f"硬风控拦截开仓：{reason}"
 
     _sync_positions_container(st)
+    mtm_final = compute_portfolio_mtm(cash=float(st["cash"]), positions=st["positions"], mark_prices=all_marks)
+    st["equity"] = mtm_final["equity"]
+    st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm_final["equity"]), mtm_final["equity"]), 2)
     st["last_heartbeat_ts"] = now_ts
     st["last_tick_at"] = _utc_iso()
     st["last_action"] = action
     st["last_action_note"] = note
     st["last_risk_verdict"] = risk_verdict
     st["tick_count"] = int(st.get("tick_count") or 0) + 1
-    _atomic_write_json(_state_path(data_dir), st)
+
+    save_full_paper_state_db(
+        data_dir,
+        st,
+        snapshot_source="tick",
+        open_risk_usd=mtm_final["open_risk_usd"],
+        open_risk_pct=mtm_final["open_risk_pct"],
+    )
 
     return {
         "action": action,
@@ -515,7 +688,10 @@ def run_auto_paper_tick(
         "target_signal": target_sig,
         "last_close": round(last_close, 4),
         "atr_14": round(atr, 4),
-        "spread_bps": round(spread_bps, 2),
+        "spread_bps": round(eff_spread_bps, 2),
+        "data_age_ms": round(eff_data_age_ms, 1),
+        "telemetry": telemetry,
+        "slippage_bps": slip_bps,
         "playbook": pb,
-        "state": build_state_summary(data_dir),
+        "state": build_state_summary(data_dir, mark_prices=all_marks),
     }

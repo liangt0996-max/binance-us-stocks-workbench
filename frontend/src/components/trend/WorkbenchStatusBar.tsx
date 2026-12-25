@@ -7,6 +7,10 @@ interface WorkbenchSummary {
   total_return_pct: number
   drawdown_pct: number
   brake_label: string
+  open_risk_pct?: number
+  max_portfolio_risk_pct?: number
+  gross_leverage?: number
+  ledger_backend?: string
   open_positions_count: number
   open_positions: Array<{
     symbol?: string
@@ -125,6 +129,14 @@ export function WorkbenchStatusBar({
         >
           <ShieldCheck className="h-3 w-3" />
           <span>{summary.brake_label}</span>
+          {typeof summary.open_risk_pct === 'number' && (
+            <>
+              <span className="text-border">·</span>
+              <span title="组合总风险敞口 / 上限 (SQLite WAL)">
+                风险 {summary.open_risk_pct.toFixed(1)}%/{(summary.max_portfolio_risk_pct ?? 2.5).toFixed(1)}%
+              </span>
+            </>
+          )}
         </span>
 
         <button

@@ -1,8 +1,11 @@
-"""P0 Hard Pre-Trade Risk Gate, Drawdown Brake, 4 Kill Switches & Trade Autopsy (MAE/MFE).
+"""P0/Phase-2 Hard Pre-Trade & Portfolio Risk Gate, Drawdown Brake, 4 Kill Switches & Trade Autopsy.
 
 Pure deterministic Python — zero AI calls, zero external dependencies.
-Inspired by maxdeg0/opus-5.6 risk/gate.py & coach/autopsy.py, adapted for
-Binance US Stocks & Crypto Workbench.
+Upgraded in Phase 2 (v29) with portfolio-level mark-to-market & exposure controls:
+  - Full multi-position MTM valuation (no frozen static notional on non-ticked symbols)
+  - Total open risk-to-stop cap (`max_portfolio_risk_pct = 2.5%`)
+  - Correlated directional bucket cap (`CRYPTO_BETA`, `US_TECH_BETA`, `METALS` <= 80% equity)
+  - Gross leverage cap (`<= 1.5x`)
 """
 from __future__ import annotations
 
@@ -15,6 +18,37 @@ DEFAULT_LIMITS: dict[str, float] = {
     "max_data_age_ms": 5000.0, # reject if quote older than 5 seconds
 }
 
+PORTFOLIO_LIMITS: dict[str, float] = {
+    "max_portfolio_risk_pct": 0.025,       # max 2.5% of equity at risk across all open stops
+    "max_correlated_notional_pct": 0.80,   # max 80% net directional notional in one beta bucket
+    "max_gross_leverage": 1.50,            # max 1.5x gross notional / equity
+}
+
+_CRYPTO_BETA_COINS = {
+    "BTC", "ETH", "SOL", "BNB", "XRP", "DOGE", "ADA", "AVAX", "LINK", "SUI", "ARB", "OP", "LTC", "BCH", "NEAR", "APT",
+}
+_US_TECH_BETA = {
+    "NVDA", "AMD", "AAPL", "MSFT", "META", "GOOGL", "GOOG", "AMZN", "TSLA", "QQQ", "TQQQ", "AVGO", "MU", "TSM", "PLTR", "NFLX", "SOXX", "SMH",
+}
+_METALS_BETA = {"XAU", "XAUUSD", "GOLD", "GLD", "SLV", "XAG", "XAGUSD", "PAXG"}
+
+
+def classify_risk_bucket(symbol: str) -> str:
+    """Group correlated assets into risk buckets so BTC+ETH+SOL longs don't bypass exposure limits."""
+    sym = str(symbol or "").upper().strip()
+    base = sym
+    for suf in ("USDT", "USDC", "USD", "-PERP", "PERP"):
+        if base.endswith(suf) and len(base) > len(suf):
+            base = base[: -len(suf)]
+            break
+    if base in _CRYPTO_BETA_COINS or sym.endswith(("USDT", "USDC")):
+        return "CRYPTO_BETA"
+    if sym in _US_TECH_BETA:
+        return "US_TECH_BETA"
+    if sym in _METALS_BETA or base in _METALS_BETA:
+        return "METALS_BETA"
+    return sym or "OTHER"
+
 
 def drawdown_brake(drawdown: float) -> tuple[float, str]:
     """Stepped drawdown brake: deeper drawdown -> smaller position; >=15% forces flat."""
@@ -26,6 +60,133 @@ def drawdown_brake(drawdown: float) -> tuple[float, str]:
     if dd < 0.15:
         return 0.25, "二级降档 (0.25x)"
     return 0.0, "强制空仓 (0x · 需人工解锁)"
+
+
+def compute_portfolio_mtm(
+    *,
+    cash: float,
+    positions: list[dict[str, Any]],
+    mark_prices: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Mark ALL open positions to market simultaneously and compute portfolio-level risk metrics."""
+    marks = {str(k).upper(): float(v) for k, v in (mark_prices or {}).items() if float(v or 0.0) > 0}
+    total_mtm = float(cash)
+    total_unrealized = 0.0
+    total_open_risk_usd = 0.0
+    gross_notional = 0.0
+    bucket_net_notional: dict[str, float] = {}
+
+    for p in positions or []:
+        sym = str(p.get("symbol") or "").upper()
+        entry = float(p.get("entry_price") or 0.0)
+        units = float(p.get("units") or 0.0)
+        notional = float(p.get("notional") or (entry * units))
+        sl = float(p.get("stop_loss") or 0.0)
+        funding = float(p.get("funding_accrued") or 0.0)
+        is_short = str(p.get("side") or "long").lower() == "short"
+        sign = -1.0 if is_short else 1.0
+
+        mark = marks.get(sym) or float(p.get("last_mark_price") or 0.0) or entry
+        unrealized = (mark - entry) * units * sign - funding
+        total_unrealized += unrealized
+        total_mtm += notional + unrealized
+
+        cur_notional = abs(mark * units) if mark > 0 and units > 0 else abs(notional)
+        gross_notional += cur_notional
+        bkt = classify_risk_bucket(sym)
+        bucket_net_notional[bkt] = bucket_net_notional.get(bkt, 0.0) + cur_notional * sign
+
+        # Risk-to-stop from current mark price (if already past stop, use current loss distance)
+        if sl > 0 and units > 0:
+            dist = max(0.0, (sl - mark) if is_short else (mark - sl))
+            total_open_risk_usd += dist * units
+        elif units > 0:
+            # Fallback 5% risk estimate if position somehow lacks a stop
+            total_open_risk_usd += cur_notional * 0.05
+
+    safe_eq = max(total_mtm, 1e-6)
+    return {
+        "equity": round(safe_eq, 2),
+        "cash": round(float(cash), 2),
+        "unrealized_pnl": round(total_unrealized, 2),
+        "open_positions": len(positions or []),
+        "open_risk_usd": round(total_open_risk_usd, 2),
+        "open_risk_pct": round((total_open_risk_usd / safe_eq) * 100.0, 2),
+        "gross_notional": round(gross_notional, 2),
+        "gross_leverage": round(gross_notional / safe_eq, 2),
+        "bucket_net_notional": {k: round(v, 2) for k, v in bucket_net_notional.items()},
+    }
+
+
+def evaluate_portfolio_risk(
+    *,
+    equity: float,
+    positions: list[dict[str, Any]],
+    candidate_symbol: str,
+    candidate_side: str,
+    candidate_notional: float,
+    candidate_risk_usd: float,
+    mark_prices: dict[str, float] | None = None,
+    limits: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """Portfolio-level hard gate: total open risk, correlated bucket exposure, and gross leverage."""
+    cfg = {**PORTFOLIO_LIMITS, **(limits or {})}
+    safe_eq = max(float(equity), 1e-6)
+    mtm = compute_portfolio_mtm(cash=0.0, positions=positions, mark_prices=mark_prices)
+
+    projected_risk_usd = float(mtm["open_risk_usd"]) + max(0.0, float(candidate_risk_usd))
+    projected_risk_pct = projected_risk_usd / safe_eq
+
+    if projected_risk_pct > cfg["max_portfolio_risk_pct"]:
+        return {
+            "allowed": False,
+            "reason": (
+                f"PortfolioRiskCap: 组合总风险敞口 {projected_risk_pct * 100:.2f}% "
+                f"超过上限 {cfg['max_portfolio_risk_pct'] * 100:.2f}%"
+            ),
+            "projected_risk_pct": round(projected_risk_pct * 100.0, 2),
+            "projected_leverage": round((float(mtm["gross_notional"]) + abs(candidate_notional)) / safe_eq, 2),
+            "bucket": classify_risk_bucket(candidate_symbol),
+        }
+
+    sign = -1.0 if str(candidate_side or "long").lower() == "short" else 1.0
+    bkt = classify_risk_bucket(candidate_symbol)
+    cur_bkt_net = float(mtm["bucket_net_notional"].get(bkt, 0.0))
+    projected_bkt_net = abs(cur_bkt_net + abs(float(candidate_notional)) * sign)
+    projected_bkt_pct = projected_bkt_net / safe_eq
+
+    if projected_bkt_pct > cfg["max_correlated_notional_pct"]:
+        return {
+            "allowed": False,
+            "reason": (
+                f"CorrelatedBucketCap: {bkt} 同向净敞口 {projected_bkt_pct * 100:.1f}% "
+                f"超过上限 {cfg['max_correlated_notional_pct'] * 100:.0f}%"
+            ),
+            "projected_risk_pct": round(projected_risk_pct * 100.0, 2),
+            "projected_leverage": round((float(mtm["gross_notional"]) + abs(candidate_notional)) / safe_eq, 2),
+            "bucket": bkt,
+        }
+
+    projected_leverage = (float(mtm["gross_notional"]) + abs(float(candidate_notional))) / safe_eq
+    if projected_leverage > cfg["max_gross_leverage"]:
+        return {
+            "allowed": False,
+            "reason": (
+                f"GrossLeverageCap: 组合总杠杆 {projected_leverage:.2f}x "
+                f"超过上限 {cfg['max_gross_leverage']:.2f}x"
+            ),
+            "projected_risk_pct": round(projected_risk_pct * 100.0, 2),
+            "projected_leverage": round(projected_leverage, 2),
+            "bucket": bkt,
+        }
+
+    return {
+        "allowed": True,
+        "reason": None,
+        "projected_risk_pct": round(projected_risk_pct * 100.0, 2),
+        "projected_leverage": round(projected_leverage, 2),
+        "bucket": bkt,
+    }
 
 
 @dataclass

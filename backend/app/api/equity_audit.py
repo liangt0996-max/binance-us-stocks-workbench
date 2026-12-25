@@ -1029,7 +1029,7 @@ def _execute_one_auto_tick_sync() -> dict[str, Any]:
                 spread_bps = float(tf["spread_bps"])
         except Exception:
             spread_bps = 2.5
-    return run_auto_paper_tick(data_dir, bars, spread_bps=spread_bps, data_age_ms=200.0)
+    return run_auto_paper_tick(data_dir, bars, spread_bps=None if spread_bps == 2.0 else spread_bps, data_age_ms=None)
 
 
 async def _auto_trade_bg_loop() -> None:

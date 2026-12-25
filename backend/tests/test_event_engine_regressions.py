@@ -242,8 +242,9 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
                 }
             }
             ee.save_event_state(d, st)
-            _atomic_write_json(
-                _state_path(d),
+            from app.services.workbench_db import save_full_paper_state_db
+            save_full_paper_state_db(
+                d,
                 {"equity": 100000.0, "peak_equity": 100000.0, "daily_pnl_pct": 0.0, "positions": [{"id": f"X{i}", "symbol": f"S{i}", "units": 1.0, "entry_price": 100.0} for i in range(5)], "orders": []},
             )
             with patch.object(equity_audit._app_settings, "data_dir", str(d)):
@@ -254,8 +255,8 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
                 self.assertIn("MaxPositions", res["gate"]["reason"])
 
             # 3) DAILY_LOSS kill switch guard (-2.5% <= -2%)
-            _atomic_write_json(
-                _state_path(d),
+            save_full_paper_state_db(
+                d,
                 {"equity": 97500.0, "peak_equity": 100000.0, "daily_pnl_pct": -0.025, "positions": [], "orders": []},
             )
             with patch.object(equity_audit._app_settings, "data_dir", str(d)):
@@ -538,6 +539,179 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
         ):
             self.assertIn(required, paths, f"Missing route: {required}")
 
+
+    def test_phase1_gap_through_stop_pessimistic_tiebreak_and_real_telemetry(self) -> None:
+        """Phase 1: Gap-through fills at bar_open - slip, SL beats TP on same-bar tie, real telemetry detects stale data."""
+        from app.services.execution_core import (
+            FrictionModel,
+            compute_bar_exit,
+            compute_funding_cost,
+            estimate_telemetry,
+            run_unified_backtest,
+        )
+        from app.services.trial_governance import calc_trade_stats
+
+        # 1. Gap down past SL (open=92 < sl=95) MUST fill below 92, never magical 95
+        exited, reason, px = compute_bar_exit(
+            side="long",
+            bar_open=92.0,
+            bar_high=96.0,
+            bar_low=90.0,
+            bar_close=94.0,
+            stop_loss=95.0,
+            take_profit=110.0,
+            signal_exit=False,
+            slip_bps=10.0,
+        )
+        self.assertTrue(exited)
+        self.assertEqual(reason, "STOP_LOSS")
+        self.assertLess(px, 92.0)
+
+        # 2. Both SL and TP touched in same bar -> conservative SL wins
+        exited2, reason2, _ = compute_bar_exit(
+            side="long",
+            bar_open=100.0,
+            bar_high=115.0,
+            bar_low=90.0,
+            bar_close=112.0,
+            stop_loss=95.0,
+            take_profit=110.0,
+            signal_exit=False,
+            slip_bps=5.0,
+        )
+        self.assertTrue(exited2)
+        self.assertEqual(reason2, "STOP_LOSS")
+
+        # 3. Real telemetry detects stale bar timestamp (> 5000ms overdue)
+        old_ts = time.time() - 7200.0  # 2h ago for 1h bar -> 1h overdue
+        tel = estimate_telemetry(
+            [{"ts": old_ts, "open": 100, "high": 104, "low": 98, "close": 102}],
+            interval="1h",
+        )
+        self.assertGreater(tel["data_age_ms"], 5000.0)
+        self.assertEqual(tel["age_source"], "bar_timestamp")
+        self.assertEqual(tel["spread_source"], "ohlcv_proxy")
+        self.assertGreater(tel["spread_bps"], 1.0)
+
+        # 4. Funding accrual > 0 for crypto, 0 for US equities
+        self.assertGreater(compute_funding_cost(notional=50000.0, side="long", elapsed_hours=24.0, market="crypto"), 0.0)
+        self.assertEqual(compute_funding_cost(notional=50000.0, side="long", elapsed_hours=24.0, market="us"), 0.0)
+
+        # 5. Unified backtest runs with real slippage + fees + funding + independent trade stats
+        now = time.time()
+        bars = []
+        px_c = 100.0
+        for i in range(90):
+            px_c *= 1.004 if i < 65 else 0.985
+            bars.append({
+                "ts": now - (90 - i) * 3600,
+                "open": px_c * 0.999,
+                "high": px_c * 1.006,
+                "low": px_c * 0.994,
+                "close": px_c,
+            })
+        signals = [0] * 10 + [1] * 55 + [0] * 25
+        res = run_unified_backtest(
+            bars,
+            signals,
+            friction=FrictionModel(fee_bps=10.0, base_slippage_bps=4.0, funding_rate_8h_bps=1.0),
+            market="crypto",
+            interval="1h",
+        )
+        self.assertGreaterEqual(res["trade_count"], 1)
+        tr = res["trades"][0]
+        self.assertGreater(tr["slippage_bps"], 0.0)
+        self.assertGreater(tr["funding_usd"], 0.0)
+        stats = calc_trade_stats(res["trades"])
+        self.assertEqual(stats["trade_count"], res["trade_count"])
+
+    def test_phase2_sqlite_wal_migration_and_portfolio_mtm_fault_injection(self) -> None:
+        """Phase 2: Legacy JSON auto-migrates to SQLite WAL; multi-symbol crash triggers MTM drawdown & portfolio caps."""
+        import json
+        from unittest.mock import patch
+        from app.api import equity_audit, event_routes
+        from app.services.auto_trader import load_paper_state, open_event_paper_position, run_auto_paper_tick
+        from app.services.risk_gate import compute_portfolio_mtm, evaluate_portfolio_risk
+        from app.services.workbench_db import db_path, get_ledger_stats
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            gov = d / "governance"
+            gov.mkdir(parents=True, exist_ok=True)
+
+            # Seed legacy auto_paper_state.json to verify zero-loss auto-migration to SQLite
+            legacy = {
+                "initial_equity": 100000.0,
+                "cash": 80000.0,
+                "equity": 100000.0,
+                "peak_equity": 100000.0,
+                "positions": [
+                    {
+                        "id": "LEG_BTC",
+                        "source": "event_state_machine",
+                        "plan_id": "P_LEG_1",
+                        "symbol": "BTCUSDT",
+                        "side": "long",
+                        "entry_price": 50000.0,
+                        "stop_loss": 47000.0,
+                        "take_profit": 58000.0,
+                        "units": 0.4,
+                        "notional": 20000.0,
+                    }
+                ],
+                "orders": [{"id": "LEG_BTC", "plan_id": "P_LEG_1", "symbol": "BTCUSDT", "side": "long", "entry_price": 50000.0, "units": 0.4, "notional": 20000.0}],
+                "closed_trades": [],
+            }
+            (gov / "auto_paper_state.json").write_text(json.dumps(legacy), encoding="utf-8")
+
+            st = load_paper_state(d)
+            self.assertTrue(db_path(d).exists())
+            self.assertEqual(len(st["positions"]), 1)
+            self.assertEqual(st["positions"][0]["symbol"], "BTCUSDT")
+
+            # Add 2 more correlated crypto longs (ETHUSDT & SOLUSDT)
+            open_event_paper_position(
+                d, plan_id="P_ETH", symbol="ETHUSDT", side="long",
+                entry_price=3000.0, stop_loss=2800.0, take_profit=3600.0, units=10.0,
+            )
+            open_event_paper_position(
+                d, plan_id="P_SOL", symbol="SOLUSDT", side="long",
+                entry_price=200.0, stop_loss=185.0, take_profit=245.0, units=150.0,
+            )
+
+            st_after = load_paper_state(d)
+            self.assertEqual(len(st_after["positions"]), 3)
+
+            # Fault injection: -10% synchronized crypto crash across all 3 positions
+            mtm_crash = compute_portfolio_mtm(
+                cash=float(st_after["cash"]),
+                positions=st_after["positions"],
+                mark_prices={"BTCUSDT": 45000.0, "ETHUSDT": 2700.0, "SOLUSDT": 180.0},
+            )
+            self.assertLess(mtm_crash["unrealized_pnl"], -7000.0)
+            self.assertLess(mtm_crash["equity"], 93000.0)  # >7% drawdown immediately visible across all 3!
+
+            # Portfolio risk gate must block a 4th correlated CRYPTO_BETA long pushing open risk > 2.5% or bucket > 80%
+            port_block = evaluate_portfolio_risk(
+                equity=100000.0,
+                positions=st_after["positions"],
+                candidate_symbol="DOGEUSDT",
+                candidate_side="long",
+                candidate_notional=15000.0,
+                candidate_risk_usd=1000.0,
+            )
+            self.assertFalse(port_block["allowed"])
+            self.assertTrue(
+                "PortfolioRiskCap" in str(port_block["reason"]) or "CorrelatedBucketCap" in str(port_block["reason"])
+            )
+
+            # Verify /workbench/ledger endpoint returns SQLite WAL stats & portfolio risk
+            with patch.object(equity_audit._app_settings, "data_dir", d):
+                ledger_res = event_routes.equity_audit_workbench_ledger()
+                self.assertEqual(ledger_res["ledger"]["backend"], "sqlite_wal")
+                self.assertEqual(ledger_res["ledger"]["counts"]["positions"], 3)
+                self.assertGreater(ledger_res["portfolio"]["open_risk_pct"], 0.0)
+                self.assertEqual(get_ledger_stats(d)["counts"]["positions"], 3)
 
 if __name__ == "__main__":
     unittest.main()

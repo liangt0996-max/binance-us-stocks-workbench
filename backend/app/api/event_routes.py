@@ -14,7 +14,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.services.auto_trader import load_paper_state, open_event_paper_position
+from app.services.auto_trader import build_state_summary, load_paper_state, open_event_paper_position
+from app.services.trial_governance import calc_trade_stats
+from app.services.workbench_db import get_ledger_stats
 from app.services.daily_brief import (
     collect_unified_snapshot,
     load_daily_briefs,
@@ -36,7 +38,9 @@ from app.services.event_engine import (
 from app.services.job_runner import start_job
 from app.services.risk_gate import (
     DEFAULT_LIMITS as RISK_LIMITS,
+    PORTFOLIO_LIMITS,
     evaluate_kill_switches,
+    evaluate_portfolio_risk,
     evaluate_pre_trade,
 )
 
@@ -101,6 +105,7 @@ def equity_audit_risk_gate_policy() -> dict[str, Any]:
     """Single source of truth for P0 risk limits, drawdown brake curve, and event POLICY."""
     return {
         "limits": RISK_LIMITS,
+        "portfolio_limits": PORTFOLIO_LIMITS,
         "drawdown_tiers": [
             {"min_dd_pct": 0.0, "max_dd_pct": 5.0, "scale": 1.0, "label": "正常全速 (1.0x)"},
             {"min_dd_pct": 5.0, "max_dd_pct": 10.0, "scale": 0.5, "label": "一级降档 (0.5x)"},
@@ -116,15 +121,48 @@ def equity_audit_workbench_summary() -> dict[str, Any]:
     """Ultra-fast (<2ms) summary for the persistent status bar above the main K-line chart."""
     d = _data_dir()
     snap = collect_unified_snapshot(d)
+    paper_summary = build_state_summary(d)
     briefs = load_daily_briefs(d, limit=1)
     latest_brief = briefs[-1] if briefs else None
     return {
         **snap,
+        "open_risk_usd": paper_summary.get("open_risk_usd", 0.0),
+        "open_risk_pct": paper_summary.get("open_risk_pct", 0.0),
+        "max_portfolio_risk_pct": paper_summary.get("max_portfolio_risk_pct", 2.5),
+        "gross_leverage": paper_summary.get("gross_leverage", 0.0),
+        "ledger_backend": paper_summary.get("ledger_backend", "sqlite_wal"),
+        "db_stats": paper_summary.get("db_stats", {}),
         "last_brief": {
             "bjt_time": latest_brief.get("bjt_time"),
             "summary": latest_brief.get("summary"),
             "next_action": latest_brief.get("next_action"),
         } if latest_brief else None,
+    }
+
+
+@router.get("/workbench/ledger")
+def equity_audit_workbench_ledger() -> dict[str, Any]:
+    """ACID SQLite WAL ledger inspection: portfolio MTM, open risk, correlated buckets & trade stats."""
+    d = _data_dir()
+    paper_summary = build_state_summary(d)
+    ledger = get_ledger_stats(d)
+    trade_stats = calc_trade_stats(list(paper_summary.get("closed_trades") or []))
+    return {
+        "ledger": ledger,
+        "portfolio": {
+            "equity": paper_summary.get("equity"),
+            "cash": paper_summary.get("cash"),
+            "unrealized_pnl": paper_summary.get("unrealized_pnl"),
+            "drawdown_pct": paper_summary.get("drawdown_pct"),
+            "brake_label": paper_summary.get("brake_label"),
+            "open_risk_usd": paper_summary.get("open_risk_usd"),
+            "open_risk_pct": paper_summary.get("open_risk_pct"),
+            "max_portfolio_risk_pct": paper_summary.get("max_portfolio_risk_pct"),
+            "gross_leverage": paper_summary.get("gross_leverage"),
+            "bucket_net_notional": paper_summary.get("bucket_net_notional"),
+        },
+        "trade_stats": trade_stats,
+        "positions": paper_summary.get("positions") or [],
     }
 
 
@@ -321,6 +359,18 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
     gate_dict = gate.to_dict() if hasattr(gate, "to_dict") else dict(gate)
     if not gate.allowed:
         return _block(str(gate.reason or "未通过 P0 风控"))
+
+    port_gate = evaluate_portfolio_risk(
+        equity=cur_equity,
+        positions=cur_positions,
+        candidate_symbol=sym,
+        candidate_side=side,
+        candidate_notional=float(gate.recommended_notional or 0.0),
+        candidate_risk_usd=float(gate.risk_usd or 0.0),
+    )
+    gate_dict["portfolio_gate"] = port_gate
+    if not port_gate.get("allowed"):
+        return _block(str(port_gate.get("reason") or "未通过组合级风控"))
 
     now_ts = time.time()
     qty = float(gate.recommended_units or 0.0)

@@ -309,28 +309,59 @@ def generate_rule_signals(bars: list[dict[str, Any]], rule: str) -> list[int]:
     raise ValueError(f"未知规则: {rule}")
 
 
+def calc_trade_stats(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """Compute independent-trade statistics (fixes bar-level autocorrelation inflation)."""
+    n = len(trades)
+    if n == 0:
+        return {
+            "trade_count": 0,
+            "win_rate_pct": 0.0,
+            "expectancy_r": 0.0,
+            "profit_factor": 0.0,
+            "trade_tstat": 0.0,
+            "net_pnl": 0.0,
+        }
+    r_vals = [float(t.get("pnl_r") or 0.0) for t in trades]
+    pnls = [float(t.get("net_pnl") or 0.0) for t in trades]
+    wins = sum(1 for p in pnls if p > 0)
+    gross_win = sum(p for p in pnls if p > 0)
+    gross_loss = abs(sum(p for p in pnls if p < 0))
+    pf = (gross_win / gross_loss) if gross_loss > 1e-9 else (99.0 if gross_win > 0 else 0.0)
+    return {
+        "trade_count": n,
+        "win_rate_pct": round((wins / n) * 100.0, 2),
+        "expectancy_r": round(sum(r_vals) / n, 3),
+        "profit_factor": round(min(pf, 99.0), 2),
+        "trade_tstat": round(calc_tstat(r_vals), 3),
+        "net_pnl": round(sum(pnls), 2),
+    }
+
+
 def run_honest_backtest(
     bars: list[dict[str, Any]],
     rule: str,
     fee_bps: float = 10.0,
+    *,
+    stop_atr_mult: float = 2.0,
+    risk_per_trade: float = 0.005,
+    market: str = "crypto",
+    interval: str = "1h",
 ) -> tuple[list[float], int]:
-    """Next-bar execution (signal.shift(1)) + explicit per-side transaction cost."""
+    """Unified execution-physics backtest (1:1 parity with `auto_trader.py`)."""
+    from app.services.execution_core import FrictionModel, run_unified_backtest
+
     signals = generate_rule_signals(bars, rule)
-    closes = [float(b["close"]) for b in bars]
-    n = len(closes)
-    pnl: list[float] = []
-    trades = 0
-    prev_pos = 0
-    for i in range(n):
-        pos = signals[i - 1] if i > 0 else 0  # strictly next-bar execution: zero peeking
-        ret = ((closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9)) if i > 0 else 0.0
-        turnover = abs(pos - prev_pos)
-        if turnover > 0:
-            trades += 1
-        cost = turnover * (fee_bps / 1e4)
-        pnl.append(pos * ret - cost)
-        prev_pos = pos
-    return pnl, trades
+    res = run_unified_backtest(
+        bars,
+        signals,
+        risk_per_trade=risk_per_trade,
+        stop_atr_mult=stop_atr_mult,
+        interval=interval,
+        market=market,
+        friction=FrictionModel(fee_bps=fee_bps),
+        use_stop_and_sizing=True,
+    )
+    return res["bar_returns"], int(res["trade_count"])
 
 
 def run_honest_backtest_split(
@@ -339,35 +370,35 @@ def run_honest_backtest_split(
     split_idx: int,
     *,
     fee_bps: float = 10.0,
+    stop_atr_mult: float = 2.0,
+    risk_per_trade: float = 0.005,
+    market: str = "crypto",
+    interval: str = "1h",
 ) -> tuple[list[float], int, list[float], int]:
-    """Causal signal computation on full history, then split into Practice[:split_idx] and Exam[split_idx:].
+    """Causal unified-physics backtest split into Practice[:split_idx] and Exam[split_idx:].
 
-    Eliminates indicator warmup loss on the Exam window while preserving strict shift(1) causality.
+    Uses the exact same stop-loss, position sizing, gap-through fills, slippage, and funding
+    physics as `auto_trader.py` so backtest and paper trading obey one set of laws.
     """
+    from app.services.execution_core import FrictionModel, run_unified_backtest
+
     if len(bars) < 60 or split_idx < 20 or split_idx >= len(bars) - 5:
         return [], 0, [], 0
-    closes = [float(b["close"]) for b in bars]
-    sig = generate_rule_signals(bars, rule_name)
-
-    fee = fee_bps / 1e4
-    prac_rets: list[float] = []
-    exam_rets: list[float] = []
-    prac_trades = 0
-    exam_trades = 0
-    prev_pos = 0.0
-
-    for i in range(1, len(closes)):
-        pos = sig[i - 1]  # strict shift(1): decide on close[i-1], hold across bar i
-        bar_ret = (closes[i] - closes[i - 1]) / max(closes[i - 1], 1e-9)
-        turnover = abs(pos - prev_pos)
-        net = pos * bar_ret - turnover * fee
-        if i < split_idx:
-            prac_rets.append(net)
-            if turnover > 0:
-                prac_trades += 1
-        else:
-            exam_rets.append(net)
-            if turnover > 0:
-                exam_trades += 1
-        prev_pos = pos
+    signals = generate_rule_signals(bars, rule_name)
+    res = run_unified_backtest(
+        bars,
+        signals,
+        risk_per_trade=risk_per_trade,
+        stop_atr_mult=stop_atr_mult,
+        interval=interval,
+        market=market,
+        friction=FrictionModel(fee_bps=fee_bps),
+        use_stop_and_sizing=True,
+    )
+    rets = res["bar_returns"]
+    trades = res["trades"]
+    prac_rets = rets[1:split_idx]
+    exam_rets = rets[split_idx:]
+    prac_trades = sum(1 for t in trades if int(t.get("exit_idx", 0)) < split_idx)
+    exam_trades = sum(1 for t in trades if int(t.get("exit_idx", 0)) >= split_idx)
     return prac_rets, prac_trades, exam_rets, exam_trades
