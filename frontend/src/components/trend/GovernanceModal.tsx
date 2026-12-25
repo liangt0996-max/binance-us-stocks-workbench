@@ -333,6 +333,14 @@ export function GovernanceModal({
     trade_stats?: { trade_count?: number; count?: number; win_rate_pct?: number; total_fee_usd?: number; total_funding_usd?: number; avg_slippage_bps?: number; total_net_pnl?: number }
   } | null>(null)
   const [gatewayBusy, setGatewayBusy] = useState(false)
+  const [nativeBridge, setNativeBridge] = useState<null | {
+    running?: boolean
+    mode?: string
+    latest_equity?: number | null
+    total_orders?: number
+    regime_guard_scale?: number
+    regime_guard_reasons?: string[]
+  }>(null)
 
   useEffect(() => {
     if (!open) return
@@ -426,15 +434,29 @@ export function GovernanceModal({
         setPbAtrMult(String(data.playbook.stop_atr_mult))
         setPbEnabled(Boolean(data.playbook.enabled))
       }
-      const [execResp, ledgerResp] = await Promise.all([
+      const [execResp, ledgerResp, ntResp, nlResp] = await Promise.all([
         fetch('/api/equity-audit/execution/status').catch(() => null),
         fetch('/api/equity-audit/workbench/ledger').catch(() => null),
+        fetch('/api/binance/crypto/native/trading/status').catch(() => null),
+        fetch('/api/binance/crypto/native/trading/ledger').catch(() => null),
       ])
       if (execResp && execResp.ok) {
         setExecStatus(await execResp.json())
       }
       if (ledgerResp && ledgerResp.ok) {
         setLedgerData(await ledgerResp.json())
+      }
+      if (ntResp?.ok || nlResp?.ok) {
+        const nt = ntResp?.ok ? await ntResp.json().catch(() => null) : null
+        const nl = nlResp?.ok ? await nlResp.json().catch(() => null) : null
+        setNativeBridge({
+          running: Boolean(nt?.running),
+          mode: String(nt?.is_simulate || 'simulate'),
+          latest_equity: nl?.latest_equity ?? null,
+          total_orders: Number(nl?.total_orders ?? 0),
+          regime_guard_scale: nl?.regime_guard?.recommended_leverage_scale ?? nt?.regime_guard_scale ?? 1.0,
+          regime_guard_reasons: nl?.regime_guard?.reasons ?? [],
+        })
       }
     } finally {
       setAutoLoading(false)
@@ -467,6 +489,24 @@ export function GovernanceModal({
       setGatewayBusy(false)
     }
   }, [loadAutoStatus])
+
+  const triggerSyncNativeGuard = useCallback(async () => {
+    setGatewayBusy(true)
+    try {
+      const r = await fetch('/api/binance/crypto/native/trading/regime-guard/sync', { method: 'POST' })
+      if (r.ok) {
+        const d = await r.json()
+        setNativeBridge(prev => ({
+          ...(prev || {}),
+          regime_guard_scale: d.recommended_leverage_scale,
+          regime_guard_reasons: d.reasons || [],
+        }))
+        setModeAMsg(`已同步 v2.4.1 风控桥杠杆系数：${Number(d.recommended_leverage_scale ?? 1).toFixed(2)}x`)
+      }
+    } finally {
+      setGatewayBusy(false)
+    }
+  }, [])
 
   const triggerReconcile = useCallback(async (forceUnlock: boolean) => {
     setGatewayBusy(true)
@@ -1461,6 +1501,38 @@ export function GovernanceModal({
                         {Number(ledgerData.trade_stats?.avg_slippage_bps ?? 0).toFixed(1)} bps
                       </strong>
                     </span>
+                  </div>
+                )}
+                {nativeBridge && (
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-[10.5px]">
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-muted">
+                      <span className="font-sans font-medium text-foreground">v2.4.1 实盘桥</span>
+                      <span className={nativeBridge.running ? 'text-emerald-400' : 'text-muted'}>
+                        {nativeBridge.running ? `运行中 (${nativeBridge.mode})` : `待机 (${nativeBridge.mode || 'simulate'})`}
+                      </span>
+                      <span>
+                        风控桥杠杆{' '}
+                        <strong className={(nativeBridge.regime_guard_scale ?? 1) < 1 ? 'text-amber-400' : 'text-emerald-400'}>
+                          {Number(nativeBridge.regime_guard_scale ?? 1).toFixed(2)}x
+                        </strong>
+                      </span>
+                      {nativeBridge.latest_equity != null && (
+                        <span>
+                          模拟净值 <strong className="text-foreground">{Number(nativeBridge.latest_equity).toFixed(2)}</strong>
+                        </span>
+                      )}
+                      <span>
+                        实盘单 <strong className="text-foreground">{nativeBridge.total_orders ?? 0}</strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={gatewayBusy}
+                      onClick={triggerSyncNativeGuard}
+                      className="rounded border border-border bg-surface px-2 py-0.5 text-[10.5px] text-secondary hover:text-foreground"
+                    >
+                      同步风控桥
+                    </button>
                   </div>
                 )}
               </div>

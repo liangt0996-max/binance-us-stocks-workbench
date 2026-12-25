@@ -724,12 +724,24 @@ class NativeTradingStartRequest(BaseModel):
     is_simulate: str = "simulate"
     exchange_name: str = "binance"
     preset_id: str = "crypto_82694_qinyueyin"
+    preset_ids: Optional[List[str]] = None
+    cap_ratios: Optional[List[float]] = None
     hold_period: str = "1H"
     leverage: float = 0.5
     confirm_real_trading: bool = False
     position_strategy: str = "FixedRatioStrategy"
     rotation_factor: str = "PctChange"
     rotation_param: int = 24
+    hour_offset: str = "0m"
+    account_type: str = "普通账户"
+    has_spot: Optional[bool] = None
+    is_pure_long: bool = False
+    proxy: Optional[str] = None
+    re_timing: Optional[Dict[str, Any]] = None
+    enable_regime_guard: bool = True
+    custom_accounts_dir: Optional[str] = None
+    min_kline_num: int = 168
+    get_kline_num: int = 999
 
 
 @router.post("/native/check-path")
@@ -753,12 +765,24 @@ def post_native_trading_start(req: NativeTradingStartRequest) -> Dict[str, Any]:
             is_simulate=req.is_simulate,
             exchange_name=req.exchange_name,
             preset_id=req.preset_id,
+            preset_ids=req.preset_ids,
+            cap_ratios=req.cap_ratios,
             hold_period=req.hold_period,
             leverage=req.leverage,
             confirm_real_trading=req.confirm_real_trading,
             position_strategy=req.position_strategy,
             rotation_factor=req.rotation_factor,
             rotation_param=req.rotation_param,
+            hour_offset=req.hour_offset,
+            account_type=req.account_type,
+            has_spot=req.has_spot,
+            is_pure_long=req.is_pure_long,
+            proxy=req.proxy,
+            re_timing=req.re_timing,
+            enable_regime_guard=req.enable_regime_guard,
+            custom_accounts_dir=req.custom_accounts_dir,
+            min_kline_num=req.min_kline_num,
+            get_kline_num=req.get_kline_num,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -768,6 +792,20 @@ def post_native_trading_start(req: NativeTradingStartRequest) -> Dict[str, Any]:
 def post_native_trading_stop() -> Dict[str, Any]:
     """Stop the running position_mgmt_trading/startup.py subprocess."""
     return stop_native_trading()
+
+
+@router.get("/native/trading/ledger")
+def get_native_trading_ledger_route() -> Dict[str, Any]:
+    """Read isolated v2.4.1 equity curves, order history, target weights, and regime guard state."""
+    from app.binance_crypto.native_v241_adapter import get_native_trading_ledger_summary
+    return get_native_trading_ledger_summary()
+
+
+@router.post("/native/trading/regime-guard/sync")
+def post_native_regime_guard_sync() -> Dict[str, Any]:
+    """Publish latest workbench v34 risk-brain state for position_mgmt_trading WorkbenchRegimeGuard."""
+    from app.binance_crypto.native_v241_adapter import publish_regime_guard_state
+    return publish_regime_guard_state()
 
 
 class NativeBmacStartRequest(BaseModel):

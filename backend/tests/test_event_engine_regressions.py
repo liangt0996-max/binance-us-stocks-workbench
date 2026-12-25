@@ -1181,5 +1181,182 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
         self.assertTrue(any(a["oos_max_dd_pct"] > 0.0 for a in res["arms"]))
 
 
+
+    def test_phase9_v241_p0_sitecustomize_and_live_mutex(self):
+        """P0: sitecustomize isolates config.json/accounts/data/logs + subprocess PYTHONPATH; bidirectional LIVE mutex."""
+        import importlib.util
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+
+        from app.binance_crypto.native_v241_adapter import build_sitecustomize_code
+        from app.binance_crypto.native_quantclass_runner import start_native_trading
+        from app.services.order_router import set_execution_mode
+
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            rt_dir = troot / "runtime"
+            fw_dir = troot / "fake_fw"
+            (fw_dir / "core" / "utils").mkdir(parents=True)
+            (fw_dir / "core" / "__init__.py").write_text("", encoding="utf-8")
+            (fw_dir / "core" / "utils" / "__init__.py").write_text("", encoding="utf-8")
+            (fw_dir / "core" / "utils" / "path_kit.py").write_text(
+                "from pathlib import Path\n"
+                "def get_folder_path(*p, auto_create=True, as_path_type=False): return Path('/orig').joinpath(*p) if as_path_type else str(Path('/orig').joinpath(*p))\n"
+                "def get_file_path(*p, auto_create=True, as_path_type=False): return Path('/orig').joinpath(*p) if as_path_type else str(Path('/orig').joinpath(*p))\n",
+                encoding="utf-8",
+            )
+            rt_dir.mkdir(parents=True)
+            (rt_dir / "sitecustomize.py").write_text(
+                build_sitecustomize_code(rt_dir, fw_dir), encoding="utf-8"
+            )
+
+            # Verify child process automatically redirects data/accounts/config.json AND keeps runtime_dir in subprocess PYTHONPATH
+            probe = (
+                "import os, subprocess, sys; "
+                "import core.utils.path_kit as pk; "
+                "assert str(pk.get_file_path('config.json')).startswith(os.environ['EXP_RT']); "
+                "assert str(pk.get_folder_path('data', 'snapshot')).startswith(os.environ['EXP_RT']); "
+                "assert str(pk.get_folder_path('accounts')).startswith(os.environ['EXP_RT']); "
+                "out = subprocess.run([sys.executable, '-c', 'import os; print(os.environ.get(\"PYTHONPATH\", \"\"))'], "
+                "capture_output=True, text=True, env={'PYTHONPATH': os.environ['EXP_FW']}).stdout.strip(); "
+                "assert out.startswith(os.environ['EXP_RT']), f'bad pp: {out}'; "
+                "print('P0_OK')"
+            )
+            env = {
+                **os.environ,
+                "PYTHONPATH": os.pathsep.join([str(rt_dir), str(fw_dir)]),
+                "EXP_RT": str(rt_dir),
+                "EXP_FW": str(fw_dir),
+            }
+            res = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, env=env)
+            self.assertEqual(res.returncode, 0, msg=res.stderr)
+            self.assertIn("P0_OK", res.stdout)
+
+            # Verify bidirectional LIVE mutual-exclusion lock
+            bmac_dir = troot / "bmac"
+            (bmac_dir / "preprocess_1h_resample").mkdir(parents=True)
+            (bmac_dir / "exginfo").mkdir(parents=True)
+            data_dir = troot / "wb_data"
+            data_dir.mkdir()
+            set_execution_mode(data_dir, "live")
+            with patch(
+                "app.binance_crypto.native_quantclass_runner._load_binance_credentials",
+                return_value={"api_key": "k", "api_secret": "s"},
+            ):
+                with self.assertRaises(ValueError) as ctx:
+                    start_native_trading(
+                        realtime_data_path=str(bmac_dir),
+                        is_simulate="none",
+                        confirm_real_trading=True,
+                        data_dir=data_dir,
+                    )
+                self.assertIn("LiveConflict", str(ctx.exception))
+
+            set_execution_mode(data_dir, "paper")
+            with patch("app.binance_crypto.native_quantclass_runner.is_native_live_running", return_value=True):
+                with self.assertRaises(ValueError) as ctx2:
+                    set_execution_mode(data_dir, "live")
+                self.assertIn("LiveConflict", str(ctx2.exception))
+
+    def test_phase9_v241_p1_multi_preset_and_account_group_mount(self):
+        """P1: multi-preset pool, RotationStrategy single-strategy fallback, and v2.4.1 _manage.py group mounting."""
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS
+        from app.binance_crypto.native_quantclass_runner import _presets_to_native_strategy_pool
+        from app.binance_crypto.native_v241_adapter import mount_custom_accounts_dir
+
+        keys = list(CRYPTO_PRESETS.keys())
+        self.assertGreaterEqual(len(keys), 2)
+
+        # Single preset with RotationStrategy safely falls back to FixedRatioStrategy with warning
+        _, scfg1, spool1, warns1 = _presets_to_native_strategy_pool(
+            [keys[0]], position_strategy="RotationStrategy", enable_regime_guard=True
+        )
+        self.assertEqual(scfg1["name"], "FixedRatioStrategy")
+        self.assertEqual(len(warns1), 1)
+        self.assertEqual(spool1[0]["re_timing"]["name"], "WorkbenchRegimeGuard")
+
+        # Multi-preset pool enables genuine RotationStrategy
+        _, scfg2, spool2, warns2 = _presets_to_native_strategy_pool(
+            [keys[0], keys[1]], position_strategy="RotationStrategy", enable_regime_guard=True
+        )
+        self.assertEqual(scfg2["name"], "RotationStrategy")
+        self.assertEqual(len(spool2), 2)
+        self.assertEqual(len(warns2), 0)
+
+        # Mount v2.4.1 custom single account + multi-account group (_manage.py with relative threshold)
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "src_accounts"
+            dst = Path(tmp) / "dst_accounts"
+            (src / "alpha_group").mkdir(parents=True)
+            (src / "_ignored.py").write_text("# ignored\n", encoding="utf-8")
+            (src / "solo_acct.py").write_text("account_config = {'hour_offset': '0m'}\n", encoding="utf-8")
+            (src / "alpha_group" / "_manage.py").write_text(
+                "members = {'acct_a': 0.6, 'acct_b': 0.4}\n"
+                "rebalance_threshold = 0.2\n"
+                "rebalance_threshold_mode = 'relative'\n"
+                "max_scale = 1.5\n",
+                encoding="utf-8",
+            )
+            (src / "alpha_group" / "acct_a.py").write_text("account_config = {'hour_offset': '0m'}\n", encoding="utf-8")
+            (src / "alpha_group" / "acct_b.py").write_text("account_config = {'hour_offset': '0m'}\n", encoding="utf-8")
+
+            res = mount_custom_accounts_dir(str(src), dst)
+            self.assertEqual(res["single_accounts"], ["solo_acct"])
+            self.assertEqual(len(res["account_groups"]), 1)
+            self.assertEqual(res["account_groups"][0]["rebalance_threshold_mode"], "relative")
+            self.assertTrue((dst / "alpha_group" / "_manage.py").is_file())
+            self.assertFalse((dst / "_ignored.py").exists())
+
+    def test_phase9_v241_p2_regime_guard_plugin_and_ledger_readback(self):
+        """P2: WorkbenchRegimeGuard.py modulates leverage on crowding/reconcile_locked and ledger reads isolated CSVs."""
+        import importlib.util
+        import pandas as pd
+        from app.binance_crypto.native_v241_adapter import (
+            build_regime_guard_signal_code,
+            get_native_trading_ledger_summary,
+            publish_regime_guard_state,
+            regime_guard_state_path,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp) / "wb_data"
+            data_dir.mkdir()
+            pub = publish_regime_guard_state(data_dir, crowding_blocked=True, crowding_scale=0.3)
+            self.assertAlmostEqual(pub["recommended_leverage_scale"], 0.3, places=4)
+
+            sig_file = Path(tmp) / "WorkbenchRegimeGuard.py"
+            sig_file.write_text(build_regime_guard_signal_code(regime_guard_state_path(data_dir)), encoding="utf-8")
+            spec = importlib.util.spec_from_file_location("wb_guard_test", sig_file)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+
+            eq = pd.Series([1.0, 1.05, 1.10, 1.15])
+            lev = mod.dynamic_leverage(eq, 0)
+            self.assertAlmostEqual(float(lev.iloc[0]), 1.0, places=4)
+            self.assertAlmostEqual(float(lev.iloc[-1]), 0.3, places=4)
+
+            # Verify read-only ledger summary reads isolated runtime_dir/data CSVs
+            rt_dir = Path(tmp) / "runtime"
+            eq_dir = rt_dir / "data" / "仓位管理回测结果" / "demo"
+            ord_dir = rt_dir / "data" / "wb_active_account" / "订单记录"
+            eq_dir.mkdir(parents=True)
+            ord_dir.mkdir(parents=True)
+            (eq_dir / "资金曲线.csv").write_text(
+                "candle_begin_time,equity\n2026-12-24 00:00:00,10000\n2026-12-25 00:00:00,10425.5\n",
+                encoding="utf-8-sig",
+            )
+            (ord_dir / "order_history_202612.csv").write_text(
+                "symbol,side,amount\nBTCUSDT,buy,0.1\nETHUSDT,sell,1.5\n",
+                encoding="utf-8-sig",
+            )
+            summary = get_native_trading_ledger_summary(runtime_dir=rt_dir, data_dir=data_dir)
+            self.assertTrue(summary["isolated_data_dir_exists"])
+            self.assertAlmostEqual(summary["latest_equity"], 10425.5, places=2)
+            self.assertEqual(summary["total_orders"], 2)
+            self.assertAlmostEqual(summary["regime_guard"]["recommended_leverage_scale"], 0.3, places=4)
+
+
 if __name__ == "__main__":
     unittest.main()

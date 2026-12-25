@@ -27,6 +27,14 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .crypto_client import _load_binance_credentials
 from .multi_factor_backtest import CRYPTO_PRESETS
+from .native_v241_adapter import (
+    build_regime_guard_signal_code,
+    build_sitecustomize_code,
+    get_native_trading_ledger_summary,
+    mount_custom_accounts_dir,
+    publish_regime_guard_state,
+    regime_guard_state_path,
+)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
 FRAMEWORKS_ROOT = BACKEND_ROOT / "frameworks"
@@ -212,6 +220,12 @@ def signal_multi_params(df, param_list) -> dict:
     available_positions = _copy_pkg(primary_framework_dir / "positions", positions_dir)
     available_signals = _copy_pkg(primary_framework_dir / "signals", signals_dir)
 
+    # P2: Auto-materialize WorkbenchRegimeGuard signal plugin (zero modification to backend/frameworks/)
+    guard_path = signals_dir / "WorkbenchRegimeGuard.py"
+    guard_path.write_text(build_regime_guard_signal_code(regime_guard_state_path()), encoding="utf-8")
+    if "WorkbenchRegimeGuard" not in available_signals:
+        available_signals.append("WorkbenchRegimeGuard")
+
     return {
         "factors": sorted(available_factors),
         "sections": sorted(available_sections),
@@ -357,62 +371,56 @@ def validate_local_data_path(path_str: str, kind: str = "trading") -> Dict[str, 
     }
 
 
-def _preset_to_native_strategy_pool(
-    preset_id: str,
+def _presets_to_native_strategy_pool(
+    preset_ids: List[str],
     hold_period: str = "1H",
     leverage: float = 1.0,
     position_strategy: str = "FixedRatioStrategy",
     rotation_factor: str = "PctChange",
     rotation_param: int = 24,
-) -> tuple[str, Dict[str, Any], List[Dict[str, Any]]]:
-    """Translate a workbench preset into native position_mgmt_trading strategy_config & strategy_pool."""
-    preset = CRYPTO_PRESETS.get(preset_id)
-    if not preset:
-        return "native_default", {}, []
+    cap_ratios: Optional[List[float]] = None,
+    re_timing: Optional[Dict[str, Any]] = None,
+    enable_regime_guard: bool = False,
+) -> Tuple[str, Dict[str, Any], List[Dict[str, Any]], List[str]]:
+    """Translate 1..N workbench presets into native v2.4.1 strategy_config & strategy_pool."""
+    warnings: List[str] = []
+    valid_ids = [pid for pid in (preset_ids or []) if pid in CRYPTO_PRESETS]
+    if not valid_ids:
+        return "native_default", {}, [], warnings
 
-    direction = preset["direction"]
-    market_type = preset["market_type"]
-    is_use_spot = market_type == "spot"
-    long_cap = 0.0 if direction == "short_only" else (0.5 if direction == "long_short" else 1.0)
-    short_cap = 0.0 if direction == "long_only" else (0.5 if direction == "long_short" else 1.0)
-    sel_num = preset["select_coin_num"]
-    offsets = list(range(max(1, int(preset.get("offset_count", 1)))))
+    effective_re_timing = re_timing
+    if effective_re_timing is None and enable_regime_guard:
+        effective_re_timing = {"name": "WorkbenchRegimeGuard", "params": [0]}
 
-    f_tuples = [
-        (f["name"], bool(f.get("is_sort_asc", False)), f.get("param", 14), float(f.get("weight", 1.0)))
-        for f in preset.get("factor_list", [])
-    ]
-    pre_tuples = [
-        (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
-        for f in preset.get("filter_list", [])
-    ]
-    post_tuples = [
-        (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
-        for f in preset.get("filter_list_post", [])
-    ]
+    strategy_pool: List[Dict[str, Any]] = []
+    for pid in valid_ids:
+        preset = CRYPTO_PRESETS[pid]
+        direction = preset["direction"]
+        market_type = preset["market_type"]
+        is_use_spot = market_type == "spot"
+        long_cap = 0.0 if direction == "short_only" else (0.5 if direction == "long_short" else 1.0)
+        short_cap = 0.0 if direction == "long_only" else (0.5 if direction == "long_short" else 1.0)
+        sel_num = preset["select_coin_num"]
+        offsets = list(range(max(1, int(preset.get("offset_count", 1)))))
 
-    if position_strategy == "RotationStrategy":
-        strategy_config = {
-            "name": "RotationStrategy",
-            "hold_period": hold_period,
-            "params": {
-                "factor_list": [
-                    (rotation_factor or "PctChange", False, int(rotation_param or 24), 1),
-                ],
-            },
-        }
-    else:
-        strategy_config = {
-            "name": "FixedRatioStrategy",
-            "hold_period": hold_period,
-            "params": {"cap_ratios": [1.0]},
-        }
+        f_tuples = [
+            (f["name"], bool(f.get("is_sort_asc", False)), f.get("param", 14), float(f.get("weight", 1.0)))
+            for f in preset.get("factor_list", [])
+        ]
+        pre_tuples = [
+            (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+            for f in preset.get("filter_list", [])
+        ]
+        post_tuples = [
+            (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+            for f in preset.get("filter_list_post", [])
+        ]
 
-    strategy_pool = [
-        {
+        pool_entry: Dict[str, Any] = {
+            "name": pid,
             "strategy_list": [
                 {
-                    "strategy": preset_id,
+                    "strategy": pid,
                     "offset_list": offsets,
                     "hold_period": hold_period,
                     "is_use_spot": is_use_spot,
@@ -425,10 +433,77 @@ def _preset_to_native_strategy_pool(
                     "filter_list": pre_tuples,
                     "filter_list_post": post_tuples,
                 }
-            ]
+            ],
         }
-    ]
-    return preset_id, strategy_config, strategy_pool
+        if isinstance(effective_re_timing, dict) and effective_re_timing.get("name"):
+            pool_entry["re_timing"] = effective_re_timing
+        strategy_pool.append(pool_entry)
+
+    n_strats = len(strategy_pool)
+    eff_pos_strategy = position_strategy
+    if eff_pos_strategy == "RotationStrategy" and n_strats < 2:
+        warnings.append("RotationStrategy 需要至少 2 个子策略，已自动降级为 FixedRatioStrategy")
+        eff_pos_strategy = "FixedRatioStrategy"
+
+    if eff_pos_strategy == "RotationStrategy":
+        strategy_config: Dict[str, Any] = {
+            "name": "RotationStrategy",
+            "hold_period": hold_period,
+            "params": {
+                "factor_list": [
+                    (rotation_factor or "PctChange", False, int(rotation_param or 24), 1),
+                ],
+            },
+        }
+    else:
+        if cap_ratios and len(cap_ratios) == n_strats and sum(cap_ratios) > 0:
+            total_r = sum(float(x) for x in cap_ratios)
+            ratios = [round(float(x) / total_r, 6) for x in cap_ratios]
+        else:
+            ratios = [round(1.0 / n_strats, 6) for _ in range(n_strats)]
+        strategy_config = {
+            "name": "FixedRatioStrategy",
+            "hold_period": hold_period,
+            "params": {"cap_ratios": ratios},
+        }
+
+    combo_name = valid_ids[0] if n_strats == 1 else f"combo_{n_strats}_" + "_".join(valid_ids[:2])
+    return combo_name, strategy_config, strategy_pool, warnings
+
+
+def _preset_to_native_strategy_pool(
+    preset_id: str,
+    hold_period: str = "1H",
+    leverage: float = 1.0,
+    position_strategy: str = "FixedRatioStrategy",
+    rotation_factor: str = "PctChange",
+    rotation_param: int = 24,
+) -> tuple[str, Dict[str, Any], List[Dict[str, Any]]]:
+    """Backwards-compatible single-preset wrapper."""
+    name, scfg, spool, _ = _presets_to_native_strategy_pool(
+        [preset_id],
+        hold_period=hold_period,
+        leverage=leverage,
+        position_strategy=position_strategy,
+        rotation_factor=rotation_factor,
+        rotation_param=rotation_param,
+    )
+    return name, scfg, spool
+
+
+def is_native_live_running() -> bool:
+    """Return True iff untouched position_mgmt_trading is currently running in real LIVE ('none') mode."""
+    with _LOCK:
+        proc = _TRADING_PROC
+    if proc is None or proc.poll() is not None:
+        return False
+    if _trading_meta_path().exists():
+        try:
+            meta = json.loads(_trading_meta_path().read_text(encoding="utf-8"))
+            return str(meta.get("is_simulate") or "").strip().lower() == "none"
+        except Exception:
+            pass
+    return False
 
 
 def _trading_meta_path() -> Path:
@@ -497,8 +572,21 @@ def start_native_trading(
     position_strategy: str = "FixedRatioStrategy",
     rotation_factor: str = "PctChange",
     rotation_param: int = 24,
+    preset_ids: Optional[List[str]] = None,
+    cap_ratios: Optional[List[float]] = None,
+    hour_offset: str = "0m",
+    account_type: str = "普通账户",
+    has_spot: Optional[bool] = None,
+    is_pure_long: bool = False,
+    proxy: Optional[str] = None,
+    re_timing: Optional[Dict[str, Any]] = None,
+    enable_regime_guard: bool = True,
+    custom_accounts_dir: Optional[str] = None,
+    min_kline_num: int = 168,
+    get_kline_num: int = 999,
+    data_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Spawn the untouched ``backend/frameworks/position_mgmt_trading/startup.py`` as a managed subprocess."""
+    """Spawn untouched ``backend/frameworks/position_mgmt_trading/startup.py`` (v2.4.1) with P0+P1+P2 isolation."""
     global _TRADING_PROC
     if not POSITION_MGMT_TRADING_DIR.is_dir():
         raise ValueError("未找到原生实盘框架目录 backend/frameworks/position_mgmt_trading/")
@@ -508,17 +596,28 @@ def start_native_trading(
         raise ValueError("is_simulate 仅支持 debug（预演）/ simulate（原版模拟盘）/ none（真实实盘）")
 
     check = validate_local_data_path(realtime_data_path, kind="trading")
-    if not check["exists"]:
-        raise ValueError(check["summary"])
-    if not check["ready"]:
+    if not check["exists"] or not check["ready"]:
         raise ValueError(check["summary"])
 
     creds = _load_binance_credentials()
     if sim_mode == "none":
         if not confirm_real_trading:
             raise ValueError("启动真实实盘模式 (is_simulate='none') 必须勾选 confirm_real_trading 确认项")
-        if not creds.get("api_key") or not creds.get("api_secret"):
+        if not custom_accounts_dir and (not creds.get("api_key") or not creds.get("api_secret")):
             raise ValueError("启动真实实盘模式前，请先在「币安 API 设置」中保存您的 API Key 与 Secret")
+        # P0: Bidirectional LIVE mutual-exclusion guard (prevent dual-brain collision with auto_trader LIVE)
+        try:
+            from app.services.order_router import get_execution_status
+            from .native_v241_adapter import DEFAULT_DATA_DIR
+            ex_status = get_execution_status(data_dir or DEFAULT_DATA_DIR)
+            if str(ex_status.get("mode") or "").lower() == "live":
+                raise ValueError(
+                    "LiveConflict: 工作台 auto_trader 当前处于 LIVE 模式，禁止与 position_mgmt_trading 同时开启实盘，请先将工作台切回 paper/shadow 或使用独立子账户"
+                )
+        except ValueError:
+            raise
+        except Exception:
+            pass
 
     with _LOCK:
         if _TRADING_PROC is not None and _TRADING_PROC.poll() is None:
@@ -529,27 +628,94 @@ def start_native_trading(
     runtime_dir.mkdir(parents=True, exist_ok=True)
     accounts_dir = runtime_dir / "accounts"
     accounts_dir.mkdir(parents=True, exist_ok=True)
+    (runtime_dir / "data").mkdir(parents=True, exist_ok=True)
+    (runtime_dir / "logs").mkdir(parents=True, exist_ok=True)
 
+    # P2: Publish latest workbench risk-brain snapshot before launch
+    guard_snapshot = publish_regime_guard_state(data_dir=data_dir)
     inventory = _materialize_native_overlay_packages(runtime_dir, POSITION_MGMT_TRADING_DIR)
-    _, strat_cfg, strat_pool = _preset_to_native_strategy_pool(
-        preset_id,
-        hold_period=hold_period,
-        leverage=leverage,
-        position_strategy=position_strategy,
-        rotation_factor=rotation_factor,
-        rotation_param=rotation_param,
+
+    # P0: Write universal sitecustomize.py so EVERY child process (account_exec, statistics, group_statistics)
+    # isolates config.json / accounts / data / logs and preserves runtime_dir on PYTHONPATH!
+    (runtime_dir / "sitecustomize.py").write_text(
+        build_sitecustomize_code(runtime_dir, POSITION_MGMT_TRADING_DIR),
+        encoding="utf-8",
     )
 
-    factor_audit = audit_native_strategy_factors(strat_cfg, strat_pool, inventory)
-    if not factor_audit["all_present"]:
-        raise ValueError(
-            "策略因子完整性校验未通过，已拦截启动：" + "；".join(factor_audit["missing_items"])
+    mounted_info: Optional[Dict[str, Any]] = None
+    pool_warnings: List[str] = []
+    strat_cfg: Dict[str, Any] = {}
+    strat_pool: List[Dict[str, Any]] = []
+    factor_audit: Dict[str, Any] = {"all_present": True, "missing_items": [], "total_available_factors": len(inventory.get("factors", []))}
+    eff_presets = [p for p in (preset_ids or [preset_id]) if p]
+
+    if custom_accounts_dir:
+        # P1: Mount user's custom v2.4.1 single accounts and/or _manage.py account groups
+        mounted_info = mount_custom_accounts_dir(custom_accounts_dir, accounts_dir)
+    else:
+        combo_name, strat_cfg, strat_pool, pool_warnings = _presets_to_native_strategy_pool(
+            eff_presets,
+            hold_period=hold_period,
+            leverage=leverage,
+            position_strategy=position_strategy,
+            rotation_factor=rotation_factor,
+            rotation_param=rotation_param,
+            cap_ratios=cap_ratios,
+            re_timing=re_timing,
+            enable_regime_guard=enable_regime_guard,
         )
+        factor_audit = audit_native_strategy_factors(strat_cfg, strat_pool, inventory)
+        if not factor_audit["all_present"]:
+            raise ValueError(
+                "策略因子完整性校验未通过，已拦截启动：" + "；".join(factor_audit["missing_items"])
+            )
+
+        inferred_spot = (
+            bool(has_spot)
+            if has_spot is not None
+            else any(
+                bool(st.get("is_use_spot"))
+                for item in strat_pool
+                for st in (item.get("strategy_list") or [])
+            )
+        )
+        eff_offset = str(hour_offset or "0m").strip()
+        if not eff_offset.endswith("m"):
+            eff_offset = f"{eff_offset}m"
+        acct_cfg = {
+            "apiKey": creds.get("api_key", ""),
+            "secret": creds.get("api_secret", ""),
+            "exchange_name": exchange_name.lower(),
+            "hour_offset": eff_offset,
+            "account_type": account_type or "普通账户",
+            "is_pure_long": bool(is_pure_long),
+            "has_spot": inferred_spot,
+        }
+        # Clear stale generated accounts before writing active account
+        for old_f in accounts_dir.iterdir():
+            if old_f.is_file():
+                old_f.unlink(missing_ok=True)
+            elif old_f.is_dir():
+                shutil.rmtree(old_f, ignore_errors=True)
+        account_file = accounts_dir / "wb_active_account.py"
+        account_lines = [
+            "# Auto-generated active account profile for untouched position_mgmt_trading v2.4.1",
+            f"account_config = {acct_cfg!r}",
+            f"strategy_name = {combo_name!r}",
+            f"strategy_config = {strat_cfg!r}",
+            f"strategy_pool = {strat_pool!r}",
+            f"leverage = {float(leverage)!r}",
+            "black_list = []",
+            "white_list = []",
+            f"min_kline_num = {int(min_kline_num)}",
+            f"get_kline_num = {int(get_kline_num)}",
+        ]
+        account_file.write_text("\n".join(account_lines) + "\n", encoding="utf-8")
 
     resolved_rt_path = str(Path(realtime_data_path).expanduser())
+    eff_proxy = str(proxy if proxy is not None else (creds.get("http_proxy") or "")).strip()
+    proxy_dict = {"http": eff_proxy, "https": eff_proxy} if eff_proxy else {}
 
-    # Write native config.json in runtime_dir — untouched position_mgmt_trading/config.py natively
-    # loads config.json at line 126 BEFORE validating bmac_data_path & bmac_exginfo_path at line 275!
     runtime_cfg_json = {
         "realtime_data_path": resolved_rt_path,
         "exchange_data_paths": {exchange_name.lower(): resolved_rt_path},
@@ -559,44 +725,10 @@ def start_native_trading(
         json.dumps(runtime_cfg_json, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    acct_cfg = {
-        "apiKey": creds.get("api_key", ""),
-        "secret": creds.get("api_secret", ""),
-        "exchange_name": exchange_name.lower(),
-        "hour_offset": "0m",
-        "account_type": "普通账户",
-        "is_pure_long": False,
-        "has_spot": False,
-    }
-    account_file = accounts_dir / "wb_active_account.py"
-    account_lines = [
-        "# Auto-generated active account profile for untouched position_mgmt_trading",
-        f"account_config = {acct_cfg!r}",
-        f"strategy_name = {preset_id!r}",
-        f"strategy_config = {strat_cfg!r}",
-        f"strategy_pool = {strat_pool!r}",
-        f"leverage = {float(leverage)!r}",
-        "black_list = []",
-        "white_list = []",
-        "min_kline_num = 168",
-        "get_kline_num = 999",
-    ]
-    account_file.write_text("\n".join(account_lines) + "\n", encoding="utf-8")
-
-    # Overlay config.py patches path_kit.get_file_path('config.json') BEFORE exec_module(_orig),
-    # so untouched position_mgmt_trading/config.py natively uses resolved_rt_path & sim_mode without exit()!
     override_lines = [
         "import importlib.util as _ilu",
         "from pathlib import Path as _Path",
-        "import core.utils.path_kit as _pk",
-        f"_RUNTIME_DIR = _Path({str(runtime_dir)!r})",
-        "_orig_get_file_path = _pk.get_file_path",
-        "def _overlay_get_file_path(*paths, as_path_type=False, **kwargs):",
-        "    if paths == ('config.json',):",
-        "        p = _RUNTIME_DIR / 'config.json'",
-        "        return p if as_path_type else str(p)",
-        "    return _orig_get_file_path(*paths, as_path_type=as_path_type, **kwargs)",
-        "_pk.get_file_path = _overlay_get_file_path",
+        "import sitecustomize as _sc  # ensures path_kit & subprocess hooks are active",
         f"_orig_cfg_path = _Path({str(POSITION_MGMT_TRADING_DIR / 'config.py')!r})",
         "_spec = _ilu.spec_from_file_location('_orig_pmt_config', str(_orig_cfg_path))",
         "_orig = _ilu.module_from_spec(_spec)",
@@ -606,8 +738,11 @@ def start_native_trading(
         "        globals()[_k] = getattr(_orig, _k)",
         f"exchange_name = {exchange_name.lower()!r}",
         f"leverage = {float(leverage)!r}",
+        f"proxy = {proxy_dict!r}",
+        "if isinstance(globals().get('exchange_basic_config'), dict):",
+        "    exchange_basic_config['proxies'] = proxy",
     ]
-    if strat_cfg and strat_pool:
+    if strat_cfg and strat_pool and not custom_accounts_dir:
         override_lines.append(f"strategy_config = {strat_cfg!r}")
         override_lines.append(f"strategy_pool = {strat_pool!r}")
 
@@ -616,46 +751,22 @@ def start_native_trading(
     wrapper_code = f'''# -*- coding: utf-8 -*-
 import os
 import runpy
-import subprocess
 import sys
-from pathlib import Path as _Path
 
 _RUNTIME_DIR = {str(runtime_dir)!r}
 _FW_DIR = {str(POSITION_MGMT_TRADING_DIR)!r}
-_COMBINED_PP = os.pathsep.join([_RUNTIME_DIR, _FW_DIR])
 
 sys.path.insert(0, _FW_DIR)
 sys.path.insert(0, _RUNTIME_DIR)
 os.chdir(_FW_DIR)
 
-import core.utils.path_kit as _pk
-_orig_get_folder_path = _pk.get_folder_path
-def _overlay_get_folder_path(*paths, as_path_type=False, **kwargs):
-    if paths and paths[0] == "accounts":
-        p = _Path(_RUNTIME_DIR).joinpath(*paths)
-        return p if as_path_type else str(p)
-    return _orig_get_folder_path(*paths, as_path_type=as_path_type, **kwargs)
-_pk.get_folder_path = _overlay_get_folder_path
-
-import core.account_manager as _am
-_am.get_folder_path = _overlay_get_folder_path
-def _overlay_run_account_exec(account_path, run_time, *args):
-    env = {{**os.environ, "X3S_TRADING_ACCOUNT": str(account_path), "PYTHONPATH": _COMBINED_PP}}
-    subprocess.run(
-        [sys.executable, _pk.get_file_path("core", "account_exec.py"), f"{{int(run_time.timestamp())}}", *args],
-        check=True,
-        env=env,
-    )
-_am.run_account_exec = _overlay_run_account_exec
+import sitecustomize  # activates P0 path_kit (config.json/accounts/data/logs) + subprocess PYTHONPATH hooks
 
 print(
-    f"[Workbench] Factor & Position-Mgmt Audit OK: "
-    f"mode={sim_mode}, available_factors={factor_audit['total_available_factors']}, "
-    f"coin_factors={factor_audit['coin_factors']}, "
-    f"position_factors={factor_audit['position_factors']}",
+    f"[Workbench v35] Native v2.4.1 Adapter Ready: mode={sim_mode} | proxy={bool(eff_proxy)} | "
+    f"regime_guard_scale={guard_snapshot['recommended_leverage_scale']}",
     flush=True,
 )
-print("[Workbench] Starting native backend/frameworks/position_mgmt_trading/startup.py ...", flush=True)
 runpy.run_path({str(POSITION_MGMT_TRADING_DIR / "startup.py")!r}, run_name="__main__")
 '''
     wrapper_path = runtime_dir / "run_trading_wrapper.py"
@@ -665,12 +776,21 @@ runpy.run_path({str(POSITION_MGMT_TRADING_DIR / "startup.py")!r}, run_name="__ma
         "realtime_data_path": resolved_rt_path,
         "is_simulate": sim_mode,
         "exchange_name": exchange_name.lower(),
-        "preset_id": preset_id,
+        "preset_id": eff_presets[0] if eff_presets else preset_id,
+        "preset_ids": eff_presets,
         "hold_period": hold_period,
         "leverage": leverage,
-        "position_strategy": position_strategy,
+        "hour_offset": hour_offset,
+        "account_type": account_type,
+        "has_spot": has_spot,
+        "proxy_configured": bool(eff_proxy),
+        "position_strategy": strat_cfg.get("name", position_strategy) if strat_cfg else position_strategy,
         "rotation_factor": rotation_factor,
         "rotation_param": rotation_param,
+        "enable_regime_guard": bool(enable_regime_guard),
+        "regime_guard_scale": guard_snapshot.get("recommended_leverage_scale", 1.0),
+        "mounted_accounts": mounted_info,
+        "warnings": pool_warnings,
         "factor_audit": factor_audit,
         "started_at": _utc_now(),
     }

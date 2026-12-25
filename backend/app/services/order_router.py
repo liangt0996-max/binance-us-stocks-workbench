@@ -76,6 +76,17 @@ def set_execution_mode(data_dir: Path, mode: str) -> dict[str, Any]:
     m = str(mode or "paper").strip().lower()
     if m not in VALID_MODES:
         raise ValueError(f"不支持的执行模式: {m}，仅允许 {VALID_MODES}")
+    if m == "live":
+        try:
+            from app.binance_crypto.native_quantclass_runner import is_native_live_running
+            if is_native_live_running():
+                raise ValueError(
+                    "LiveConflict: 原生实盘框架 position_mgmt_trading 正在 LIVE 运行中，请先停止后再切换工作台到 LIVE 模式"
+                )
+        except ValueError:
+            raise
+        except Exception:
+            pass
     with connect_db(data_dir) as conn:
         _set_kv(conn, "execution_mode", m)
     record_audit_db(data_dir, kind="execution_mode", summary=f"执行模式切换为 {m.upper()}", ok=True)

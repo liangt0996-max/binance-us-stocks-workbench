@@ -828,12 +828,24 @@ export const binanceCryptoApi = {
     is_simulate: 'debug' | 'simulate' | 'none'
     exchange_name?: string
     preset_id: string
+    preset_ids?: string[]
+    cap_ratios?: number[]
     hold_period: string
     leverage: number
     confirm_real_trading?: boolean
     position_strategy?: 'FixedRatioStrategy' | 'RotationStrategy'
     rotation_factor?: string
     rotation_param?: number
+    hour_offset?: string
+    account_type?: '普通账户' | '统一账户'
+    has_spot?: boolean
+    is_pure_long?: boolean
+    proxy?: string
+    re_timing?: { name: string; params?: unknown[] }
+    enable_regime_guard?: boolean
+    custom_accounts_dir?: string
+    min_kline_num?: number
+    get_kline_num?: number
   }) =>
     fetchJson<NativeTradingStatus>('/api/binance/crypto/native/trading/start', {
       method: 'POST',
@@ -841,6 +853,24 @@ export const binanceCryptoApi = {
     }),
   stopNativeTrading: () =>
     fetchJson<NativeTradingStatus>('/api/binance/crypto/native/trading/stop', { method: 'POST' }),
+  getNativeTradingLedger: () =>
+    fetchJson<{
+      isolated_data_dir_exists: boolean
+      latest_equity: number | null
+      total_orders: number
+      equity_curves: Array<{ scope: string; name: string; latest_time: string; latest_equity: number | null; rows: number }>
+      regime_guard: null | {
+        updated_at: string
+        recommended_leverage_scale: number
+        reasons: string[]
+      }
+    }>('/api/binance/crypto/native/trading/ledger'),
+  syncNativeRegimeGuard: () =>
+    fetchJson<{
+      updated_at: string
+      recommended_leverage_scale: number
+      reasons: string[]
+    }>('/api/binance/crypto/native/trading/regime-guard/sync', { method: 'POST' }),
   getNativeBmacStatus: () =>
     fetchJson<NativeBmacStatus>('/api/binance/crypto/native/bmac/status'),
   startNativeBmac: (payload: {

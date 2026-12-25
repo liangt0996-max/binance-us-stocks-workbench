@@ -50,6 +50,31 @@ def load_daily_briefs(data_dir: Path, limit: int = 14) -> list[dict[str, Any]]:
     return []
 
 
+
+def _collect_native_quantclass_brief(data_dir: Path) -> dict[str, Any]:
+    """Best-effort read-only snapshot of untouched position_mgmt_trading v2.4.1 & regime guard."""
+    try:
+        from app.binance_crypto.native_quantclass_runner import get_native_trading_status
+        from app.binance_crypto.native_v241_adapter import (
+            get_native_trading_ledger_summary,
+            publish_regime_guard_state,
+        )
+        guard = publish_regime_guard_state(data_dir)
+        st = get_native_trading_status()
+        ledger = get_native_trading_ledger_summary(data_dir=data_dir)
+        return {
+            "framework_present": bool(st.get("framework_present")),
+            "running": bool(st.get("running")),
+            "mode": st.get("is_simulate") or "simulate",
+            "latest_equity": ledger.get("latest_equity"),
+            "total_orders": int(ledger.get("total_orders") or 0),
+            "regime_guard_scale": guard.get("recommended_leverage_scale", 1.0),
+            "regime_guard_reasons": guard.get("reasons") or [],
+        }
+    except Exception:
+        return {"framework_present": False, "running": False, "mode": "unknown", "regime_guard_scale": 1.0}
+
+
 def collect_unified_snapshot(data_dir: Path) -> dict[str, Any]:
     """Gather deterministic metrics from auto_trader, event_engine, and strategy_studio."""
     from app.services.auto_trader import build_state_summary
@@ -106,6 +131,7 @@ def collect_unified_snapshot(data_dir: Path) -> dict[str, Any]:
         "shadow_win_rate_pct": round(len(wins) / len(settled) * 100.0, 1) if settled else 0.0,
         "studio_strategies_count": len(studio.get("strategies") or []),
         "last_bias": ev.get("last_bias") or "",
+        "native_quantclass": _collect_native_quantclass_brief(data_dir),
     }
 
 
