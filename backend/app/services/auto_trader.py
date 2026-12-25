@@ -60,6 +60,8 @@ DEFAULT_PLAYBOOK: dict[str, Any] = {
     "fee_bps": 10.0,
     "max_spread_bps": 25.0,
     "poll_interval_sec": 300,
+    "allow_us_short": False,
+    "crypto_leverage": 1.5,
     "updated_at": "",
     "last_promotion_at": None,
     "promotions_this_week": 0,
@@ -179,6 +181,10 @@ def _normalize_position(raw: dict[str, Any]) -> dict[str, Any]:
     stop = float(raw.get("stop_loss") if raw.get("stop_loss") is not None else (raw.get("stop_price") or 0.0))
     tp = float(raw.get("take_profit") if raw.get("take_profit") is not None else (raw.get("take_profit_price") or 0.0))
     notional = float(raw.get("notional") or (entry * units))
+    leverage = max(1.0, float(raw.get("leverage") or 1.0))
+    margin_used = float(raw.get("margin_used") or 0.0)
+    if margin_used <= 0:
+        margin_used = round(notional / leverage, 2) if leverage > 1.0 else round(notional, 2)
     sym = str(raw.get("symbol") or "").upper()
     return {
         "id": str(raw.get("id") or f"POS_{sym or 'UNK'}"),
@@ -197,6 +203,8 @@ def _normalize_position(raw: dict[str, Any]) -> dict[str, Any]:
         "tp1_hit": bool(raw.get("tp1_hit", False)),
         "units": round(units, 6),
         "notional": round(notional, 2),
+        "margin_used": round(margin_used, 2),
+        "leverage": round(leverage, 2),
         "entry_fee": round(float(raw.get("entry_fee") or 0.0), 4),
         "funding_accrued": round(float(raw.get("funding_accrued") or 0.0), 4),
         "best_price": round(float(raw.get("best_price") or entry), 4),
@@ -243,8 +251,15 @@ def open_event_paper_position(
     fee_bps: float = 10.0,
     slippage_bps: float = 3.0,
     tp1_price: float = 0.0,
+    source: str = "event_state_machine",
+    market: str = "",
+    interval: str = "1h",
+    rule: str = "event_wave_plan",
+    expected_fill_override: float | None = None,
+    already_slipped: bool = False,
+    leverage: float = 1.0,
 ) -> tuple[dict[str, Any], bool]:
-    """Atomically record an event wave-plan position into the SQLite paper ledger with real slippage."""
+    """Atomically record a paper position into the SQLite ledger via unified OrderRouter."""
     st = load_paper_state(data_dir)
     sym = symbol.upper().strip()
     existing_orders = list(st.get("orders") or [])
@@ -256,24 +271,29 @@ def open_event_paper_position(
 
     now_ts = time.time()
     fee_rate = float(fee_bps) / 1e4
-    expected_fill = float(entry_price)
-    actual_fill = apply_entry_slippage(expected_fill, side, slippage_bps)
+    eff_market = str(market or _infer_market(sym)).lower()
+    eff_leverage = max(1.0, min(1.5, float(leverage or 1.0))) if eff_market == "crypto" else 1.0
+    expected_fill = float(expected_fill_override) if expected_fill_override else float(entry_price)
+    actual_fill = float(entry_price) if already_slipped else apply_entry_slippage(expected_fill, side, slippage_bps)
 
     cash = float(st.get("cash") or 0.0)
     raw_notional = float(units) * actual_fill
-    capped_notional = min(raw_notional, max(0.0, cash * 0.95)) if cash > 0 else raw_notional
+    max_affordable_notional = max(0.0, cash * 0.95 * eff_leverage) if cash > 0 else raw_notional
+    capped_notional = min(raw_notional, max_affordable_notional)
     final_units = (capped_notional / actual_fill) if actual_fill > 0 else float(units)
+    margin_used = round(capped_notional / eff_leverage, 2)
     entry_fee = capped_notional * fee_rate
-    st["cash"] = round(max(0.0, cash - capped_notional - entry_fee), 2)
+    st["cash"] = round(max(0.0, cash - margin_used - entry_fee), 2)
 
+    id_prefix = "AT" if source == "auto_trader" else "EVP"
     entry = _normalize_position({
-        "id": f"EVP_{int(now_ts)}_{sym}",
-        "source": "event_state_machine",
+        "id": f"{id_prefix}_{int(now_ts)}_{sym}",
+        "source": source,
         "plan_id": plan_id,
         "symbol": sym,
-        "market": _infer_market(sym),
-        "interval": "1h",
-        "rule": "event_wave_plan",
+        "market": eff_market,
+        "interval": interval,
+        "rule": rule,
         "side": side,
         "entry_price": actual_fill,
         "expected_fill": expected_fill,
@@ -288,6 +308,8 @@ def open_event_paper_position(
         "tp1_hit": False,
         "units": final_units,
         "notional": capped_notional,
+        "margin_used": margin_used,
+        "leverage": eff_leverage,
         "entry_fee": entry_fee,
         "funding_accrued": 0.0,
         "best_price": actual_fill,
@@ -513,7 +535,10 @@ def run_auto_paper_tick(
             fee_bps=friction.fee_bps,
         )
         if partial is not None:
-            st["cash"] = round(float(st["cash"]) + partial["close_notional"] + partial["net_pnl"], 2)
+            orig_margin = float(p.get("margin_used") or (partial["close_notional"] + float(p.get("notional") or 0.0)))
+            close_margin = round(orig_margin * 0.5, 2)
+            p["margin_used"] = round(max(0.0, orig_margin - close_margin), 2)
+            st["cash"] = round(float(st["cash"]) + close_margin + partial["net_pnl"], 2)
             closed_list = list(st.get("closed_trades") or [])
             closed_list.insert(
                 0,
@@ -578,7 +603,8 @@ def run_auto_paper_tick(
             total_costs = float(p.get("entry_fee", 0.0)) + exit_fee + funding_cost
             net_pnl = gross_pnl - exit_fee - funding_cost
 
-            st["cash"] = round(float(st["cash"]) + float(p["notional"]) + net_pnl, 2)
+            released_margin = float(p.get("margin_used") or p["notional"])
+            st["cash"] = round(float(st["cash"]) + released_margin + net_pnl, 2)
             autopsy = evaluate_trade_autopsy(
                 side=p["side"],
                 expected_fill=float(p.get("expected_fill") or p["entry_price"]),
@@ -641,6 +667,8 @@ def run_auto_paper_tick(
         from app.services.workbench_db import connect_db, _get_kv
 
         side = "long" if target_sig == 1 else "short"
+        pos_market = _infer_market(tick_sym, str(pb.get("market") or "crypto"))
+        us_short_blocked = (pos_market == "us") and (side == "short") and (not bool(pb.get("allow_us_short", False)))
         regime_info = get_active_regime_bias(data_dir, tick_sym)
         regime_dir = int(regime_info.get("direction") or 0)
         regime_conflict = (regime_dir != 0) and (regime_dir != target_sig)
@@ -680,69 +708,94 @@ def run_auto_paper_tick(
             mark_prices=all_marks,
         )
 
-        overall_ok = bool(pre.allowed and port_gate["allowed"] and len(tripped) == 0 and (not regime_conflict) and (not reconcile_locked))
+        overall_ok = bool(
+            pre.allowed
+            and port_gate["allowed"]
+            and len(tripped) == 0
+            and (not regime_conflict)
+            and (not reconcile_locked)
+            and (not us_short_blocked)
+        )
         risk_verdict = {
             "overall_allowed": overall_ok,
             "pre_trade": pre.to_dict(),
             "portfolio_gate": port_gate,
             "regime_gate": {**regime_info, "conflict": regime_conflict},
             "reconcile_locked": reconcile_locked,
+            "us_short_blocked": us_short_blocked,
             "telemetry": telemetry,
             "tripped_count": len(tripped),
         }
         if overall_ok and pre.recommended_units > 0:
-            notional = min(pre.recommended_notional, float(st["cash"]) * 0.95)
+            from app.services.order_router import route_order
+
+            eff_leverage = max(1.0, min(1.5, float(pb.get("crypto_leverage") or 1.5))) if pos_market == "crypto" else 1.0
+            notional = min(pre.recommended_notional, float(st["cash"]) * 0.95 * eff_leverage)
             units = notional / actual_entry
-            entry_fee = notional * fee_rate
-            st["cash"] = round(float(st["cash"]) - notional - entry_fee, 2)
-            new_pos = _normalize_position({
-                "id": f"AT_{int(now_ts)}_{tick_sym}",
-                "source": "auto_trader",
-                "symbol": tick_sym,
-                "market": _infer_market(tick_sym, str(pb.get("market") or "crypto")),
-                "interval": pb["interval"],
-                "rule": pb["champion_rule"],
-                "side": side,
-                "entry_price": round(actual_entry, 4),
-                "expected_fill": round(last_close, 4),
-                "stop_loss": round(stop_loss, 4),
-                "take_profit": 0.0,
-                "units": round(units, 6),
-                "notional": round(notional, 2),
-                "entry_fee": round(entry_fee, 4),
-                "funding_accrued": 0.0,
-                "best_price": round(actual_entry, 4),
-                "worst_price": round(actual_entry, 4),
-                "last_mark_price": round(last_close, 4),
-                "opened_at": _utc_iso(),
-            })
-            st["positions"].append(new_pos)
-            st["orders"].insert(
-                0,
-                {
-                    **new_pos,
-                    "requested_price": round(last_close, 4),
-                    "fee_usd": round(entry_fee, 4),
-                    "slippage_bps": slip_bps,
-                    "status": "filled",
-                    "created_at": new_pos["opened_at"],
-                },
+            # Persist any exit/funding state before routing through single OrderRouter gateway
+            _sync_positions_container(st)
+            save_full_paper_state_db(
+                data_dir,
+                st,
+                snapshot_source="pre_route",
+                open_risk_usd=mtm["open_risk_usd"],
+                open_risk_pct=mtm["open_risk_pct"],
             )
-            st["orders"] = st["orders"][:200]
-            action = "OPENED_SHORT" if side == "short" else "OPENED_LONG"
-            note = (
-                f"硬风控放行 · 开{'空' if side == 'short' else '多'} {pb['symbol']} {units:.4f} @ {actual_entry:.2f} "
-                f"(止损 {stop_loss:.2f}, 滑点 {slip_bps:.1f}bps, 组合风险 {port_gate['projected_risk_pct']:.2f}%)"
+            routed = route_order(
+                data_dir,
+                symbol=tick_sym,
+                market=pos_market,
+                side=side,
+                entry_price=round(actual_entry, 4),
+                expected_fill=round(last_close, 4),
+                already_slipped=True,
+                stop_loss=round(stop_loss, 4),
+                take_profit=0.0,
+                units=round(units, 6),
+                source="auto_trader",
+                interval=pb["interval"],
+                rule=pb["champion_rule"],
+                fee_bps=float(friction.fee_bps),
+                slippage_bps=slip_bps,
+                leverage=eff_leverage,
+                confirm_live=bool(pb.get("confirm_live", False)),
+                note=(
+                    f"硬风控放行 · 开{'空' if side == 'short' else '多'} {tick_sym} {units:.4f} @ {actual_entry:.2f} "
+                    f"(止损 {stop_loss:.2f}, 滑点 {slip_bps:.1f}bps, 杠杆 {eff_leverage:.1f}x, 组合风险 {port_gate['projected_risk_pct']:.2f}%)"
+                ),
             )
+            risk_verdict["router"] = {"ok": routed.get("ok"), "mode": routed.get("mode"), "reason": routed.get("reason")}
+            if routed.get("ok"):
+                r_mode = str(routed.get("mode") or "paper")
+                if r_mode == "paper":
+                    st = load_paper_state(data_dir)
+                    action = "OPENED_SHORT" if side == "short" else "OPENED_LONG"
+                    note = (
+                        f"硬风控放行 · 开{'空' if side == 'short' else '多'} {tick_sym} {units:.4f} @ {actual_entry:.2f} "
+                        f"(止损 {stop_loss:.2f}, 滑点 {slip_bps:.1f}bps, 组合风险 {port_gate['projected_risk_pct']:.2f}%)"
+                    )
+                elif r_mode == "shadow":
+                    action = "SHADOW_SIGNAL"
+                    note = f"SHADOW 模式仅记录信号 · {side} {tick_sym} @ {actual_entry:.2f}（不扣减模拟资金）"
+                else:
+                    action = "OPENED_LIVE"
+                    note = f"LIVE Bracket 已提交 · {side} {tick_sym} {units:.4f} @ {actual_entry:.2f} (SL {stop_loss:.2f})"
+            else:
+                action = "BLOCKED_BY_ROUTER"
+                note = f"执行网关拦截开仓：{routed.get('reason') or 'router_rejected'}"
         else:
             action = "BLOCKED_BY_RISK_GATE"
             reason = (
                 "ReconcileLocked: 持仓对账锁定，禁止开新仓"
                 if reconcile_locked
                 else (
-                    f"RegimeConflict: 逆事件主线方向拦截（{regime_info.get('label')}）"
-                    if regime_conflict
-                    else (pre.reason or port_gate.get("reason") or "触发硬熔断开关")
+                    "UsEquityShortBlocked: 美股现货/代币化标的默认禁止裸空（需在剧本显式开启融券）"
+                    if us_short_blocked
+                    else (
+                        f"RegimeConflict: 逆事件主线方向拦截（{regime_info.get('label')}）"
+                        if regime_conflict
+                        else (pre.reason or port_gate.get("reason") or "触发硬熔断开关")
+                    )
                 )
             )
             note = f"硬风控拦截开仓：{reason}"

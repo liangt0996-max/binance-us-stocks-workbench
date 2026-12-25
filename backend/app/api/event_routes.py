@@ -507,6 +507,10 @@ def equity_audit_execution_status() -> dict[str, Any]:
     return {
         **exec_st,
         "playbook_symbols": syms,
+        "playbook_auto_enabled": bool(pb.get("enabled", False)),
+        "poll_interval_sec": int(pb.get("poll_interval_sec") or 300),
+        "allow_us_short": bool(pb.get("allow_us_short", False)),
+        "crypto_leverage": float(pb.get("crypto_leverage") or 1.5),
         "active_regimes": list_active_regime_biases(d, syms),
     }
 

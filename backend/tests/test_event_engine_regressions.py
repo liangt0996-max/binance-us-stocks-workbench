@@ -929,5 +929,87 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertIn("RegimeConflict", by_sym["BTCUSDT"]["note"])
             self.assertEqual(by_sym["NVDA"]["action"], "OPENED_LONG")
 
+
+    def test_phase6_auto_trader_routes_through_order_router_and_crypto_margin(self) -> None:
+        """Phase 6: auto_trader obeys OrderRouter shadow mode, opens via router in paper mode with 1.5x crypto margin."""
+        from app.services.auto_trader import load_paper_state, run_auto_paper_tick, save_playbook
+        from app.services.order_router import set_execution_mode
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            save_playbook(d, {"symbol": "BTCUSDT", "symbols": ["BTCUSDT"], "market": "crypto", "champion_rule": "trend50", "crypto_leverage": 1.5})
+            now = int(time.time())
+            bars = []
+            px = 80000.0
+            for i in range(90):
+                px = px * (1.004 if i >= 50 else 1.0002)
+                bars.append({"time": now - (90 - i) * 3600, "open": px * 0.999, "high": px * 1.006, "low": px * 0.994, "close": px, "volume": 5000.0})
+
+            # 1) SHADOW mode: auto_trader routes through OrderRouter -> SHADOW_SIGNAL, zero cash mutation
+            set_execution_mode(d, "shadow")
+            res_shd = run_auto_paper_tick(d, bars, symbol="BTCUSDT")
+            self.assertEqual(res_shd["action"], "SHADOW_SIGNAL")
+            st_shd = load_paper_state(d)
+            self.assertEqual(len(st_shd["positions"]), 0)
+            self.assertEqual(st_shd["cash"], 100000.0)
+
+            # 2) PAPER mode: auto_trader opens via OrderRouter with 1.5x crypto margin accounting
+            set_execution_mode(d, "paper")
+            res_pap = run_auto_paper_tick(d, bars, symbol="BTCUSDT")
+            self.assertEqual(res_pap["action"], "OPENED_LONG")
+            self.assertIn("BTCUSDT", res_pap["note"])
+            st_pap = load_paper_state(d)
+            self.assertEqual(len(st_pap["positions"]), 1)
+            pos = st_pap["positions"][0]
+            self.assertEqual(pos["leverage"], 1.5)
+            self.assertAlmostEqual(pos["margin_used"], round(pos["notional"] / 1.5, 2), delta=0.05)
+            # Equity conservation: cash + margin_used + entry_fee ~= 100000
+            self.assertAlmostEqual(st_pap["cash"] + pos["margin_used"] + pos["entry_fee"], 100000.0, delta=1.0)
+
+    def test_phase6_us_equity_short_blocked_by_default(self) -> None:
+        """Phase 6: Bidirectional short signal on US equity is blocked unless allow_us_short=True."""
+        from app.services.auto_trader import run_auto_paper_tick, save_playbook
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            save_playbook(d, {"symbol": "NVDA", "symbols": ["NVDA"], "market": "us", "champion_rule": "donchian_20_10_bi", "allow_us_short": False})
+            now = int(time.time())
+            bars = []
+            px = 140.0
+            for i in range(90):
+                px = px * (0.992 if i >= 55 else 1.0005)
+                bars.append({"time": now - (90 - i) * 3600, "open": px * 1.001, "high": px * 1.005, "low": px * 0.993, "close": px, "volume": 20000.0})
+
+            res = run_auto_paper_tick(d, bars, symbol="NVDA")
+            self.assertEqual(res["action"], "BLOCKED_BY_RISK_GATE")
+            self.assertIn("UsEquityShortBlocked", res["note"])
+
+    def test_phase6_live_reconcile_fail_closed_and_bg_heartbeat(self) -> None:
+        """Phase 6: LIVE reconcile auto-fetches and fails closed on error; bg_heartbeat persists in execution status."""
+        from app.services.order_router import (
+            get_execution_status,
+            reconcile_positions,
+            record_bg_heartbeat,
+            set_execution_mode,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            set_execution_mode(d, "live")
+            rec = reconcile_positions(
+                d,
+                exchange_fetcher=lambda: (False, [], "BinanceCredentialsNotConfigured"),
+            )
+            self.assertFalse(rec["ok"])
+            self.assertTrue(rec["locked"])
+            self.assertEqual(rec["mismatches"][0]["kind"], "exchange_fetch_failed")
+
+            hb = record_bg_heartbeat(d, running=True, last_tick_at="2026-12-25T10:00:00Z", tick_count=7, interval_sec=300)
+            self.assertTrue(hb["running"])
+            st = get_execution_status(d)
+            self.assertTrue(st["reconcile_locked"])
+            self.assertEqual(st["bg_heartbeat"]["tick_count"], 7)
+
+
 if __name__ == "__main__":
     unittest.main()

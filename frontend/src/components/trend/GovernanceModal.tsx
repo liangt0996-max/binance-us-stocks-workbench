@@ -299,6 +299,20 @@ export function GovernanceModal({
   const [researchLoading, setResearchLoading] = useState(false)
   const [modeAMsg, setModeAMsg] = useState<string | null>(null)
   const [modeAErr, setModeAErr] = useState<string | null>(null)
+  const [execStatus, setExecStatus] = useState<{
+    mode: string
+    reconcile_locked: boolean
+    last_reconcile?: { note?: string; checked_at?: string; mismatches?: Array<Record<string, unknown>> } | null
+    bg_heartbeat?: { running: boolean; last_tick_at?: string | null; last_error?: string | null; tick_count: number; interval_sec: number }
+    playbook_auto_enabled?: boolean
+    allow_us_short?: boolean
+    crypto_leverage?: number
+  } | null>(null)
+  const [ledgerData, setLedgerData] = useState<{
+    portfolio?: { open_risk_pct?: number; gross_leverage?: number; unrealized_pnl?: number }
+    trade_stats?: { count?: number; win_rate_pct?: number; total_fee_usd?: number; total_funding_usd?: number; avg_slippage_bps?: number; total_net_pnl?: number }
+  } | null>(null)
+  const [gatewayBusy, setGatewayBusy] = useState(false)
 
   useEffect(() => {
     if (!open) return
@@ -392,10 +406,71 @@ export function GovernanceModal({
         setPbAtrMult(String(data.playbook.stop_atr_mult))
         setPbEnabled(Boolean(data.playbook.enabled))
       }
+      const [execResp, ledgerResp] = await Promise.all([
+        fetch('/api/equity-audit/execution/status').catch(() => null),
+        fetch('/api/equity-audit/workbench/ledger').catch(() => null),
+      ])
+      if (execResp && execResp.ok) {
+        setExecStatus(await execResp.json())
+      }
+      if (ledgerResp && ledgerResp.ok) {
+        setLedgerData(await ledgerResp.json())
+      }
     } finally {
       setAutoLoading(false)
     }
   }, [])
+
+  const switchExecutionMode = useCallback(async (nextMode: 'shadow' | 'paper' | 'live') => {
+    if (nextMode === 'live') {
+      const ok = window.confirm('确认切换为 LIVE 实盘网关？实盘开仓仍需 confirm_live=True、服务端止损及对账通过。')
+      if (!ok) return
+    }
+    setGatewayBusy(true)
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/execution/mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: nextMode }),
+      })
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => null)
+        throw new Error(errJson?.detail || `HTTP ${resp.status}`)
+      }
+      setModeAMsg(`执行网关已切换为 ${nextMode.toUpperCase()} 模式`)
+      await loadAutoStatus()
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '切换执行模式失败')
+    } finally {
+      setGatewayBusy(false)
+    }
+  }, [loadAutoStatus])
+
+  const triggerReconcile = useCallback(async (forceUnlock: boolean) => {
+    setGatewayBusy(true)
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/execution/reconcile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force_unlock: forceUnlock }),
+      })
+      if (!resp.ok) {
+        const errJson = await resp.json().catch(() => null)
+        throw new Error(errJson?.detail || `HTTP ${resp.status}`)
+      }
+      const data = await resp.json()
+      setModeAMsg(data.note || (forceUnlock ? '已解除对账锁' : '对账完成'))
+      await loadAutoStatus()
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '持仓对账失败')
+    } finally {
+      setGatewayBusy(false)
+    }
+  }, [loadAutoStatus])
 
   const savePlaybook = useCallback(async () => {
     setModeAErr(null)
@@ -1136,6 +1211,122 @@ export function GovernanceModal({
                     </div>
                   )}
                 </div>
+              </div>
+
+              {/* Phase 6: Compact Execution Gateway & Unified SQLite Ledger Strip */}
+              <div className="rounded-lg border border-border bg-base/40 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-foreground">统一执行网关</span>
+                    <div className="inline-flex rounded border border-border bg-surface p-0.5">
+                      {(['shadow', 'paper', 'live'] as const).map(m => {
+                        const active = (execStatus?.mode || 'paper') === m
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={gatewayBusy}
+                            onClick={() => switchExecutionMode(m)}
+                            className={cn(
+                              'rounded px-2 py-0.5 font-mono text-[10.5px] uppercase transition-colors',
+                              active
+                                ? m === 'live'
+                                  ? 'bg-rose-500/25 font-semibold text-rose-300'
+                                  : m === 'shadow'
+                                    ? 'bg-sky-500/25 font-semibold text-sky-300'
+                                    : 'bg-emerald-500/25 font-semibold text-emerald-300'
+                                : 'text-muted hover:text-foreground',
+                            )}
+                          >
+                            {m}
+                          </button>
+                        )
+                      })}
+                    </div>
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[10.5px] font-medium',
+                        execStatus?.reconcile_locked
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-emerald-500/15 text-emerald-300',
+                      )}
+                    >
+                      {execStatus?.reconcile_locked ? '对账漂移·已锁单' : '对账正常'}
+                    </span>
+                    <span
+                      className={cn(
+                        'rounded px-1.5 py-0.5 text-[10.5px]',
+                        execStatus?.bg_heartbeat?.running
+                          ? 'bg-emerald-500/15 text-emerald-300'
+                          : 'bg-surface text-muted',
+                      )}
+                    >
+                      {execStatus?.bg_heartbeat?.running
+                        ? `服务端心跳运行中 (${execStatus.bg_heartbeat.tick_count}次)`
+                        : '服务端心跳待机'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={gatewayBusy}
+                      onClick={() => triggerReconcile(false)}
+                      className="rounded border border-border bg-surface px-2 py-1 text-[10.5px] text-secondary hover:text-foreground"
+                    >
+                      立即对账
+                    </button>
+                    {execStatus?.reconcile_locked && (
+                      <button
+                        type="button"
+                        disabled={gatewayBusy}
+                        onClick={() => triggerReconcile(true)}
+                        className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-1 text-[10.5px] text-rose-300 hover:bg-rose-500/25"
+                      >
+                        人工解锁
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {ledgerData && (
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border/60 pt-2 font-mono text-[10.5px] text-muted">
+                    <span>
+                      敞口风险{' '}
+                      <strong className="text-foreground">
+                        {Number(ledgerData.portfolio?.open_risk_pct ?? 0).toFixed(2)}%
+                      </strong>
+                    </span>
+                    <span>
+                      名义杠杆{' '}
+                      <strong className="text-foreground">
+                        {Number(ledgerData.portfolio?.gross_leverage ?? 0).toFixed(2)}x
+                      </strong>
+                    </span>
+                    <span>
+                      已平仓{' '}
+                      <strong className="text-foreground">
+                        {ledgerData.trade_stats?.count ?? 0} 笔
+                      </strong>
+                    </span>
+                    <span>
+                      累计手续费{' '}
+                      <strong className="text-foreground">
+                        ${Number(ledgerData.trade_stats?.total_fee_usd ?? 0).toFixed(2)}
+                      </strong>
+                    </span>
+                    <span>
+                      累计资金费{' '}
+                      <strong className="text-foreground">
+                        ${Number(ledgerData.trade_stats?.total_funding_usd ?? 0).toFixed(2)}
+                      </strong>
+                    </span>
+                    <span>
+                      均滑点{' '}
+                      <strong className="text-foreground">
+                        {Number(ledgerData.trade_stats?.avg_slippage_bps ?? 0).toFixed(1)} bps
+                      </strong>
+                    </span>
+                  </div>
+                )}
               </div>
 
               {/* Playbook Editor */}

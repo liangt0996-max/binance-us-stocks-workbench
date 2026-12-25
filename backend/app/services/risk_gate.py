@@ -81,6 +81,9 @@ def compute_portfolio_mtm(
         entry = float(p.get("entry_price") or 0.0)
         units = float(p.get("units") or 0.0)
         notional = float(p.get("notional") or (entry * units))
+        margin_used = float(p.get("margin_used") or 0.0)
+        if margin_used <= 0:
+            margin_used = notional
         sl = float(p.get("stop_loss") or 0.0)
         funding = float(p.get("funding_accrued") or 0.0)
         is_short = str(p.get("side") or "long").lower() == "short"
@@ -89,7 +92,7 @@ def compute_portfolio_mtm(
         mark = marks.get(sym) or float(p.get("last_mark_price") or 0.0) or entry
         unrealized = (mark - entry) * units * sign - funding
         total_unrealized += unrealized
-        total_mtm += notional + unrealized
+        total_mtm += margin_used + unrealized
 
         cur_notional = abs(mark * units) if mark > 0 and units > 0 else abs(notional)
         gross_notional += cur_notional

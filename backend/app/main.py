@@ -593,14 +593,92 @@ async def lifespan(app: FastAPI):
                 logger.warning("event scheduler tick error: %s", _exc)
             await _ev_asyncio.sleep(60.0)
 
+    _auto_tick_lock = _ev_asyncio.Lock()
+
+    async def _auto_trader_bg() -> None:
+        from app.api.equity_audit import _safe_fetch_bars_for_event
+        from app.services.auto_trader import load_playbook, run_multi_symbol_paper_tick
+        from app.services.order_router import record_bg_heartbeat
+
+        data_dir = Path(settings.data_dir)
+        bg_ticks = 0
+        await _ev_asyncio.sleep(20.0)
+        while True:
+            sleep_sec = 60.0
+            try:
+                pb = load_playbook(data_dir)
+                interval_sec = max(30, int(pb.get("poll_interval_sec") or 300))
+                if bool(pb.get("enabled", False)):
+                    sleep_sec = float(interval_sec)
+                    if not _auto_tick_lock.locked():
+                        async with _auto_tick_lock:
+                            syms = list(pb.get("symbols") or [pb.get("symbol", "BTCUSDT")])
+                            iv = str(pb.get("interval") or "1h")
+                            bars_by_sym: dict[str, list[dict]] = {}
+                            for s in syms:
+                                sym_u = str(s).upper().strip()
+                                if not sym_u:
+                                    continue
+                                mkt = "crypto" if sym_u.endswith(("USDT", "USDC", "BUSD")) else "us"
+                                bars = await _ev_asyncio.to_thread(_safe_fetch_bars_for_event, sym_u, mkt, iv, 120)
+                                if bars:
+                                    bars_by_sym[sym_u] = bars
+                            if bars_by_sym:
+                                res = await _ev_asyncio.to_thread(
+                                    run_multi_symbol_paper_tick, data_dir, bars_by_sym
+                                )
+                                bg_ticks += 1
+                                record_bg_heartbeat(
+                                    data_dir,
+                                    running=True,
+                                    last_tick_at=res.get("ran_at"),
+                                    last_error=None,
+                                    tick_count=bg_ticks,
+                                    interval_sec=interval_sec,
+                                )
+                            else:
+                                record_bg_heartbeat(
+                                    data_dir,
+                                    running=True,
+                                    last_error="NoBarsFetched",
+                                    tick_count=bg_ticks,
+                                    interval_sec=interval_sec,
+                                )
+                else:
+                    record_bg_heartbeat(
+                        data_dir,
+                        running=False,
+                        last_error=None,
+                        tick_count=bg_ticks,
+                        interval_sec=interval_sec,
+                    )
+                    sleep_sec = 30.0
+            except Exception as _exc:
+                logger.warning("auto trader bg tick error: %s", _exc)
+                try:
+                    record_bg_heartbeat(
+                        data_dir,
+                        running=True,
+                        last_error=str(_exc)[:200],
+                        tick_count=bg_ticks,
+                        interval_sec=int(sleep_sec),
+                    )
+                except Exception:
+                    pass
+            await _ev_asyncio.sleep(sleep_sec)
+
     event_scheduler_task = None
+    auto_trader_task = None
     try:
         async with _application_lifespan(app):
             event_scheduler_task = _ev_asyncio.create_task(_event_scheduler_bg())
+            auto_trader_task = _ev_asyncio.create_task(_auto_trader_bg())
             yield
     finally:
         if event_scheduler_task is not None:
             event_scheduler_task.cancel()
+        if auto_trader_task is not None:
+            auto_trader_task.cancel()
         # 用 lock.acquired 而非启动时的 flag: 强制释放接管后同样要在退出时释放
         if mining_process_lock.acquired:
             mining_process_lock.release()

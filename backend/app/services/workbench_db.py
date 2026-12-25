@@ -253,6 +253,8 @@ def load_paper_state_db(data_dir: Path, default_state: dict[str, Any]) -> dict[s
                 "note": meta.get("note", ""),
                 "tp1_price": float(meta.get("tp1_price") or 0.0),
                 "tp1_hit": bool(meta.get("tp1_hit", False)),
+                "margin_used": float(meta.get("margin_used") or r["notional"] or 0.0),
+                "leverage": float(meta.get("leverage") or 1.0),
             })
 
         ord_rows = conn.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 200").fetchall()
@@ -348,6 +350,8 @@ def save_full_paper_state_db(
                     "note": str(p.get("note") or ""),
                     "tp1_price": float(p.get("tp1_price") or 0.0),
                     "tp1_hit": bool(p.get("tp1_hit", False)),
+                    "margin_used": float(p.get("margin_used") or p.get("notional") or 0.0),
+                    "leverage": float(p.get("leverage") or 1.0),
                 }
                 conn.execute(
                     """
