@@ -1005,6 +1005,10 @@ class PlaybookPatchRequest(BaseModel):
     stop_atr_mult: float | None = Field(default=None, ge=0.8, le=6.0)
     fee_bps: float | None = Field(default=None, ge=0.0, le=100.0)
     poll_interval_sec: int | None = Field(default=None, ge=30, le=3600)
+    symbols: list[str] | None = None
+    allow_us_short: bool | None = None
+    crypto_leverage: float | None = Field(default=None, ge=1.0, le=1.5)
+    enforce_friction_gate: bool | None = None
 
 
 class NightResearchRunRequest(BaseModel):
@@ -1046,18 +1050,11 @@ async def _auto_trade_bg_loop() -> None:
 
 
 def _sync_bg_loop(enabled: bool) -> None:
+    """Phase 8: Deprecated legacy single-symbol loop — unified `_auto_trader_bg` in main.py owns background ticks."""
     global _AUTO_TRADE_TASK
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    if enabled:
-        if _AUTO_TRADE_TASK is None or _AUTO_TRADE_TASK.done():
-            _AUTO_TRADE_TASK = loop.create_task(_auto_trade_bg_loop())
-    else:
-        if _AUTO_TRADE_TASK is not None and not _AUTO_TRADE_TASK.done():
-            _AUTO_TRADE_TASK.cancel()
-        _AUTO_TRADE_TASK = None
+    if _AUTO_TRADE_TASK is not None and not _AUTO_TRADE_TASK.done():
+        _AUTO_TRADE_TASK.cancel()
+    _AUTO_TRADE_TASK = None
 
 
 @router.get("/auto-trade/status")

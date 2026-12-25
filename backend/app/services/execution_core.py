@@ -424,6 +424,10 @@ def run_unified_backtest(
                     part_entry_fee = round(pos["entry_fee"] * 0.5, 4)
                     pos["entry_fee"] = round(pos["entry_fee"] - part_entry_fee, 4)
                     part_net_pnl = round(part["net_pnl"] - part_funding, 2)
+                    orig_units = float(pos["units"]) + float(part["close_units"])
+                    orig_stop_dist = abs(float(part["exit_price"]) - float(pos["entry_price"])) / 1.5
+                    orig_risk_usd = max(orig_units * orig_stop_dist, 1e-6)
+                    part_pnl_r = round(part_net_pnl / orig_risk_usd, 2)
                     entry_slip_bps = round(
                         ((pos["entry_price"] - pos["expected_fill"]) / max(pos["expected_fill"], 1e-9))
                         * (1.0 if pos["side"] == "long" else -1.0)
@@ -448,7 +452,7 @@ def run_unified_backtest(
                         "slippage_bps": entry_slip_bps,
                         "mae_r": 0.0,
                         "mfe_r": 1.5,
-                        "pnl_r": 1.5,
+                        "pnl_r": part_pnl_r,
                         "costs": round(part_entry_fee + part["exit_fee"] + part_funding, 4),
                         "diagnosis": "1.5R半仓锁利+保本移损",
                     })

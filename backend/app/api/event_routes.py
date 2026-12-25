@@ -549,7 +549,7 @@ def equity_audit_auto_trader_multi_tick(req: MultiTickRequest) -> dict[str, Any]
     for sym in syms[:10]:
         mkt = "crypto" if sym.endswith(("USDT", "USDC")) else "us"
         bars_by_sym[sym] = _safe_fetch_bars_for_event(sym, mkt, req.interval, req.limit)
-    return run_multi_symbol_paper_tick(d, bars_by_sym)
+    return run_multi_symbol_paper_tick(d, bars_by_sym, fetch_live_funding=True)
 
 
 class AblationRequest(BaseModel):

@@ -709,7 +709,7 @@ def run_walk_forward_ablation(
     def _summarize(arm_id: str, label: str, r: dict[str, Any]) -> dict[str, Any]:
         stats = r.get("oos_stats") or {}
         folds_list = r.get("folds") or []
-        max_dd = max((float(f.get("max_drawdown_pct") or 0.0) for f in folds_list), default=0.0)
+        max_dd = max((float(f.get("max_dd_pct") if f.get("max_dd_pct") is not None else (f.get("max_drawdown_pct") or 0.0)) for f in folds_list), default=0.0)
         return {
             "arm": arm_id,
             "label": label,
@@ -718,7 +718,7 @@ def run_walk_forward_ablation(
             "oos_max_dd_pct": round(max_dd, 2),
             "expectancy_r": round(float(stats.get("expectancy_r") or 0.0), 3),
             "win_rate_pct": round(float(stats.get("win_rate_pct") or 0.0), 1),
-            "trade_count": int(stats.get("count") or 0),
+            "trade_count": int(stats.get("trade_count") if stats.get("trade_count") is not None else (stats.get("count") or 0)),
             "positive_folds": int(r.get("positive_folds") or 0),
             "total_folds": int(r.get("total_folds") or folds),
         }
@@ -737,7 +737,21 @@ def run_walk_forward_ablation(
     tp1_helped = (d_tp1_ret >= 0 and d_tp1_dd <= 0.5) or (d_tp1_dd <= -1.0 and d_tp1_ret >= -0.5)
     regime_helped = (d_reg_ret >= 0 and d_reg_dd <= 0.5) or (d_reg_dd <= -1.0 and d_reg_ret >= -0.5)
 
-    best_arm = max(rows, key=lambda x: (x["expectancy_r"], x["oos_return_pct"], -x["oos_max_dd_pct"]))
+    viable_rows = [x for x in rows if x["oos_return_pct"] > 0.0 and x["expectancy_r"] > 0.0]
+    if viable_rows:
+        best_arm = max(viable_rows, key=lambda x: (x["expectancy_r"], x["oos_return_pct"], -x["oos_max_dd_pct"]))
+        best_arm_id = best_arm["arm"]
+        rec_text = (
+            f"OOS 最优配置：{best_arm['label']}（收益 {best_arm['oos_return_pct']:+.2f}%, "
+            f"最大回撤 {best_arm['oos_max_dd_pct']:.2f}%, 期望 {best_arm['expectancy_r']:+.3f}R）；"
+            f"1.5R半仓跟踪 {'有效' if tp1_helped else '未产生正增量'}，Regime门控 {'有效' if regime_helped else '未产生正增量'}"
+        )
+    else:
+        best_arm_id = "NO_VIABLE_EDGE"
+        rec_text = (
+            f"全军覆没（NO_VIABLE_EDGE）：3 组配置 OOS 均未达到正收益与正期望，禁止上线；"
+            f"当前周期摩擦占比可能过高，建议切换 4h/1d 周期重新验证"
+        )
     return {
         "rule": rule_name,
         "bars_count": len(bars),
@@ -751,10 +765,6 @@ def run_walk_forward_ablation(
             "regime_dd_delta_pct": d_reg_dd,
             "regime_helped": regime_helped,
         },
-        "best_arm": best_arm["arm"],
-        "recommendation": (
-            f"OOS 最优配置：{best_arm['label']}（收益 {best_arm['oos_return_pct']:+.2f}%, "
-            f"最大回撤 {best_arm['oos_max_dd_pct']:.2f}%, 期望 {best_arm['expectancy_r']:+.3f}R）；"
-            f"1.5R半仓跟踪 {'有效' if tp1_helped else '未产生正增量'}，Regime门控 {'有效' if regime_helped else '未产生正增量'}"
-        ),
+        "best_arm": best_arm_id,
+        "recommendation": rec_text,
     }

@@ -330,7 +330,7 @@ export function GovernanceModal({
   } | null>(null)
   const [ledgerData, setLedgerData] = useState<{
     portfolio?: { open_risk_pct?: number; gross_leverage?: number; unrealized_pnl?: number }
-    trade_stats?: { count?: number; win_rate_pct?: number; total_fee_usd?: number; total_funding_usd?: number; avg_slippage_bps?: number; total_net_pnl?: number }
+    trade_stats?: { trade_count?: number; count?: number; win_rate_pct?: number; total_fee_usd?: number; total_funding_usd?: number; avg_slippage_bps?: number; total_net_pnl?: number }
   } | null>(null)
   const [gatewayBusy, setGatewayBusy] = useState(false)
 
@@ -1440,7 +1440,7 @@ export function GovernanceModal({
                     <span>
                       已平仓{' '}
                       <strong className="text-foreground">
-                        {ledgerData.trade_stats?.count ?? 0} 笔
+                        {ledgerData.trade_stats?.trade_count ?? ledgerData.trade_stats?.count ?? 0} 笔
                       </strong>
                     </span>
                     <span>

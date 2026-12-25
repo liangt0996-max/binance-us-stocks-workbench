@@ -1115,5 +1115,71 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertEqual(get_execution_status(d)["mode"], "shadow")
 
 
+
+    def test_phase8_friction_gate_and_weighted_tp1_r(self) -> None:
+        """Phase 8: Narrow low-volatility stop triggers FrictionTooHigh; PARTIAL_TP1 records risk-weighted ~0.73R not 1.5R."""
+        from app.services.execution_core import FrictionModel, run_unified_backtest
+        from app.services.risk_gate import evaluate_pre_trade
+
+        # 1) Friction-to-Risk gate blocks narrow 80bps stop when round-trip friction is 30bps (ratio 2.67 < 4.0)
+        pre_narrow = evaluate_pre_trade(
+            equity=100000.0, peak=100000.0, entry=100.0, stop=99.2,
+            spread_bps=5.0, data_age_ms=100.0, round_trip_cost_bps=30.0, min_stop_to_cost_ratio=4.0,
+        )
+        self.assertFalse(pre_narrow.allowed)
+        self.assertIn("FrictionTooHigh", pre_narrow.reason)
+
+        # Wide 200bps stop passes cleanly (ratio 6.67 >= 4.0)
+        pre_wide = evaluate_pre_trade(
+            equity=100000.0, peak=100000.0, entry=100.0, stop=98.0,
+            spread_bps=5.0, data_age_ms=100.0, round_trip_cost_bps=30.0, min_stop_to_cost_ratio=4.0,
+        )
+        self.assertTrue(pre_wide.allowed)
+
+        # 2) PARTIAL_TP1 records true account-risk-weighted pnl_r (~0.65-0.78R), NOT inflated 1.5R
+        now = int(time.time())
+        bars = []
+        px = 100.0
+        for i in range(60):
+            if i < 20:
+                px = 100.0 + (i % 2) * 0.5
+            elif i < 40:
+                px += 1.5
+            else:
+                px -= 0.8
+            bars.append({"time": now - (60 - i) * 3600, "open": px - 0.5, "high": px + 1.5, "low": px - 1.5, "close": px, "volume": 5000.0})
+        sigs = [0] * 18 + [1] * 42
+        bt = run_unified_backtest(bars, sigs, friction=FrictionModel(fee_bps=10.0), enable_tp1_trailing=True)
+        tp1_legs = [t for t in bt["trades"] if t.get("exit_reason") == "PARTIAL_TP1"]
+        self.assertGreaterEqual(len(tp1_legs), 1)
+        self.assertLess(tp1_legs[0]["pnl_r"], 0.85)
+        self.assertGreater(tp1_legs[0]["pnl_r"], 0.4)
+
+    def test_phase8_ablation_real_max_dd_trade_count_and_no_viable_edge(self) -> None:
+        """Phase 8: Ablation reports real max_dd_pct & trade_count, and rejects all-negative arms as NO_VIABLE_EDGE."""
+        from app.services.trial_governance import run_walk_forward_ablation
+
+        now = int(time.time())
+        bars = []
+        px = 100.0
+        # Choppy sideways market where momentum rules lose money -> must produce real max_dd > 0 and NO_VIABLE_EDGE
+        for i in range(210):
+            px = 100.0 + (4.0 if (i % 10) < 5 else -4.0) + (i % 3 - 1) * 0.8
+            bars.append({
+                "time": now - (210 - i) * 3600,
+                "open": px - 0.5,
+                "high": px + 2.5,
+                "low": px - 2.5,
+                "close": px,
+                "volume": 5000.0,
+            })
+        res = run_walk_forward_ablation(bars, "trend50", folds=3, fee_bps=15.0)
+        self.assertEqual(res["best_arm"], "NO_VIABLE_EDGE")
+        self.assertIn("NO_VIABLE_EDGE", res["recommendation"])
+        # At least one arm must report non-zero trade_count and non-zero max_dd_pct
+        self.assertTrue(any(a["trade_count"] > 0 for a in res["arms"]))
+        self.assertTrue(any(a["oos_max_dd_pct"] > 0.0 for a in res["arms"]))
+
+
 if __name__ == "__main__":
     unittest.main()

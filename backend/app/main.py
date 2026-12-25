@@ -625,7 +625,7 @@ async def lifespan(app: FastAPI):
                                     bars_by_sym[sym_u] = bars
                             if bars_by_sym:
                                 res = await _ev_asyncio.to_thread(
-                                    run_multi_symbol_paper_tick, data_dir, bars_by_sym
+                                    run_multi_symbol_paper_tick, data_dir, bars_by_sym, fetch_live_funding=True
                                 )
                                 bg_ticks += 1
                                 record_bg_heartbeat(

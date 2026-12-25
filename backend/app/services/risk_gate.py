@@ -217,6 +217,8 @@ def evaluate_pre_trade(
     stop: float,
     spread_bps: float = 2.0,
     data_age_ms: float = 0.0,
+    round_trip_cost_bps: float = 0.0,
+    min_stop_to_cost_ratio: float = 4.0,
     limits: dict[str, float] | None = None,
 ) -> PreTradeResult:
     """Every order passes through this deterministic risk gate before execution."""
@@ -248,6 +250,14 @@ def evaluate_pre_trade(
     risk_per_unit = abs(float(entry) - float(stop))
     if risk_per_unit <= 0.0:
         return _reject("BadStop: 止损价不能等于入场价")
+    if round_trip_cost_bps > 0.0 and min_stop_to_cost_ratio > 0.0:
+        stop_bps = (risk_per_unit / float(entry)) * 1e4
+        min_req_bps = float(round_trip_cost_bps) * float(min_stop_to_cost_ratio)
+        if stop_bps < min_req_bps:
+            return _reject(
+                f"FrictionTooHigh: 止损距离 {stop_bps:.1f}bps 不足双边摩擦 {round_trip_cost_bps:.1f}bps 的 "
+                f"{min_stop_to_cost_ratio:.0f} 倍（最低需 {min_req_bps:.1f}bps），建议切换 4h/1d 周期"
+            )
     if scale == 0.0:
         return _reject(f"DrawdownFlat: 当前回撤 {dd * 100:.2f}% >= 15%，已强制空仓等待人工恢复")
 

@@ -543,6 +543,9 @@ def run_auto_paper_tick(
             close_margin = round(orig_margin * 0.5, 2)
             p["margin_used"] = round(max(0.0, orig_margin - close_margin), 2)
             st["cash"] = round(float(st["cash"]) + close_margin + partial["net_pnl"], 2)
+            orig_units_at = float(p.get("units") or 0.0) + float(partial["close_units"])
+            orig_stop_dist_at = abs(float(partial["exit_price"]) - float(p["entry_price"])) / 1.5
+            part_pnl_r_at = round(float(partial["net_pnl"]) / max(orig_units_at * orig_stop_dist_at, 1e-6), 2)
             closed_list = list(st.get("closed_trades") or [])
             closed_list.insert(
                 0,
@@ -569,7 +572,7 @@ def run_auto_paper_tick(
                     "slippage_bps": 0.0,
                     "mae_r": 0.0,
                     "mfe_r": 1.5,
-                    "pnl_r": 1.5,
+                    "pnl_r": part_pnl_r_at,
                     "costs": partial["exit_fee"],
                     "diagnosis": "1.5R半仓锁利+保本移损",
                     "opened_at": p.get("opened_at", ""),
@@ -708,6 +711,7 @@ def run_auto_paper_tick(
         else:
             stop_loss = actual_entry + float(pb.get("stop_atr_mult", 2.0)) * atr
 
+        rt_cost_bps = (2.0 * (float(friction.fee_bps) + float(slip_bps))) if bool(pb.get("enforce_friction_gate", True)) else 0.0
         pre = evaluate_pre_trade(
             equity=float(st["equity"]),
             peak=float(st["peak_equity"]),
@@ -715,6 +719,7 @@ def run_auto_paper_tick(
             stop=stop_loss,
             spread_bps=eff_spread_bps,
             data_age_ms=eff_data_age_ms,
+            round_trip_cost_bps=rt_cost_bps,
         )
         day_start = float(st.get("day_start_equity") or st["equity"])
         day_pnl_pct = (float(st["equity"]) - day_start) / max(day_start, 1e-9)
@@ -871,6 +876,8 @@ def run_auto_paper_tick(
 def run_multi_symbol_paper_tick(
     data_dir: Path,
     bars_by_symbol: dict[str, list[dict[str, Any]]],
+    *,
+    fetch_live_funding: bool = False,
 ) -> dict[str, Any]:
     """Phase 5: Execute coordinated multi-symbol tick with shared live mark-to-market prices."""
     mark_prices: dict[str, float] = {}
@@ -885,7 +892,7 @@ def run_multi_symbol_paper_tick(
         if len(bars) < 60:
             results.append({"symbol": sym.upper(), "action": "SKIPPED", "note": f"K 线不足({len(bars)})"})
             continue
-        r = run_auto_paper_tick(data_dir, bars, symbol=sym.upper(), mark_prices=mark_prices)
+        r = run_auto_paper_tick(data_dir, bars, symbol=sym.upper(), mark_prices=mark_prices, fetch_live_funding=fetch_live_funding)
         results.append({
             "symbol": sym.upper(),
             "action": r["action"],
