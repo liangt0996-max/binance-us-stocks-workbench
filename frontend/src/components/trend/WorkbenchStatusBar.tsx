@@ -11,6 +11,9 @@ interface WorkbenchSummary {
   max_portfolio_risk_pct?: number
   gross_leverage?: number
   ledger_backend?: string
+  execution_mode?: string
+  reconcile_locked?: boolean
+  playbook_symbols?: string[]
   open_positions_count: number
   open_positions: Array<{
     symbol?: string
@@ -44,6 +47,7 @@ export function WorkbenchStatusBar({
 }: WorkbenchStatusBarProps) {
   const [summary, setSummary] = useState<WorkbenchSummary | null>(null)
   const [runningBrief, setRunningBrief] = useState(false)
+  const [runningMultiTick, setRunningMultiTick] = useState(false)
   const [briefMsg, setBriefMsg] = useState<string | null>(null)
 
   const loadSummary = useCallback(async () => {
@@ -60,6 +64,28 @@ export function WorkbenchStatusBar({
   useEffect(() => {
     void loadSummary()
   }, [loadSummary, refreshKey])
+
+  const handleMultiTick = async () => {
+    if (runningMultiTick) return
+    setRunningMultiTick(true)
+    setBriefMsg(null)
+    try {
+      const r = await fetch('/api/equity-audit/auto-trader/multi-tick', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+      if (!r.ok) throw new Error(`HTTP ${r.status}`)
+      const d = (await r.json()) as { symbols_processed?: number }
+      setBriefMsg(`多标的联合Tick完成(${d.symbols_processed ?? 0}标的)`)
+      await loadSummary()
+      window.setTimeout(() => setBriefMsg(null), 3500)
+    } catch (e) {
+      setBriefMsg(e instanceof Error ? e.message : '多标的Tick失败')
+    } finally {
+      setRunningMultiTick(false)
+    }
+  }
 
   const handleRunBrief = async () => {
     if (runningBrief) return
@@ -139,6 +165,24 @@ export function WorkbenchStatusBar({
           )}
         </span>
 
+        {summary.execution_mode && (
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase',
+              summary.reconcile_locked
+                ? 'border-rose-500/50 bg-rose-500/20 text-rose-300'
+                : summary.execution_mode === 'live'
+                  ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                  : 'border-sky-500/35 bg-sky-500/10 text-sky-300',
+            )}
+            title={summary.reconcile_locked ? '对账漂移已锁定新开仓' : `统一执行模式：${summary.execution_mode.toUpperCase()}`}
+          >
+            <span>{summary.execution_mode}</span>
+            <span>·</span>
+            <span>{summary.reconcile_locked ? '对账锁定' : '已对账'}</span>
+          </span>
+        )}
+
         <button
           type="button"
           onClick={onOpenEventPlans}
@@ -164,6 +208,15 @@ export function WorkbenchStatusBar({
           </span>
         )}
         {briefMsg && <span className="font-mono text-[10.5px] text-sky-300">{briefMsg}</span>}
+        <button
+          type="button"
+          onClick={() => void handleMultiTick()}
+          disabled={runningMultiTick}
+          className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300 transition hover:bg-emerald-500/20 disabled:opacity-50"
+          title="执行多标的联合盯市、事件顺逆风过滤与1.5R保本管理"
+        >
+          <span>{runningMultiTick ? '扫描中...' : '多标的Tick'}</span>
+        </button>
         <button
           type="button"
           onClick={() => void handleRunBrief()}

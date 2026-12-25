@@ -20,6 +20,7 @@ from typing import Any
 from app.services.execution_core import (
     FrictionModel,
     apply_entry_slippage,
+    apply_tp1_breakeven_and_trailing,
     calc_atr,
     compute_bar_exit,
     compute_dynamic_slippage_bps,
@@ -50,6 +51,7 @@ ALLOWED_RULES = ALL_STRATEGY_RULES
 DEFAULT_PLAYBOOK: dict[str, Any] = {
     "enabled": False,
     "symbol": "BTCUSDT",
+    "symbols": ["BTCUSDT", "ETHUSDT", "NVDA"],
     "market": "crypto",
     "interval": "1h",
     "champion_rule": "trend50",
@@ -140,6 +142,10 @@ def save_playbook(data_dir: Path, patch: dict[str, Any]) -> dict[str, Any]:
         pb["enabled"] = bool(patch["enabled"])
     if "symbol" in patch and str(patch["symbol"]).strip():
         pb["symbol"] = str(patch["symbol"]).strip().upper()
+    if "symbols" in patch and isinstance(patch["symbols"], list):
+        cleaned = [str(s).strip().upper() for s in patch["symbols"] if str(s).strip()]
+        if cleaned:
+            pb["symbols"] = list(dict.fromkeys(cleaned))[:12]
     if "market" in patch and str(patch["market"]).strip():
         pb["market"] = str(patch["market"]).strip().lower()
     if "interval" in patch and str(patch["interval"]).strip():
@@ -187,6 +193,8 @@ def _normalize_position(raw: dict[str, Any]) -> dict[str, Any]:
         "expected_fill": round(expected, 4),
         "stop_loss": round(stop, 4),
         "take_profit": round(tp, 4),
+        "tp1_price": round(float(raw.get("tp1_price") or 0.0), 4),
+        "tp1_hit": bool(raw.get("tp1_hit", False)),
         "units": round(units, 6),
         "notional": round(notional, 2),
         "entry_fee": round(float(raw.get("entry_fee") or 0.0), 4),
@@ -234,6 +242,7 @@ def open_event_paper_position(
     note: str = "",
     fee_bps: float = 10.0,
     slippage_bps: float = 3.0,
+    tp1_price: float = 0.0,
 ) -> tuple[dict[str, Any], bool]:
     """Atomically record an event wave-plan position into the SQLite paper ledger with real slippage."""
     st = load_paper_state(data_dir)
@@ -270,6 +279,13 @@ def open_event_paper_position(
         "expected_fill": expected_fill,
         "stop_loss": stop_loss,
         "take_profit": take_profit,
+        "tp1_price": tp1_price if tp1_price > 0 else round(
+            (actual_fill - 1.5 * abs(actual_fill - stop_loss))
+            if str(side).lower() == "short"
+            else (actual_fill + 1.5 * abs(actual_fill - stop_loss)),
+            4,
+        ),
+        "tp1_hit": False,
         "units": final_units,
         "notional": capped_notional,
         "entry_fee": entry_fee,
@@ -487,6 +503,55 @@ def run_auto_paper_tick(
             4,
         )
 
+        # Phase 4: 1.5R partial TP1 (50%) + Breakeven stop + ATR trailing runner
+        partial = apply_tp1_breakeven_and_trailing(
+            pos=p,
+            bar_high=last_high,
+            bar_low=last_low,
+            bar_close=last_close,
+            atr=atr,
+            fee_bps=friction.fee_bps,
+        )
+        if partial is not None:
+            st["cash"] = round(float(st["cash"]) + partial["close_notional"] + partial["net_pnl"], 2)
+            closed_list = list(st.get("closed_trades") or [])
+            closed_list.insert(
+                0,
+                {
+                    "id": f"tp1-{int(now_ts)}-{psym}",
+                    "position_id": p.get("id", ""),
+                    "source": p.get("source", "auto_trader"),
+                    "plan_id": p.get("plan_id", ""),
+                    "symbol": psym,
+                    "market": str(p.get("market") or _infer_market(psym)),
+                    "interval": p.get("interval", pb["interval"]),
+                    "rule": p.get("rule", pb["champion_rule"]),
+                    "side": p["side"],
+                    "entry_price": round(float(p["entry_price"]), 4),
+                    "stop_loss": partial["new_stop_loss"],
+                    "take_profit": round(float(p.get("take_profit") or 0.0), 4),
+                    "exit_price": partial["exit_price"],
+                    "units": partial["close_units"],
+                    "gross_pnl": partial["gross_pnl"],
+                    "fee_usd": partial["exit_fee"],
+                    "funding_usd": 0.0,
+                    "net_pnl": partial["net_pnl"],
+                    "exit_reason": "PARTIAL_TP1",
+                    "slippage_bps": 0.0,
+                    "mae_r": 0.0,
+                    "mfe_r": 1.5,
+                    "pnl_r": 1.5,
+                    "costs": partial["exit_fee"],
+                    "diagnosis": "1.5R半仓锁利+保本移损",
+                    "opened_at": p.get("opened_at", ""),
+                    "closed_at": _utc_iso(),
+                },
+            )
+            st["closed_trades"] = closed_list[:200]
+            closed_notes.append(
+                f"1.5R半仓锁利 {psym} @ {partial['exit_price']:.2f} 净盈亏 ${partial['net_pnl']:+.2f}（余仓止损移至保本 {partial['new_stop_loss']:.2f}）"
+            )
+
         sl = float(p.get("stop_loss") or 0.0)
         tp = float(p.get("take_profit") or 0.0)
         is_event = p.get("source") == "event_state_machine"
@@ -568,10 +633,19 @@ def run_auto_paper_tick(
     st["equity"] = mtm["equity"]
     st["peak_equity"] = round(max(float(st.get("peak_equity") or mtm["equity"]), mtm["equity"]), 2)
 
-    # 2. If no auto_trader position open for pb["symbol"] and signal != 0, check Pre-Trade + Portfolio Risk Gate
-    has_rule_pos = any(p.get("symbol") == pb["symbol"] and p.get("source") != "event_state_machine" for p in remaining)
-    if tick_sym == pb["symbol"] and (not has_rule_pos) and (not closed_notes) and target_sig in (1, -1):
+    # 2. Open rule position for any symbol in watchlist (`pb["symbols"]` or `pb["symbol"]`)
+    watchlist_syms = set(str(s).upper() for s in (pb.get("symbols") or [pb["symbol"]])) | {str(pb["symbol"]).upper()}
+    has_rule_pos = any(p.get("symbol") == tick_sym and p.get("source") != "event_state_machine" for p in remaining)
+    if tick_sym in watchlist_syms and (not has_rule_pos) and (not closed_notes) and target_sig in (1, -1):
+        from app.services.event_engine import get_active_regime_bias
+        from app.services.workbench_db import connect_db, _get_kv
+
         side = "long" if target_sig == 1 else "short"
+        regime_info = get_active_regime_bias(data_dir, tick_sym)
+        regime_dir = int(regime_info.get("direction") or 0)
+        regime_conflict = (regime_dir != 0) and (regime_dir != target_sig)
+        with connect_db(data_dir) as _c:
+            reconcile_locked = bool(_get_kv(_c, "reconcile_locked", False))
         actual_entry = apply_entry_slippage(last_close, side, slip_bps)
         if side == "long":
             stop_loss = max(actual_entry - float(pb.get("stop_atr_mult", 2.0)) * atr, actual_entry * 0.5)
@@ -599,18 +673,20 @@ def run_auto_paper_tick(
         port_gate = evaluate_portfolio_risk(
             equity=float(st["equity"]),
             positions=remaining,
-            candidate_symbol=pb["symbol"],
+            candidate_symbol=tick_sym,
             candidate_side=side,
             candidate_notional=pre.recommended_notional,
             candidate_risk_usd=pre.risk_usd,
             mark_prices=all_marks,
         )
 
-        overall_ok = bool(pre.allowed and port_gate["allowed"] and len(tripped) == 0)
+        overall_ok = bool(pre.allowed and port_gate["allowed"] and len(tripped) == 0 and (not regime_conflict) and (not reconcile_locked))
         risk_verdict = {
             "overall_allowed": overall_ok,
             "pre_trade": pre.to_dict(),
             "portfolio_gate": port_gate,
+            "regime_gate": {**regime_info, "conflict": regime_conflict},
+            "reconcile_locked": reconcile_locked,
             "telemetry": telemetry,
             "tripped_count": len(tripped),
         }
@@ -620,10 +696,10 @@ def run_auto_paper_tick(
             entry_fee = notional * fee_rate
             st["cash"] = round(float(st["cash"]) - notional - entry_fee, 2)
             new_pos = _normalize_position({
-                "id": f"AT_{int(now_ts)}_{pb['symbol']}",
+                "id": f"AT_{int(now_ts)}_{tick_sym}",
                 "source": "auto_trader",
-                "symbol": pb["symbol"],
-                "market": str(pb.get("market") or _infer_market(pb["symbol"])),
+                "symbol": tick_sym,
+                "market": _infer_market(tick_sym, str(pb.get("market") or "crypto")),
                 "interval": pb["interval"],
                 "rule": pb["champion_rule"],
                 "side": side,
@@ -660,7 +736,15 @@ def run_auto_paper_tick(
             )
         else:
             action = "BLOCKED_BY_RISK_GATE"
-            reason = pre.reason or port_gate.get("reason") or "触发硬熔断开关"
+            reason = (
+                "ReconcileLocked: 持仓对账锁定，禁止开新仓"
+                if reconcile_locked
+                else (
+                    f"RegimeConflict: 逆事件主线方向拦截（{regime_info.get('label')}）"
+                    if regime_conflict
+                    else (pre.reason or port_gate.get("reason") or "触发硬熔断开关")
+                )
+            )
             note = f"硬风控拦截开仓：{reason}"
 
     _sync_positions_container(st)
@@ -694,4 +778,37 @@ def run_auto_paper_tick(
         "slippage_bps": slip_bps,
         "playbook": pb,
         "state": build_state_summary(data_dir, mark_prices=all_marks),
+    }
+
+
+def run_multi_symbol_paper_tick(
+    data_dir: Path,
+    bars_by_symbol: dict[str, list[dict[str, Any]]],
+) -> dict[str, Any]:
+    """Phase 5: Execute coordinated multi-symbol tick with shared live mark-to-market prices."""
+    mark_prices: dict[str, float] = {}
+    for sym, bars in bars_by_symbol.items():
+        if bars:
+            c = float(bars[-1].get("close") or 0.0)
+            if c > 0:
+                mark_prices[sym.upper()] = c
+
+    results: list[dict[str, Any]] = []
+    for sym, bars in bars_by_symbol.items():
+        if len(bars) < 60:
+            results.append({"symbol": sym.upper(), "action": "SKIPPED", "note": f"K 线不足({len(bars)})"})
+            continue
+        r = run_auto_paper_tick(data_dir, bars, symbol=sym.upper(), mark_prices=mark_prices)
+        results.append({
+            "symbol": sym.upper(),
+            "action": r["action"],
+            "note": r["note"],
+            "target_signal": r["target_signal"],
+            "last_close": r["last_close"],
+        })
+    return {
+        "symbols_processed": len(results),
+        "mark_prices": mark_prices,
+        "results": results,
+        "state": build_state_summary(data_dir, mark_prices=mark_prices),
     }

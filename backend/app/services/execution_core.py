@@ -234,6 +234,80 @@ def compute_bar_exit(
     return False, None, bar_close
 
 
+def apply_tp1_breakeven_and_trailing(
+    *,
+    pos: dict[str, Any],
+    bar_high: float,
+    bar_low: float,
+    bar_close: float,
+    atr: float,
+    fee_bps: float = 10.0,
+    trailing_atr_mult: float = 2.0,
+) -> dict[str, Any] | None:
+    """Phase 4 3-stage exit management:
+      1. On reaching 1.5R (`tp1_price`), take 50% partial profit and move stop to Breakeven + fee buffer.
+      2. After TP1 is locked, trail remaining 50% runner with `trailing_atr_mult * ATR` (monotonically).
+    Returns partial close payload dict if TP1 triggered on this bar, else None.
+    """
+    is_short = str(pos.get("side") or "long").lower() == "short"
+    entry = float(pos.get("entry_price") or 0.0)
+    sl = float(pos.get("stop_loss") or 0.0)
+    units = float(pos.get("units") or 0.0)
+    if entry <= 0 or units <= 1e-9:
+        return None
+
+    tp1 = float(pos.get("tp1_price") or 0.0)
+    if tp1 <= 0 and sl > 0:
+        risk_dist = abs(entry - sl)
+        if risk_dist > 0:
+            tp1 = (entry - 1.5 * risk_dist) if is_short else (entry + 1.5 * risk_dist)
+            pos["tp1_price"] = round(tp1, 4)
+
+    fee_rate = max(0.0, float(fee_bps)) / 1e4
+    partial_event: dict[str, Any] | None = None
+
+    if (not pos.get("tp1_hit")) and tp1 > 0:
+        hit = (bar_low <= tp1) if is_short else (bar_high >= tp1)
+        if hit:
+            close_units = round(units * 0.5, 6)
+            rem_units = round(max(0.0, units - close_units), 6)
+            sign = -1.0 if is_short else 1.0
+            close_notional = float(pos.get("notional") or (entry * units)) * 0.5
+            gross_pnl = (tp1 - entry) * close_units * sign
+            exit_fee = tp1 * close_units * fee_rate
+            net_pnl = gross_pnl - exit_fee
+
+            # Move stop unconditionally to Breakeven + round-trip fee buffer
+            be_stop = entry * (1.0 - 2.5 * fee_rate) if is_short else entry * (1.0 + 2.5 * fee_rate)
+            pos["units"] = rem_units
+            pos["notional"] = round(max(0.0, float(pos.get("notional") or 0.0) - close_notional), 2)
+            pos["stop_loss"] = round(be_stop, 4)
+            pos["tp1_hit"] = True
+            partial_event = {
+                "close_units": close_units,
+                "close_notional": round(close_notional, 2),
+                "exit_price": round(tp1, 4),
+                "gross_pnl": round(gross_pnl, 2),
+                "exit_fee": round(exit_fee, 4),
+                "net_pnl": round(net_pnl, 2),
+                "new_stop_loss": round(be_stop, 4),
+            }
+
+    # Runner ATR trailing stop after TP1 is locked (only tightens in favorable direction)
+    if pos.get("tp1_hit") and atr > 0:
+        cur_sl = float(pos.get("stop_loss") or 0.0)
+        if is_short:
+            trail_sl = bar_close + trailing_atr_mult * atr
+            if cur_sl <= 0 or trail_sl < cur_sl:
+                pos["stop_loss"] = round(trail_sl, 4)
+        else:
+            trail_sl = bar_close - trailing_atr_mult * atr
+            if trail_sl > cur_sl:
+                pos["stop_loss"] = round(trail_sl, 4)
+
+    return partial_event
+
+
 def compute_funding_cost(
     *,
     notional: float,
@@ -331,6 +405,51 @@ def run_unified_backtest(
                 market=market,
                 friction=fm,
             )
+
+            # Phase 4: 1.5R partial TP1 (50%) + Breakeven stop + ATR trailing for runner
+            if use_stop_and_sizing:
+                part = apply_tp1_breakeven_and_trailing(
+                    pos=pos,
+                    bar_high=h,
+                    bar_low=l,
+                    bar_close=c,
+                    atr=atr,
+                    fee_bps=fm.fee_bps,
+                )
+                if part is not None:
+                    part_funding = round(pos["funding_accrued"] * 0.5, 4)
+                    pos["funding_accrued"] = round(pos["funding_accrued"] - part_funding, 4)
+                    part_entry_fee = round(pos["entry_fee"] * 0.5, 4)
+                    pos["entry_fee"] = round(pos["entry_fee"] - part_entry_fee, 4)
+                    part_net_pnl = round(part["net_pnl"] - part_funding, 2)
+                    entry_slip_bps = round(
+                        ((pos["entry_price"] - pos["expected_fill"]) / max(pos["expected_fill"], 1e-9))
+                        * (1.0 if pos["side"] == "long" else -1.0)
+                        * 1e4,
+                        2,
+                    )
+                    cash += part["close_notional"] + part["net_pnl"] - part_funding
+                    closed_trades.append({
+                        "side": pos["side"],
+                        "entry_idx": pos["entry_idx"],
+                        "exit_idx": i,
+                        "entry_price": round(pos["entry_price"], 4),
+                        "exit_price": part["exit_price"],
+                        "stop_loss": round(pos["stop_loss"], 4),
+                        "take_profit": round(pos["take_profit"], 4),
+                        "units": part["close_units"],
+                        "gross_pnl": part["gross_pnl"],
+                        "fee_usd": round(part_entry_fee + part["exit_fee"], 4),
+                        "funding_usd": part_funding,
+                        "net_pnl": part_net_pnl,
+                        "exit_reason": "PARTIAL_TP1",
+                        "slippage_bps": entry_slip_bps,
+                        "mae_r": 0.0,
+                        "mfe_r": 1.5,
+                        "pnl_r": 1.5,
+                        "costs": round(part_entry_fee + part["exit_fee"] + part_funding, 4),
+                        "diagnosis": "1.5R半仓锁利+保本移损",
+                    })
 
             want_dir = -1 if is_short else 1
             sig_exit = target_sig != want_dir

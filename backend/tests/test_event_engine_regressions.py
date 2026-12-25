@@ -794,5 +794,140 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertEqual(res["min_trades_required"], 30)
             self.assertFalse(res["ai_used"])
 
+    def test_phase4_tp1_partial_profit_breakeven_stop_and_atr_trailing(self) -> None:
+        """Phase 4: Reaching 1.5R takes 50% partial profit and moves stop to breakeven+fee so pullback stays net profitable."""
+        from app.services.execution_core import apply_tp1_breakeven_and_trailing, compute_bar_exit
+
+        pos = {
+            "side": "long",
+            "entry_price": 100.0,
+            "stop_loss": 95.0,
+            "take_profit": 115.0,
+            "units": 10.0,
+            "notional": 1000.0,
+            "tp1_hit": False,
+        }
+        # Bar 1 hits 1.5R (107.5)
+        part = apply_tp1_breakeven_and_trailing(
+            pos=pos, bar_high=108.0, bar_low=101.0, bar_close=106.0, atr=1.5, fee_bps=10.0
+        )
+        self.assertIsNotNone(part)
+        self.assertTrue(pos["tp1_hit"])
+        self.assertAlmostEqual(pos["units"], 5.0, places=4)
+        self.assertGreater(pos["stop_loss"], 100.0)  # breakeven + fee buffer
+        self.assertGreater(part["net_pnl"], 35.0)
+
+        # Bar 2 reverses sharply back to 98.0 -> hits breakeven stop on remaining 50%
+        exited, reason, exit_px = compute_bar_exit(
+            side="long",
+            bar_open=105.0,
+            bar_high=105.5,
+            bar_low=98.0,
+            bar_close=99.0,
+            stop_loss=pos["stop_loss"],
+            take_profit=pos["take_profit"],
+            signal_exit=False,
+            slip_bps=3.0,
+        )
+        self.assertTrue(exited)
+        self.assertEqual(reason, "STOP_LOSS")
+        rem_pnl = (exit_px - 100.0) * pos["units"]
+        self.assertGreater(part["net_pnl"] + rem_pnl, 30.0)
+
+    def test_phase4_order_router_live_bracket_and_reconcile_drift_lock(self) -> None:
+        """Phase 4: Live requires confirm_live=True & emits server-side Bracket/OCO; reconcile drift locks new orders."""
+        from app.services.order_router import reconcile_positions, route_order
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            # 1. Live without confirm_live -> blocked
+            r_no_conf = route_order(
+                d, symbol="BTCUSDT", market="crypto", side="long",
+                entry_price=90000.0, stop_loss=87000.0, take_profit=96000.0, units=0.1,
+                mode_override="live", confirm_live=False,
+            )
+            self.assertFalse(r_no_conf["allowed"])
+            self.assertIn("LiveConfirmRequired", r_no_conf["reason"])
+
+            # 2. Live with confirm_live + mock adapter -> emits server-side SL & TP1/TP2 bracket
+            captured = {}
+            def _mock_broker(payload):
+                captured["payload"] = payload
+                return {"order_id": "EXCH_123", "status": "NEW"}
+
+            r_live = route_order(
+                d, symbol="BTCUSDT", market="crypto", side="long",
+                entry_price=90000.0, stop_loss=87000.0, take_profit=96000.0, units=0.1,
+                mode_override="live", confirm_live=True, live_adapter=_mock_broker,
+            )
+            self.assertTrue(r_live["allowed"])
+            self.assertEqual(captured["payload"]["server_side_stop_loss"]["type"], "STOP_MARKET")
+            self.assertEqual(len(captured["payload"]["server_side_take_profit"]), 2)
+
+            # 3. Seed 1 local paper position, inject empty exchange snapshot -> ReconcileLocked blocks new entries!
+            route_order(
+                d, symbol="BTCUSDT", market="crypto", side="long",
+                entry_price=90000.0, stop_loss=87000.0, take_profit=96000.0, units=0.1,
+                plan_id="P_REC_1", mode_override="paper",
+            )
+            rec = reconcile_positions(d, exchange_positions=[])
+            self.assertFalse(rec["ok"])
+            self.assertTrue(rec["locked"])
+            self.assertEqual(rec["mismatches"][0]["kind"], "missing_on_exchange")
+
+            r_blocked = route_order(
+                d, symbol="NVDA", market="us", side="long",
+                entry_price=140.0, stop_loss=130.0, take_profit=160.0, units=10.0,
+                plan_id="P_REC_2", mode_override="paper",
+            )
+            self.assertFalse(r_blocked["allowed"])
+            self.assertIn("ReconcileLocked", r_blocked["reason"])
+
+            # Manual unlock restores trading
+            rec_unlock = reconcile_positions(d, force_unlock=True)
+            self.assertTrue(rec_unlock["ok"])
+            self.assertFalse(rec_unlock["locked"])
+
+    def test_phase5_event_regime_gate_and_multi_symbol_tick(self) -> None:
+        """Phase 5: Active short Event Regime blocks counter-trend BTC long while neutral NVDA opens in multi-symbol tick."""
+        from app.services.auto_trader import run_multi_symbol_paper_tick
+
+        with tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            now = time.time()
+            # Seed active short Event Regime for BTCUSDT
+            ev_st = ee._initial_state(now)
+            ev_st["plans"]["BTCUSDT"] = {
+                "id": "P_SHORT_BTC",
+                "symbol": "BTCUSDT",
+                "side": "short",
+                "playbook": "macro_headwind",
+                "status": "armed",
+                "expires_at": now + 7200.0,
+            }
+            ee.save_event_state(d, ev_st)
+
+            # Build bullish uptrend bars for both BTCUSDT and NVDA (trend50 signal = +1)
+            def _bull_bars(start_px: float):
+                out = []
+                px = start_px
+                for i in range(70):
+                    px *= 1.004
+                    out.append({
+                        "ts": now - (70 - i) * 3600,
+                        "open": px * 0.999,
+                        "high": px * 1.004,
+                        "low": px * 0.996,
+                        "close": px,
+                    })
+                return out
+
+            res = run_multi_symbol_paper_tick(d, {"BTCUSDT": _bull_bars(80000.0), "NVDA": _bull_bars(120.0)})
+            self.assertEqual(res["symbols_processed"], 2)
+            by_sym = {r["symbol"]: r for r in res["results"]}
+            self.assertEqual(by_sym["BTCUSDT"]["action"], "BLOCKED_BY_RISK_GATE")
+            self.assertIn("RegimeConflict", by_sym["BTCUSDT"]["note"])
+            self.assertEqual(by_sym["NVDA"]["action"], "OPENED_LONG")
+
 if __name__ == "__main__":
     unittest.main()

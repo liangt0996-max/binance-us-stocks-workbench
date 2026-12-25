@@ -1541,3 +1541,44 @@ async def run_scheduler_tick(
             save_event_state(data_dir, state)
 
     return {"actions": actions, "scheduler": sched, "bjt_now": bjt_now.strftime("%Y-%m-%d %H:%M")}
+
+
+def get_active_regime_bias(data_dir: Path, symbol: str) -> dict[str, Any]:
+    """Phase 5 Regime Gate: return active directional bias (+1 / -1 / 0) for `symbol` from event state."""
+    sym = str(symbol or "").upper().strip()
+    try:
+        st = load_event_state(data_dir)
+    except Exception:
+        return {"symbol": sym, "direction": 0, "label": "中性无事件偏置", "source": "none"}
+
+    now = time.time()
+    # 1. Direct armed / submitted wave plan for this symbol
+    plan = (st.get("plans") or {}).get(sym)
+    if isinstance(plan, dict) and float(plan.get("expires_at") or 0.0) > now:
+        side = str(plan.get("side") or "").lower()
+        if side in ("long", "short"):
+            return {
+                "symbol": sym,
+                "direction": 1 if side == "long" else -1,
+                "label": f"事件波段偏{'多' if side == 'long' else '空'} ({plan.get('playbook', 'event')})",
+                "source": "plan",
+                "confidence": float(plan.get("confidence") or 0.0),
+            }
+
+    # 2. Active macro regimes affecting this symbol or market
+    for rid, reg in (st.get("macro_regimes") or {}).items():
+        if not isinstance(reg, dict):
+            continue
+        assets = [str(a).upper() for a in (reg.get("affected_assets") or [])]
+        if sym in assets or "ALL" in assets or ("CRYPTO" in assets and sym.endswith("USDT")):
+            bias = str(reg.get("bias") or reg.get("direction") or "").lower()
+            if bias in ("bullish", "long", "risk_on"):
+                return {"symbol": sym, "direction": 1, "label": f"宏观主线偏多 ({rid})", "source": "macro_regime"}
+            if bias in ("bearish", "short", "risk_off"):
+                return {"symbol": sym, "direction": -1, "label": f"宏观主线偏空 ({rid})", "source": "macro_regime"}
+
+    return {"symbol": sym, "direction": 0, "label": "中性无事件偏置", "source": "none"}
+
+
+def list_active_regime_biases(data_dir: Path, symbols: list[str]) -> list[dict[str, Any]]:
+    return [get_active_regime_bias(data_dir, s) for s in symbols]

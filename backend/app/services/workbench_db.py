@@ -251,6 +251,8 @@ def load_paper_state_db(data_dir: Path, default_state: dict[str, Any]) -> dict[s
                 "last_mark_price": r["last_mark_price"] or r["entry_price"],
                 "opened_at": r["opened_at"],
                 "note": meta.get("note", ""),
+                "tp1_price": float(meta.get("tp1_price") or 0.0),
+                "tp1_hit": bool(meta.get("tp1_hit", False)),
             })
 
         ord_rows = conn.execute("SELECT * FROM orders ORDER BY created_at DESC LIMIT 200").fetchall()
@@ -342,7 +344,11 @@ def save_full_paper_state_db(
             # Replace active positions atomically
             conn.execute("DELETE FROM positions")
             for p in state.get("positions") or []:
-                meta = {"note": str(p.get("note") or "")}
+                meta = {
+                    "note": str(p.get("note") or ""),
+                    "tp1_price": float(p.get("tp1_price") or 0.0),
+                    "tp1_hit": bool(p.get("tp1_hit", False)),
+                }
                 conn.execute(
                     """
                     INSERT OR REPLACE INTO positions (

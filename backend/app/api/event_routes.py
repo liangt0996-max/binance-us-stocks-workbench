@@ -14,7 +14,19 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.services.auto_trader import build_state_summary, load_paper_state, open_event_paper_position
+from app.services.auto_trader import (
+    build_state_summary,
+    load_paper_state,
+    load_playbook,
+    open_event_paper_position,
+    run_multi_symbol_paper_tick,
+)
+from app.services.order_router import (
+    get_execution_status,
+    reconcile_positions,
+    route_order,
+    set_execution_mode,
+)
 from app.services.trial_governance import ALL_STRATEGY_RULES, calc_trade_stats, compare_rules_walk_forward
 from app.services.workbench_db import get_ledger_stats
 from app.services.daily_brief import (
@@ -28,6 +40,7 @@ from app.services.event_engine import (
     compute_bar_structure as event_compute_bar_structure,
     get_public_event_state as event_get_public_state,
     ingest_manual_headline as event_ingest_manual_headline,
+    list_active_regime_biases,
     load_event_state,
     reset_event_state as event_reset_state,
     run_event_cycle as event_run_cycle,
@@ -122,6 +135,10 @@ def equity_audit_workbench_summary() -> dict[str, Any]:
     d = _data_dir()
     snap = collect_unified_snapshot(d)
     paper_summary = build_state_summary(d)
+    exec_st = get_execution_status(d)
+    pb = load_playbook(d)
+    pb_syms = list(pb.get("symbols") or [pb.get("symbol", "BTCUSDT")])
+    active_regimes = [r for r in list_active_regime_biases(d, pb_syms) if r.get("direction", 0) != 0]
     briefs = load_daily_briefs(d, limit=1)
     latest_brief = briefs[-1] if briefs else None
     return {
@@ -132,6 +149,10 @@ def equity_audit_workbench_summary() -> dict[str, Any]:
         "gross_leverage": paper_summary.get("gross_leverage", 0.0),
         "ledger_backend": paper_summary.get("ledger_backend", "sqlite_wal"),
         "db_stats": paper_summary.get("db_stats", {}),
+        "execution_mode": exec_st["mode"],
+        "reconcile_locked": exec_st["reconcile_locked"],
+        "playbook_symbols": pb_syms,
+        "active_regimes": active_regimes,
         "last_brief": {
             "bjt_time": latest_brief.get("bjt_time"),
             "summary": latest_brief.get("summary"),
@@ -374,17 +395,25 @@ def equity_audit_events_apply_paper(req: EventApplyPaperRequest) -> dict[str, An
 
     now_ts = time.time()
     qty = float(gate.recommended_units or 0.0)
-    paper_entry, is_dup = open_event_paper_position(
+    routed = route_order(
         data_dir,
-        plan_id=plan_id,
         symbol=sym,
+        market="crypto" if sym.endswith(("USDT", "USDC")) else "us",
         side=side,
         entry_price=mid_entry,
         stop_loss=stop_px,
         take_profit=tp_px,
+        tp1_price=float(target.get("tp1_price") or 0.0),
         units=qty,
+        plan_id=plan_id,
+        source="event_state_machine",
         note=str(target.get("reason") or ""),
+        mode_override="paper",
     )
+    if not routed.get("allowed"):
+        return _block(str(routed.get("reason") or "执行路由拦截"))
+    paper_entry = routed["order"]
+    is_dup = bool(routed.get("duplicate", False))
     paper_entry_compat = {**paper_entry, "qty": paper_entry["units"]}
 
     target["status"] = "paper_submitted"
@@ -451,3 +480,62 @@ def equity_audit_walk_forward_run(req: WalkForwardRequest) -> dict[str, Any]:
         "interval": req.interval,
         **res,
     }
+
+
+class ExecutionModeRequest(BaseModel):
+    mode: str = Field(..., min_length=3, max_length=16)
+
+
+class ReconcileRequest(BaseModel):
+    force_unlock: bool = False
+    exchange_positions: list[dict[str, Any]] | None = None
+
+
+class MultiTickRequest(BaseModel):
+    symbols: list[str] | None = None
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    limit: int = Field(default=120, ge=60, le=300)
+
+
+@router.get("/execution/status")
+def equity_audit_execution_status() -> dict[str, Any]:
+    """Return unified OrderRouter mode, reconcile lock status, watchlist symbols & active Regimes."""
+    d = _data_dir()
+    exec_st = get_execution_status(d)
+    pb = load_playbook(d)
+    syms = list(pb.get("symbols") or [pb.get("symbol", "BTCUSDT")])
+    return {
+        **exec_st,
+        "playbook_symbols": syms,
+        "active_regimes": list_active_regime_biases(d, syms),
+    }
+
+
+@router.post("/execution/mode")
+def equity_audit_set_execution_mode(req: ExecutionModeRequest) -> dict[str, Any]:
+    try:
+        return set_execution_mode(_data_dir(), req.mode)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/execution/reconcile")
+def equity_audit_run_reconcile(req: ReconcileRequest) -> dict[str, Any]:
+    return reconcile_positions(
+        _data_dir(),
+        exchange_positions=req.exchange_positions,
+        force_unlock=req.force_unlock,
+    )
+
+
+@router.post("/auto-trader/multi-tick")
+def equity_audit_auto_trader_multi_tick(req: MultiTickRequest) -> dict[str, Any]:
+    """Phase 5: Coordinated multi-symbol tick with shared live MTM, Regime Gate & 1.5R TP1/BE."""
+    d = _data_dir()
+    pb = load_playbook(d)
+    syms = [str(s).upper().strip() for s in (req.symbols or pb.get("symbols") or [pb.get("symbol", "BTCUSDT")]) if str(s).strip()]
+    bars_by_sym: dict[str, list[dict[str, Any]]] = {}
+    for sym in syms[:10]:
+        mkt = "crypto" if sym.endswith(("USDT", "USDC")) else "us"
+        bars_by_sym[sym] = _safe_fetch_bars_for_event(sym, mkt, req.interval, req.limit)
+    return run_multi_symbol_paper_tick(d, bars_by_sym)
