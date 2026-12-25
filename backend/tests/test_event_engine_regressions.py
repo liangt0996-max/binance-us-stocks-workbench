@@ -1011,5 +1011,109 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertEqual(st["bg_heartbeat"]["tick_count"], 7)
 
 
+
+    def test_phase7_walk_forward_3arm_ablation(self) -> None:
+        """Phase 7: 3-arm OOS Ablation compares Baseline vs +1.5R TP1/Trailing vs +Regime Gate on identical folds."""
+        from app.services.trial_governance import run_walk_forward_ablation
+
+        now = int(time.time())
+        bars = []
+        px = 100.0
+        for i in range(210):
+            # Trending waves with pullbacks so all 3 arms generate trades
+            step = 1.006 if (i % 45) < 30 else 0.992
+            px = px * step
+            bars.append({
+                "time": now - (210 - i) * 3600,
+                "open": px * 0.999,
+                "high": px * 1.012,
+                "low": px * 0.991,
+                "close": px,
+                "volume": 8000.0,
+            })
+
+        res = run_walk_forward_ablation(bars, "trend50", folds=3, fee_bps=10.0)
+        self.assertEqual(len(res["arms"]), 3)
+        self.assertEqual([a["arm"] for a in res["arms"]], ["baseline", "with_tp1_trailing", "with_regime_gate"])
+        self.assertIn("tp1_helped", res["deltas"])
+        self.assertIn("regime_helped", res["deltas"])
+        self.assertIn(res["best_arm"], {"baseline", "with_tp1_trailing", "with_regime_gate"})
+        self.assertTrue(res["recommendation"])
+
+    def test_phase7_microstructure_crypto_crowding_and_us_earnings_blackout(self) -> None:
+        """Phase 7: Extreme crypto funding blocks chasing; US earnings within 24h blocks swing entry."""
+        from app.services.auto_trader import run_auto_paper_tick, save_playbook
+        from app.services.microstructure_gates import set_earnings_calendar
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            now = int(time.time())
+            def _bull(base: float) -> list[dict]:
+                out = []
+                p = base
+                for i in range(90):
+                    p = p * (1.004 if i >= 50 else 1.0002)
+                    out.append({"time": now - (90 - i) * 3600, "open": p * 0.999, "high": p * 1.006, "low": p * 0.994, "close": p, "volume": 6000.0})
+                return out
+
+            # 1) Crypto extreme funding blocks chasing long
+            save_playbook(d, {"symbol": "BTCUSDT", "symbols": ["BTCUSDT"], "market": "crypto", "champion_rule": "trend50"})
+            res_crowd = run_auto_paper_tick(d, _bull(80000.0), symbol="BTCUSDT", funding_rate=0.001, oi_change_pct=15.0)
+            self.assertEqual(res_crowd["action"], "BLOCKED_BY_RISK_GATE")
+            self.assertIn("CryptoLongCrowded", res_crowd["note"])
+
+            # 2) US equity earnings in +12h blocks NVDA swing entry
+            save_playbook(d, {"symbol": "NVDA", "symbols": ["NVDA"], "market": "us", "champion_rule": "trend50"})
+            earn_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + 12 * 3600))
+            set_earnings_calendar(d, {"NVDA": earn_iso})
+            res_earn = run_auto_paper_tick(d, _bull(130.0), symbol="NVDA")
+            self.assertEqual(res_earn["action"], "BLOCKED_BY_RISK_GATE")
+            self.assertIn("UsEarningsBlackout", res_earn["note"])
+
+    def test_phase7_alpha_decay_auto_demote_to_shadow(self) -> None:
+        """Phase 7: 20 degraded live/paper trades auto-demote execution mode to SHADOW."""
+        from app.services.auto_trader import load_paper_state
+        from app.services.microstructure_gates import evaluate_alpha_decay_and_demote
+        from app.services.order_router import get_execution_status, set_execution_mode
+        from app.services.workbench_db import save_full_paper_state_db
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            set_execution_mode(d, "live")
+            # Warmup check (<20 trades)
+            w = evaluate_alpha_decay_and_demote(d, min_trades=20)
+            self.assertEqual(w["status"], "warming_up")
+            self.assertFalse(w["demoted"])
+
+            # Inject 20 losing high-slippage trades
+            st = load_paper_state(d)
+            st["closed_trades"] = [
+                {
+                    "id": f"decay-{i}",
+                    "symbol": "BTCUSDT",
+                    "side": "long",
+                    "entry_price": 80000.0,
+                    "exit_price": 79000.0,
+                    "units": 0.1,
+                    "gross_pnl": -100.0,
+                    "fee_usd": 10.0,
+                    "funding_usd": 2.0,
+                    "net_pnl": -112.0,
+                    "pnl_r": -0.8,
+                    "slippage_bps": 18.0,
+                    "exit_reason": "STOP_LOSS",
+                    "closed_at": f"2026-12-25T00:{i:02d}:00Z",
+                }
+                for i in range(20)
+            ]
+            save_full_paper_state_db(d, st)
+
+            res = evaluate_alpha_decay_and_demote(d, min_trades=20, oos_baseline_r=0.20, oos_baseline_slip_bps=6.0, auto_demote=True)
+            self.assertTrue(res["decay_detected"])
+            self.assertTrue(res["demoted"])
+            self.assertEqual(res["mode_after"], "shadow")
+            self.assertEqual(get_execution_status(d)["mode"], "shadow")
+
+
 if __name__ == "__main__":
     unittest.main()

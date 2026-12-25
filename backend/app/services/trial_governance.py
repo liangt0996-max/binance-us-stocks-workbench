@@ -522,6 +522,8 @@ def run_walk_forward_validation(
     risk_per_trade: float = 0.005,
     market: str = "crypto",
     interval: str = "1h",
+    enable_tp1_trailing: bool = True,
+    regime_series: list[int] | None = None,
 ) -> dict[str, Any]:
     """3-fold rolling out-of-sample (OOS) Walk-Forward falsification using unified execution physics."""
     from app.services.execution_core import FrictionModel, run_unified_backtest
@@ -557,6 +559,7 @@ def run_walk_forward_validation(
         # Feed full history up to oos_end so indicators/ATR are strictly causal, evaluate only OOS slice
         slice_bars = bars[:oos_end]
         slice_sigs = signals[:oos_end]
+        slice_regime = regime_series[:oos_end] if regime_series is not None else None
         res = run_unified_backtest(
             slice_bars,
             slice_sigs,
@@ -566,6 +569,8 @@ def run_walk_forward_validation(
             market=market,
             friction=FrictionModel(fee_bps=fee_bps),
             use_stop_and_sizing=True,
+            enable_tp1_trailing=enable_tp1_trailing,
+            regime_series=slice_regime,
         )
         fold_trades = [t for t in res["trades"] if int(t.get("exit_idx", -1)) >= oos_start]
         fold_rets = res["bar_returns"][oos_start:oos_end]
@@ -646,4 +651,110 @@ def compare_rules_walk_forward(
         "passed_rules": passed,
         "best_rule": results[0]["rule"] if results else None,
         "results": results,
+    }
+
+
+def _build_causal_macro_regime_series(bars: list[dict[str, Any]], fast: int = 20, slow: int = 50) -> list[int]:
+    """Strictly causal higher-level trend regime proxy (+1 bull / -1 bear / 0 neutral) for OOS ablation."""
+    closes = [float(b.get("close") or 0.0) for b in bars]
+    out: list[int] = []
+    for i in range(len(closes)):
+        if i + 1 < slow:
+            out.append(0)
+            continue
+        sma_f = sum(closes[i + 1 - fast : i + 1]) / fast
+        sma_s = sum(closes[i + 1 - slow : i + 1]) / slow
+        if sma_f > sma_s * 1.003:
+            out.append(1)
+        elif sma_f < sma_s * 0.997:
+            out.append(-1)
+        else:
+            out.append(0)
+    return out
+
+
+def run_walk_forward_ablation(
+    bars: list[dict[str, Any]],
+    rule_name: str,
+    *,
+    folds: int = 3,
+    fee_bps: float = 10.0,
+    stop_atr_mult: float = 2.0,
+    market: str = "crypto",
+    interval: str = "1h",
+    regime_series: list[int] | None = None,
+) -> dict[str, Any]:
+    """Phase 7: 3-arm OOS Ablation falsification on identical folds.
+
+    Arms:
+      1. `baseline`: raw rule with stop-loss/sizing only (no 1.5R TP1/trailing, no regime gate)
+      2. `with_tp1_trailing`: baseline + 1.5R partial TP1 + breakeven stop + ATR trailing
+      3. `with_regime_gate`: with_tp1_trailing + causal Regime direction gate
+    """
+    eff_regime = regime_series if (regime_series is not None and len(regime_series) == len(bars)) else _build_causal_macro_regime_series(bars)
+
+    arm_base = run_walk_forward_validation(
+        bars, rule_name, folds=folds, fee_bps=fee_bps, stop_atr_mult=stop_atr_mult,
+        market=market, interval=interval, enable_tp1_trailing=False, regime_series=None,
+    )
+    arm_tp1 = run_walk_forward_validation(
+        bars, rule_name, folds=folds, fee_bps=fee_bps, stop_atr_mult=stop_atr_mult,
+        market=market, interval=interval, enable_tp1_trailing=True, regime_series=None,
+    )
+    arm_reg = run_walk_forward_validation(
+        bars, rule_name, folds=folds, fee_bps=fee_bps, stop_atr_mult=stop_atr_mult,
+        market=market, interval=interval, enable_tp1_trailing=True, regime_series=eff_regime,
+    )
+
+    def _summarize(arm_id: str, label: str, r: dict[str, Any]) -> dict[str, Any]:
+        stats = r.get("oos_stats") or {}
+        folds_list = r.get("folds") or []
+        max_dd = max((float(f.get("max_drawdown_pct") or 0.0) for f in folds_list), default=0.0)
+        return {
+            "arm": arm_id,
+            "label": label,
+            "verdict": r.get("verdict"),
+            "oos_return_pct": round(float(r.get("oos_return_pct") or 0.0), 2),
+            "oos_max_dd_pct": round(max_dd, 2),
+            "expectancy_r": round(float(stats.get("expectancy_r") or 0.0), 3),
+            "win_rate_pct": round(float(stats.get("win_rate_pct") or 0.0), 1),
+            "trade_count": int(stats.get("count") or 0),
+            "positive_folds": int(r.get("positive_folds") or 0),
+            "total_folds": int(r.get("total_folds") or folds),
+        }
+
+    rows = [
+        _summarize("baseline", "① 纯规则基线 (无TP1/无门控)", arm_base),
+        _summarize("with_tp1_trailing", "② +1.5R半仓保本 & ATR跟踪", arm_tp1),
+        _summarize("with_regime_gate", "③ +1.5R跟踪 & Regime方向门控", arm_reg),
+    ]
+
+    d_tp1_ret = round(rows[1]["oos_return_pct"] - rows[0]["oos_return_pct"], 2)
+    d_tp1_dd = round(rows[1]["oos_max_dd_pct"] - rows[0]["oos_max_dd_pct"], 2)
+    d_reg_ret = round(rows[2]["oos_return_pct"] - rows[1]["oos_return_pct"], 2)
+    d_reg_dd = round(rows[2]["oos_max_dd_pct"] - rows[1]["oos_max_dd_pct"], 2)
+
+    tp1_helped = (d_tp1_ret >= 0 and d_tp1_dd <= 0.5) or (d_tp1_dd <= -1.0 and d_tp1_ret >= -0.5)
+    regime_helped = (d_reg_ret >= 0 and d_reg_dd <= 0.5) or (d_reg_dd <= -1.0 and d_reg_ret >= -0.5)
+
+    best_arm = max(rows, key=lambda x: (x["expectancy_r"], x["oos_return_pct"], -x["oos_max_dd_pct"]))
+    return {
+        "rule": rule_name,
+        "bars_count": len(bars),
+        "folds": folds,
+        "arms": rows,
+        "deltas": {
+            "tp1_return_delta_pct": d_tp1_ret,
+            "tp1_dd_delta_pct": d_tp1_dd,
+            "tp1_helped": tp1_helped,
+            "regime_return_delta_pct": d_reg_ret,
+            "regime_dd_delta_pct": d_reg_dd,
+            "regime_helped": regime_helped,
+        },
+        "best_arm": best_arm["arm"],
+        "recommendation": (
+            f"OOS 最优配置：{best_arm['label']}（收益 {best_arm['oos_return_pct']:+.2f}%, "
+            f"最大回撤 {best_arm['oos_max_dd_pct']:.2f}%, 期望 {best_arm['expectancy_r']:+.3f}R）；"
+            f"1.5R半仓跟踪 {'有效' if tp1_helped else '未产生正增量'}，Regime门控 {'有效' if regime_helped else '未产生正增量'}"
+        ),
     }

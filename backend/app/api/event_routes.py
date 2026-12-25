@@ -504,6 +504,11 @@ def equity_audit_execution_status() -> dict[str, Any]:
     exec_st = get_execution_status(d)
     pb = load_playbook(d)
     syms = list(pb.get("symbols") or [pb.get("symbol", "BTCUSDT")])
+    from app.services.microstructure_gates import get_earnings_calendar
+    from app.services.workbench_db import connect_db, _get_kv
+
+    with connect_db(d) as _c:
+        last_decay = _get_kv(_c, "last_alpha_decay", None)
     return {
         **exec_st,
         "playbook_symbols": syms,
@@ -512,6 +517,8 @@ def equity_audit_execution_status() -> dict[str, Any]:
         "allow_us_short": bool(pb.get("allow_us_short", False)),
         "crypto_leverage": float(pb.get("crypto_leverage") or 1.5),
         "active_regimes": list_active_regime_biases(d, syms),
+        "alpha_decay": last_decay,
+        "earnings_calendar": get_earnings_calendar(d),
     }
 
 
@@ -543,3 +550,68 @@ def equity_audit_auto_trader_multi_tick(req: MultiTickRequest) -> dict[str, Any]
         mkt = "crypto" if sym.endswith(("USDT", "USDC")) else "us"
         bars_by_sym[sym] = _safe_fetch_bars_for_event(sym, mkt, req.interval, req.limit)
     return run_multi_symbol_paper_tick(d, bars_by_sym)
+
+
+class AblationRequest(BaseModel):
+    symbol: str = Field(default="BTCUSDT", min_length=1, max_length=32)
+    market: str = Field(default="crypto", min_length=2, max_length=16)
+    interval: str = Field(default="1h", min_length=1, max_length=10)
+    rule: str = Field(default="trend50", min_length=2, max_length=40)
+    limit: int = Field(default=240, ge=100, le=500)
+    folds: int = Field(default=3, ge=2, le=5)
+    fee_bps: float = Field(default=10.0, ge=0.0, le=100.0)
+    stop_atr_mult: float = Field(default=2.0, ge=0.5, le=6.0)
+
+
+class AlphaDecayCheckRequest(BaseModel):
+    min_trades: int = Field(default=20, ge=5, le=100)
+    oos_baseline_r: float = Field(default=0.20, ge=-1.0, le=3.0)
+    oos_baseline_slip_bps: float = Field(default=6.0, ge=0.5, le=50.0)
+    auto_demote: bool = True
+
+
+class EarningsCalendarRequest(BaseModel):
+    entries: dict[str, str] = Field(default_factory=dict)
+
+
+@router.post("/walk-forward/ablation")
+def equity_audit_walk_forward_ablation(req: AblationRequest) -> dict[str, Any]:
+    """Phase 7: 3-arm OOS Ablation comparing Baseline vs +1.5R TP1/Trailing vs +Regime Gate."""
+    from app.api.equity_audit import _safe_fetch_bars_for_event
+    from app.services.trial_governance import run_walk_forward_ablation
+
+    bars = _safe_fetch_bars_for_event(req.symbol.upper(), req.market.lower(), req.interval, req.limit)
+    if len(bars) < 90:
+        raise HTTPException(status_code=400, detail=f"可用 K 线不足 90 根（仅 {len(bars)} 根），无法执行三组消融验证")
+    return run_walk_forward_ablation(
+        bars,
+        req.rule,
+        folds=req.folds,
+        fee_bps=req.fee_bps,
+        stop_atr_mult=req.stop_atr_mult,
+        market=req.market.lower(),
+        interval=req.interval,
+    )
+
+
+@router.post("/execution/alpha-decay/check")
+def equity_audit_alpha_decay_check(req: AlphaDecayCheckRequest) -> dict[str, Any]:
+    """Phase 7: Evaluate rolling realized pnl_r & slippage vs OOS baseline; auto-demote to SHADOW on decay."""
+    from app.services.microstructure_gates import evaluate_alpha_decay_and_demote
+
+    return evaluate_alpha_decay_and_demote(
+        _data_dir(),
+        min_trades=req.min_trades,
+        oos_baseline_r=req.oos_baseline_r,
+        oos_baseline_slip_bps=req.oos_baseline_slip_bps,
+        auto_demote=req.auto_demote,
+    )
+
+
+@router.post("/execution/earnings-calendar")
+def equity_audit_set_earnings_calendar(req: EarningsCalendarRequest) -> dict[str, Any]:
+    """Phase 7: Register or clear upcoming US equity earnings dates for 24h blackout protection."""
+    from app.services.microstructure_gates import set_earnings_calendar
+
+    cal = set_earnings_calendar(_data_dir(), req.entries)
+    return {"ok": True, "earnings_calendar": cal}

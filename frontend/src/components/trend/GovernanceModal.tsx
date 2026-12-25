@@ -283,6 +283,25 @@ export function GovernanceModal({
   const [wfLoading, setWfLoading] = useState(false)
   const [wfRes, setWfRes] = useState<WalkForwardRes | null>(null)
   const [wfErr, setWfErr] = useState<string | null>(null)
+  const [ablationLoading, setAblationLoading] = useState(false)
+  const [ablationRes, setAblationRes] = useState<{
+    rule: string
+    bars_count: number
+    folds: number
+    recommendation: string
+    arms: Array<{
+      arm: string
+      label: string
+      verdict: string
+      oos_return_pct: number
+      oos_max_dd_pct: number
+      expectancy_r: number
+      win_rate_pct: number
+      trade_count: number
+      positive_folds: number
+      total_folds: number
+    }>
+  } | null>(null)
   const [promoteErr, setPromoteErr] = useState<string | null>(null)
   const [promoteRes, setPromoteRes] = useState<PromotionGateResponse | null>(null)
 
@@ -307,6 +326,7 @@ export function GovernanceModal({
     playbook_auto_enabled?: boolean
     allow_us_short?: boolean
     crypto_leverage?: number
+    alpha_decay?: { status?: string; decay_detected?: boolean; demoted?: boolean; note?: string; sample_size?: number } | null
   } | null>(null)
   const [ledgerData, setLedgerData] = useState<{
     portfolio?: { open_risk_pct?: number; gross_leverage?: number; unrealized_pnl?: number }
@@ -600,6 +620,55 @@ export function GovernanceModal({
       setWfLoading(false)
     }
   }, [symbol, market, interval, feeBps])
+
+  const runAblation = useCallback(async () => {
+    setAblationLoading(true)
+    setWfErr(null)
+    try {
+      const r = await fetch('/api/equity-audit/walk-forward/ablation', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          symbol,
+          market,
+          interval,
+          rule: championRule,
+          limit: 240,
+          folds: 3,
+          fee_bps: Math.max(0, Number(feeBps) || 10),
+          stop_atr_mult: 2.0,
+        }),
+      })
+      const data = await r.json()
+      if (!r.ok) throw new Error(data.detail || `HTTP ${r.status}`)
+      setAblationRes(data)
+    } catch (e) {
+      setWfErr(e instanceof Error ? e.message : '三组消融证伪失败')
+    } finally {
+      setAblationLoading(false)
+    }
+  }, [symbol, market, interval, championRule, feeBps])
+
+  const triggerAlphaDecayCheck = useCallback(async () => {
+    setGatewayBusy(true)
+    setModeAErr(null)
+    setModeAMsg(null)
+    try {
+      const resp = await fetch('/api/equity-audit/execution/alpha-decay/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ min_trades: 20, oos_baseline_r: 0.2, oos_baseline_slip_bps: 6.0, auto_demote: true }),
+      })
+      const data = await resp.json()
+      if (!resp.ok) throw new Error(data.detail || `HTTP ${resp.status}`)
+      setModeAMsg(data.note || '衰减检测完成')
+      await loadAutoStatus()
+    } catch (err) {
+      setModeAErr(err instanceof Error ? err.message : '实盘衰减检测失败')
+    } finally {
+      setGatewayBusy(false)
+    }
+  }, [loadAutoStatus])
 
   const runPromotion = useCallback(async () => {
     setPromoteLoading(true)
@@ -991,8 +1060,57 @@ export function GovernanceModal({
                     <Trophy className="h-3.5 w-3.5" />
                     <span>{promoteLoading ? '样本外检验中...' : '运行三关晋升测试'}</span>
                   </button>
+                  <button
+                    type="button"
+                    disabled={ablationLoading}
+                    onClick={runAblation}
+                    className="inline-flex items-center gap-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-500/25 disabled:opacity-50"
+                  >
+                    <span>{ablationLoading ? '消融对照中...' : 'OOS 三组消融对照'}</span>
+                  </button>
                 </div>
               </div>
+
+              {ablationRes && (
+                <div className="space-y-2 rounded-lg border border-amber-500/30 bg-base/50 p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold text-amber-300">
+                      Phase 7 · OOS 三组消融对照（{ablationRes.rule} · {ablationRes.bars_count}K · {ablationRes.folds}折）
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-secondary">{ablationRes.recommendation}</div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left font-mono text-[11px]">
+                      <thead>
+                        <tr className="border-b border-border text-[10px] text-muted">
+                          <th className="py-1 pr-2">对照实验组</th>
+                          <th className="py-1 pr-2 text-right">OOS收益</th>
+                          <th className="py-1 pr-2 text-right">最大回撤</th>
+                          <th className="py-1 pr-2 text-right">期望R</th>
+                          <th className="py-1 pr-2 text-right">胜率</th>
+                          <th className="py-1 text-right">正收益折</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ablationRes.arms.map(a => (
+                          <tr key={a.arm} className="border-b border-border/40">
+                            <td className="py-1 pr-2 text-foreground">{a.label}</td>
+                            <td className={cn('py-1 pr-2 text-right', a.oos_return_pct >= 0 ? 'text-bull' : 'text-danger')}>
+                              {a.oos_return_pct >= 0 ? '+' : ''}{a.oos_return_pct.toFixed(2)}%
+                            </td>
+                            <td className="py-1 pr-2 text-right text-secondary">{a.oos_max_dd_pct.toFixed(2)}%</td>
+                            <td className={cn('py-1 pr-2 text-right', a.expectancy_r >= 0 ? 'text-bull' : 'text-danger')}>
+                              {a.expectancy_r >= 0 ? '+' : ''}{a.expectancy_r.toFixed(3)}R
+                            </td>
+                            <td className="py-1 pr-2 text-right text-secondary">{a.win_rate_pct.toFixed(1)}% ({a.trade_count}笔)</td>
+                            <td className="py-1 text-right text-secondary">{a.positive_folds}/{a.total_folds}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
 
               {wfErr && (
                 <div className="rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
@@ -1267,6 +1385,24 @@ export function GovernanceModal({
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={gatewayBusy}
+                      onClick={triggerAlphaDecayCheck}
+                      className={cn(
+                        'rounded border px-2 py-1 text-[10.5px]',
+                        execStatus?.alpha_decay?.decay_detected
+                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                          : 'border-border bg-surface text-secondary hover:text-foreground',
+                      )}
+                      title={execStatus?.alpha_decay?.note || '检测近20笔实盘是否出现Alpha衰减'}
+                    >
+                      {execStatus?.alpha_decay?.demoted
+                        ? '已衰减降级'
+                        : execStatus?.alpha_decay?.decay_detected
+                          ? 'Alpha衰减告警'
+                          : '衰减检测'}
+                    </button>
                     <button
                       type="button"
                       disabled={gatewayBusy}

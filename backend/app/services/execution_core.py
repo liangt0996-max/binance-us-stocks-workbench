@@ -340,6 +340,8 @@ def run_unified_backtest(
     market: str = "crypto",
     friction: FrictionModel | None = None,
     use_stop_and_sizing: bool = True,
+    enable_tp1_trailing: bool = True,
+    regime_series: list[int] | None = None,
 ) -> dict[str, Any]:
     """Run strictly causal bar-by-bar backtest using the exact same execution physics as `auto_trader`.
 
@@ -407,7 +409,7 @@ def run_unified_backtest(
             )
 
             # Phase 4: 1.5R partial TP1 (50%) + Breakeven stop + ATR trailing for runner
-            if use_stop_and_sizing:
+            if use_stop_and_sizing and enable_tp1_trailing:
                 part = apply_tp1_breakeven_and_trailing(
                     pos=pos,
                     bar_high=h,
@@ -499,8 +501,10 @@ def run_unified_backtest(
                 })
                 pos = None
 
-        # 2. Open new position on bar open if flat and signal != 0
-        if pos is None and target_sig in (1, -1):
+        # 2. Open new position on bar open if flat and signal != 0 (respecting optional causal regime_series)
+        regime_dir = int(regime_series[i - 1]) if (regime_series is not None and (i - 1) < len(regime_series)) else 0
+        regime_ok = (regime_dir == 0) or (regime_dir == target_sig)
+        if pos is None and target_sig in (1, -1) and regime_ok:
             side = "long" if target_sig == 1 else "short"
             expected_fill = o
             actual_fill = apply_entry_slippage(expected_fill, side, slip_bps)

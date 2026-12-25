@@ -60,6 +60,9 @@ def collect_unified_snapshot(data_dir: Path) -> dict[str, Any]:
     ev = load_event_state(data_dir)
     studio = get_studio_state(data_dir)
 
+    from app.services.workbench_db import connect_db, _get_kv
+    with connect_db(data_dir) as _c:
+        alpha_decay = _get_kv(_c, "last_alpha_decay", None)
     positions = list(paper.get("positions") or [])
     closed = list(paper.get("closed_trades") or [])
     shadows = list(ev.get("shadow_results") or [])

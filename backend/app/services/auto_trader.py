@@ -434,6 +434,10 @@ def run_auto_paper_tick(
     spread_bps: float | None = None,
     data_age_ms: float | None = None,
     mark_prices: dict[str, float] | None = None,
+    funding_rate: float | None = None,
+    oi_change_pct: float | None = None,
+    earnings_override: dict[str, Any] | None = None,
+    fetch_live_funding: bool = False,
 ) -> dict[str, Any]:
     """Execute one pure-code deterministic paper tick using unified execution physics & portfolio MTM."""
     pb = load_playbook(data_dir)
@@ -666,9 +670,33 @@ def run_auto_paper_tick(
         from app.services.event_engine import get_active_regime_bias
         from app.services.workbench_db import connect_db, _get_kv
 
+        from app.services.microstructure_gates import (
+            evaluate_crypto_crowding_gate,
+            evaluate_us_earnings_blackout,
+        )
+
         side = "long" if target_sig == 1 else "short"
         pos_market = _infer_market(tick_sym, str(pb.get("market") or "crypto"))
         us_short_blocked = (pos_market == "us") and (side == "short") and (not bool(pb.get("allow_us_short", False)))
+        if pos_market == "crypto":
+            micro_gate = evaluate_crypto_crowding_gate(
+                symbol=tick_sym,
+                side=side,
+                funding_rate=funding_rate,
+                oi_change_pct=oi_change_pct,
+                fetch_live=fetch_live_funding,
+            )
+            earnings_gate = {"allowed": True, "reason": ""}
+        else:
+            micro_gate = {"allowed": True, "size_mult": 1.0, "reason": ""}
+            earnings_gate = evaluate_us_earnings_blackout(
+                data_dir,
+                symbol=tick_sym,
+                now_ts=now_ts,
+                earnings_override=earnings_override,
+            )
+        micro_blocked = (not micro_gate.get("allowed", True)) or (not earnings_gate.get("allowed", True))
+        micro_size_mult = float(micro_gate.get("size_mult") or 1.0)
         regime_info = get_active_regime_bias(data_dir, tick_sym)
         regime_dir = int(regime_info.get("direction") or 0)
         regime_conflict = (regime_dir != 0) and (regime_dir != target_sig)
@@ -715,12 +743,15 @@ def run_auto_paper_tick(
             and (not regime_conflict)
             and (not reconcile_locked)
             and (not us_short_blocked)
+            and (not micro_blocked)
         )
         risk_verdict = {
             "overall_allowed": overall_ok,
             "pre_trade": pre.to_dict(),
             "portfolio_gate": port_gate,
             "regime_gate": {**regime_info, "conflict": regime_conflict},
+            "microstructure_gate": micro_gate,
+            "earnings_gate": earnings_gate,
             "reconcile_locked": reconcile_locked,
             "us_short_blocked": us_short_blocked,
             "telemetry": telemetry,
@@ -730,7 +761,7 @@ def run_auto_paper_tick(
             from app.services.order_router import route_order
 
             eff_leverage = max(1.0, min(1.5, float(pb.get("crypto_leverage") or 1.5))) if pos_market == "crypto" else 1.0
-            notional = min(pre.recommended_notional, float(st["cash"]) * 0.95 * eff_leverage)
+            notional = min(pre.recommended_notional * micro_size_mult, float(st["cash"]) * 0.95 * eff_leverage)
             units = notional / actual_entry
             # Persist any exit/funding state before routing through single OrderRouter gateway
             _sync_positions_container(st)
@@ -785,19 +816,16 @@ def run_auto_paper_tick(
                 note = f"执行网关拦截开仓：{routed.get('reason') or 'router_rejected'}"
         else:
             action = "BLOCKED_BY_RISK_GATE"
-            reason = (
-                "ReconcileLocked: 持仓对账锁定，禁止开新仓"
-                if reconcile_locked
-                else (
-                    "UsEquityShortBlocked: 美股现货/代币化标的默认禁止裸空（需在剧本显式开启融券）"
-                    if us_short_blocked
-                    else (
-                        f"RegimeConflict: 逆事件主线方向拦截（{regime_info.get('label')}）"
-                        if regime_conflict
-                        else (pre.reason or port_gate.get("reason") or "触发硬熔断开关")
-                    )
-                )
-            )
+            if reconcile_locked:
+                reason = "ReconcileLocked: 持仓对账锁定，禁止开新仓"
+            elif us_short_blocked:
+                reason = "UsEquityShortBlocked: 美股现货/代币化标的默认禁止裸空（需在剧本显式开启融券）"
+            elif micro_blocked:
+                reason = str(micro_gate.get("reason") or earnings_gate.get("reason") or "微结构闸门拦截")
+            elif regime_conflict:
+                reason = f"RegimeConflict: 逆事件主线方向拦截（{regime_info.get('label')}）"
+            else:
+                reason = pre.reason or port_gate.get("reason") or "触发硬熔断开关" 
             note = f"硬风控拦截开仓：{reason}"
 
     _sync_positions_container(st)
@@ -818,6 +846,12 @@ def run_auto_paper_tick(
         open_risk_usd=mtm_final["open_risk_usd"],
         open_risk_pct=mtm_final["open_risk_pct"],
     )
+    if closed_notes:
+        try:
+            from app.services.microstructure_gates import evaluate_alpha_decay_and_demote
+            evaluate_alpha_decay_and_demote(data_dir)
+        except Exception:
+            pass
 
     return {
         "action": action,
