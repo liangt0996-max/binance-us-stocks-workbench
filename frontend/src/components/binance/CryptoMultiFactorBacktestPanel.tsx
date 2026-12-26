@@ -171,9 +171,15 @@ export function CryptoMultiFactorBacktestPanel() {
     setFactorList(p.factor_list.map(item => ({ ...item })))
     setFilterList(p.filter_list.map(item => ({ ...item })))
     setFilterListPost(p.filter_list_post.map(item => ({ ...item })))
-    if (p.interval === '1h') {
-      setStartDate('2026-04-15')
-      setEndDate('2026-06-01')
+    if (p.symbols && p.symbols.length > 0) {
+      setSymbolsText(p.symbols.join(', '))
+    }
+    if (p.id.startsWith('crypto_97340_')) {
+      setStartDate('2026-11-25')
+      setEndDate('2026-12-26')
+    } else if (p.interval === '1h') {
+      setStartDate('2026-11-25')
+      setEndDate('2026-12-26')
     } else {
       setStartDate(DEFAULT_START)
       setEndDate(DEFAULT_END)
