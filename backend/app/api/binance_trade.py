@@ -644,9 +644,20 @@ def get_us_movers(
     sort_by: str = Query("gainers"),
     limit: int = Query(30, ge=5, le=100),
 ) -> dict[str, Any]:
-    """美股盘前/盘中异动与跳空扫描 (gainers/losers/gap_up/gap_down/active)。"""
+    """美股盘前/盘中异动与跳空扫描（支持 preset=crypto/crypto_majors/crypto_all 切入加密货币 24/7 扫描）。"""
     from app.services.us_scanner import scan_us_movers
     return scan_us_movers(preset=preset, sort_by=sort_by, limit=limit)
+
+
+@router.get("/scanner/crypto-movers")
+def get_crypto_movers(
+    universe: str = Query("top60"),
+    sort_by: str = Query("gainers"),
+    limit: int = Query(30, ge=5, le=100),
+) -> dict[str, Any]:
+    """加密货币 USDT 永续合约 24/7 实时异动扫描 (gainers/losers/volatility/abs_move/active)。"""
+    from app.services.us_scanner import scan_crypto_movers
+    return scan_crypto_movers(universe=universe, sort_by=sort_by, limit=limit)
 
 
 @router.get("/scanner/options/{symbol}")

@@ -114,17 +114,32 @@ export function USScanner() {
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const presets = presetsQuery.data?.presets ?? [
+  const basePresets = presetsQuery.data?.presets ?? [
     { id: 'core', name: '美股精选核心池', description: '', count: 45 },
     { id: 'nasdaq100', name: '纳斯达克 100 (NDX)', description: '', count: 112 },
     { id: 'sp500_top', name: '标普 500 头部全行业池', description: '', count: 200 },
   ]
+  const presets = [
+    ...basePresets,
+    { id: 'crypto', name: '加密货币 Top 60 永续 (24/7)', description: 'Binance/Gate/OKX 24h 实时异动', count: 60 },
+    { id: 'crypto_majors', name: '加密货币主流币池 (24/7)', description: 'BTC/ETH/SOL 等主流永续合约', count: 24 },
+  ]
+  const isCryptoPreset = preset.startsWith('crypto')
+  const activeSortTabs = isCryptoPreset
+    ? [
+        { key: 'gainers' as SortBy, label: '涨幅领涨 (24h)' },
+        { key: 'losers' as SortBy, label: '跌幅领跌 (24h)' },
+        { key: 'gap_up' as SortBy, label: '高振幅 (24h)' },
+        { key: 'gap_down' as SortBy, label: '绝对异动' },
+        { key: 'active' as SortBy, label: '成交额最活跃' },
+      ]
+    : SORT_TABS
 
   return (
     <div className="min-h-full bg-base pb-12">
       <PageHeader
         title="美股异动与期权雷达"
-        subtitle="盘前/盘中跳空扫描 · 期权 Max Pain 与 Unusual Activity · 美股盘后复盘简报"
+        subtitle="美股跳空 + 加密货币 24/7 永续异动扫描 · 期权 Max Pain 与 Unusual Activity · 盘后复盘简报"
         right={
           <div className="flex items-center gap-2">
             <select
@@ -141,11 +156,11 @@ export function USScanner() {
             <button
               type="button"
               onClick={() => syncMut.mutate(preset)}
-              disabled={syncMut.isPending}
+              disabled={syncMut.isPending || isCryptoPreset}
               className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-foreground hover:bg-elevated disabled:opacity-50"
             >
               <Database className={cn('h-3.5 w-3.5 text-accent', syncMut.isPending && 'animate-spin')} />
-              {syncMut.isPending ? '分层同步中…' : '同步此标的池'}
+              {isCryptoPreset ? '实时拉取 (免同步)' : syncMut.isPending ? '分层同步中…' : '同步此标的池'}
             </button>
           </div>
         }
@@ -184,7 +199,7 @@ export function USScanner() {
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
-                {SORT_TABS.map(st => (
+                {activeSortTabs.map(st => (
                   <button
                     key={st.key}
                     type="button"
@@ -213,7 +228,7 @@ export function USScanner() {
 
             <div className="overflow-hidden rounded-xl border border-border bg-surface">
               {moversQuery.isLoading ? (
-                <div className="p-10 text-center text-sm text-muted">正在扫描美股跳空与盘中异动…</div>
+                <div className="p-10 text-center text-sm text-muted">{isCryptoPreset ? '正在扫描加密货币 24/7 永续异动…' : '正在扫描美股跳空与盘中异动…'}</div>
               ) : moversQuery.isError || !moversQuery.data ? (
                 <div className="p-8 text-center text-sm text-danger">扫描失败，请点击重新扫描。</div>
               ) : (
@@ -224,7 +239,7 @@ export function USScanner() {
                         <th className="px-4 py-2.5 font-medium">标的</th>
                         <th className="px-3 py-2.5 text-right font-medium">最新价</th>
                         <th className="px-3 py-2.5 text-right font-medium">涨跌幅</th>
-                        <th className="px-3 py-2.5 text-right font-medium">跳空缺口 (Gap%)</th>
+                        <th className="px-3 py-2.5 text-right font-medium">{isCryptoPreset ? '数据源' : '跳空缺口 (Gap%)'}</th>
                         <th className="px-3 py-2.5 text-right font-medium">日内振幅</th>
                         <th className="px-3 py-2.5 text-right font-medium">成交额</th>
                         <th className="px-3 py-2.5 font-medium">异动标签</th>
@@ -239,13 +254,13 @@ export function USScanner() {
                           <tr key={row.symbol} className="hover:bg-elevated/40">
                             <td className="px-4 py-2.5 font-bold text-foreground">{row.symbol}</td>
                             <td className="px-3 py-2.5 text-right text-foreground">
-                              {row.last_price != null ? `$${row.last_price.toFixed(2)}` : '--'}
+                              {row.last_price != null ? `$${row.last_price >= 10 ? row.last_price.toFixed(2) : row.last_price.toFixed(4)}` : '--'}
                             </td>
                             <td className={cn('px-3 py-2.5 text-right font-semibold', up ? 'text-bull' : 'text-bear')}>
                               {fmtPct(row.change_pct)}
                             </td>
-                            <td className={cn('px-3 py-2.5 text-right', gapUp ? 'text-bull' : 'text-bear')}>
-                              {fmtPct(row.gap_pct)}
+                            <td className={cn('px-3 py-2.5 text-right', isCryptoPreset ? 'text-muted text-[11px]' : gapUp ? 'text-bull' : 'text-bear')}>
+                              {isCryptoPreset ? row.source : fmtPct(row.gap_pct)}
                             </td>
                             <td className="px-3 py-2.5 text-right text-secondary">
                               {fmtPct(row.range_pct, false)}
@@ -269,23 +284,29 @@ export function USScanner() {
                             </td>
                             <td className="px-4 py-2.5 text-right font-sans">
                               <div className="inline-flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setOptSymbol(row.symbol)
-                                    setOptInput(row.symbol)
-                                    setOptExp(undefined)
-                                    setTab('options')
-                                  }}
-                                  className="text-[11px] text-accent hover:underline"
-                                >
-                                  看期权
-                                </button>
+                                {!isCryptoPreset && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOptSymbol(row.symbol)
+                                      setOptInput(row.symbol)
+                                      setOptExp(undefined)
+                                      setTab('options')
+                                    }}
+                                    className="text-[11px] text-accent hover:underline"
+                                  >
+                                    看期权
+                                  </button>
+                                )}
                                 <Link
-                                  to={`/trade?symbol=${encodeURIComponent(row.symbol)}`}
+                                  to={
+                                    isCryptoPreset
+                                      ? `/trend?symbol=${encodeURIComponent(row.symbol)}&market=crypto`
+                                      : `/trade?symbol=${encodeURIComponent(row.symbol)}`
+                                  }
                                   className="inline-flex items-center gap-0.5 text-[11px] text-foreground hover:text-accent"
                                 >
-                                  交易 <ArrowUpRight className="h-3 w-3" />
+                                  {isCryptoPreset ? '趋势分析' : '交易'} <ArrowUpRight className="h-3 w-3" />
                                 </Link>
                               </div>
                             </td>

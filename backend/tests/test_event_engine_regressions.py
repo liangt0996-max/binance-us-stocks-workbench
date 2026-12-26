@@ -1358,5 +1358,76 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertAlmostEqual(summary["regime_guard"]["recommended_leverage_scale"], 0.3, places=4)
 
 
+    def test_phase10_crypto_abnormal_scanner(self):
+        """Phase 10 (v36): crypto abnormal movers normalization, filtering, tags, sort modes, and preset routing."""
+        from unittest.mock import patch
+        from app.services.us_scanner import scan_crypto_movers, scan_us_movers
+
+        sample_tickers = [
+            {
+                "symbol": "BTCUSDT", "last_price": 95000.0, "open": 90000.0,
+                "high": 96500.0, "low": 89000.0, "change_pct": 5.56,
+                "volume": 30000.0, "dollar_volume": 2_850_000_000.0, "source": "binance_fapi",
+            },
+            {
+                "symbol": "SOLUSDT", "last_price": 240.0, "open": 205.0,
+                "high": 248.0, "low": 200.0, "change_pct": 17.07,
+                "volume": 2_500_000.0, "dollar_volume": 600_000_000.0, "source": "binance_fapi",
+            },
+            {
+                "symbol": "DOGEUSDT", "last_price": 0.28, "open": 0.34,
+                "high": 0.35, "low": 0.27, "change_pct": -17.65,
+                "volume": 400_000_000.0, "dollar_volume": 112_000_000.0, "source": "binance_fapi",
+            },
+            {
+                "symbol": "PEPEUSDT", "last_price": 0.000021, "open": 0.000019,
+                "high": 0.000024, "low": 0.000018, "change_pct": 10.53,
+                "volume": 1e12, "dollar_volume": 80_000_000.0, "source": "binance_fapi",
+            },
+            # Stablecoin and leveraged token should be filtered out
+            {
+                "symbol": "USDCUSDT", "last_price": 1.0, "open": 1.0,
+                "high": 1.001, "low": 0.999, "change_pct": 0.0,
+                "volume": 1e8, "dollar_volume": 100_000_000.0, "source": "binance_fapi",
+            },
+            {
+                "symbol": "BTCUPUSDT", "last_price": 12.0, "open": 10.0,
+                "high": 13.0, "low": 9.0, "change_pct": 20.0,
+                "volume": 1e6, "dollar_volume": 12_000_000.0, "source": "binance_fapi",
+            },
+        ]
+
+        # 1. Gainers sort + filtering + abnormal tags
+        res_g = scan_crypto_movers(universe="top60", sort_by="gainers", limit=10, raw_tickers=sample_tickers)
+        self.assertEqual(res_g["market"], "crypto")
+        self.assertEqual(res_g["session"], "CRYPTO_24_7")
+        syms = [r["symbol"] for r in res_g["rows"]]
+        self.assertNotIn("USDCUSDT", syms)
+        self.assertNotIn("BTCUPUSDT", syms)
+        self.assertEqual(syms[0], "SOLUSDT")
+        sol_tags = res_g["rows"][0]["tags"]
+        self.assertIn("暴涨异动", sol_tags)
+        self.assertIn("高振幅", sol_tags)
+        self.assertIn("巨量活跃", sol_tags)
+
+        # 2. Losers sort
+        res_l = scan_crypto_movers(universe="top60", sort_by="losers", limit=10, raw_tickers=sample_tickers)
+        self.assertEqual(res_l["rows"][0]["symbol"], "DOGEUSDT")
+        self.assertIn("暴跌异动", res_l["rows"][0]["tags"])
+
+        # 3. Volatility (alias gap_up) and abs_move (alias gap_down) and active
+        res_v = scan_crypto_movers(universe="top60", sort_by="gap_up", limit=10, raw_tickers=sample_tickers)
+        self.assertEqual(res_v["rows"][0]["symbol"], "PEPEUSDT")  # (24-18)/18 = 33.33%
+        res_a = scan_crypto_movers(universe="top60", sort_by="active", limit=10, raw_tickers=sample_tickers)
+        self.assertEqual(res_a["rows"][0]["symbol"], "BTCUSDT")
+
+        # 4. scan_us_movers(preset="crypto") seamlessly delegates to scan_crypto_movers
+        with patch("app.services.us_scanner.scan_crypto_movers", return_value=res_g) as mock_fn:
+            routed = scan_us_movers(preset="crypto", sort_by="gainers", limit=20)
+            mock_fn.assert_called_once_with(universe="top60", sort_by="gainers", limit=20)
+            self.assertEqual(routed["preset"], "crypto")
+            self.assertEqual(routed["market"], "crypto")
+
+
 if __name__ == "__main__":
     unittest.main()

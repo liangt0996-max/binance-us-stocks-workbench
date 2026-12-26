@@ -8,7 +8,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+import time
+from datetime import datetime, timezone
 from typing import Any
 
 from tivelo_market_us.rules import normalize_us_symbol
@@ -20,6 +21,300 @@ from app.market_time import current_us_session, us_now
 logger = logging.getLogger(__name__)
 
 
+# ── 加密货币 24/7 永续合约异动扫描 (Binance FAPI -> Gate.io -> OKX 自动降级) ──
+_CRYPTO_MOVERS_CACHE: dict[str, tuple[float, list[dict[str, Any]], str]] = {}
+_CRYPTO_MOVERS_TTL_SEC = 30.0
+_CRYPTO_PRESET_ALIASES = {
+    "crypto": "top60",
+    "crypto_top60": "top60",
+    "crypto_majors": "majors",
+    "crypto_all": "all",
+}
+
+
+def _safe_float(val: Any) -> float | None:
+    if val is None or val == "":
+        return None
+    try:
+        v = float(val)
+        return v if v == v else None  # guard NaN
+    except (TypeError, ValueError):
+        return None
+
+
+def _fetch_live_crypto_tickers() -> tuple[list[dict[str, Any]], str]:
+    """按 Binance FAPI -> Gate.io USDT Perp -> OKX SWAP 顺序拉取 24h 永续合约行情。"""
+    from app.binance_crypto.crypto_client import get_crypto_live_status
+    from app.binance_crypto.quantclass_bridge import (
+        _http_get_json_simple,
+        _is_valid_crypto_base,
+    )
+
+    # 1. Binance FAPI USDT-M 24hr tickers
+    try:
+        live_st = get_crypto_live_status()
+        fapi_base = str(live_st.get("fapi_base_url") or "https://fapi.binance.com").rstrip("/")
+        raw = _http_get_json_simple(f"{fapi_base}/fapi/v1/ticker/24hr", timeout=6.0)
+        if isinstance(raw, list) and raw:
+            out: list[dict[str, Any]] = []
+            for r in raw:
+                sym = str(r.get("symbol", "")).upper()
+                if not sym.endswith("USDT"):
+                    continue
+                base = sym[:-4]
+                if not _is_valid_crypto_base(base):
+                    continue
+                last_p = _safe_float(r.get("lastPrice"))
+                if last_p is None or last_p <= 0:
+                    continue
+                out.append({
+                    "symbol": sym,
+                    "base_asset": base,
+                    "last_price": last_p,
+                    "open": _safe_float(r.get("openPrice")),
+                    "prev_close": _safe_float(r.get("openPrice")),
+                    "high": _safe_float(r.get("highPrice")),
+                    "low": _safe_float(r.get("lowPrice")),
+                    "change_pct": _safe_float(r.get("priceChangePercent")),
+                    "volume": _safe_float(r.get("volume")) or 0.0,
+                    "dollar_volume": _safe_float(r.get("quoteVolume")) or 0.0,
+                    "source": "binance_fapi",
+                })
+            if out:
+                return out, "binance_fapi"
+    except Exception as exc:
+        logger.debug("Binance FAPI crypto movers fetch failed: %s", exc)
+
+    # 2. Gate.io USDT Perpetual tickers
+    try:
+        raw = _http_get_json_simple("https://api.gateio.ws/api/v4/futures/usdt/tickers", timeout=8.0)
+        if isinstance(raw, list) and raw:
+            out = []
+            for r in raw:
+                contract = str(r.get("contract", "")).upper()
+                if not contract.endswith("_USDT"):
+                    continue
+                base = contract[:-5]
+                if base == "GRAM":
+                    base = "TON"
+                if not _is_valid_crypto_base(base):
+                    continue
+                last_p = _safe_float(r.get("last"))
+                if last_p is None or last_p <= 0:
+                    continue
+                chg = _safe_float(r.get("change_percentage"))
+                prev_c = round(last_p / (1.0 + chg / 100.0), 8) if (chg is not None and (1.0 + chg / 100.0) > 0) else None
+                out.append({
+                    "symbol": f"{base}USDT",
+                    "base_asset": base,
+                    "last_price": last_p,
+                    "open": prev_c,
+                    "prev_close": prev_c,
+                    "high": _safe_float(r.get("high_24h")),
+                    "low": _safe_float(r.get("low_24h")),
+                    "change_pct": chg,
+                    "volume": _safe_float(r.get("volume_24h_base")) or 0.0,
+                    "dollar_volume": _safe_float(r.get("volume_24h_quote")) or 0.0,
+                    "source": "gate_perp",
+                })
+            if out:
+                return out, "gate_perp"
+    except Exception as exc:
+        logger.debug("Gate.io crypto movers fetch failed: %s", exc)
+
+    # 3. OKX USDT SWAP tickers
+    try:
+        resp = _http_get_json_simple("https://www.okx.com/api/v5/market/tickers?instType=SWAP", timeout=8.0)
+        raw = resp.get("data", []) if isinstance(resp, dict) else []
+        if isinstance(raw, list) and raw:
+            out = []
+            for r in raw:
+                inst = str(r.get("instId", "")).upper()
+                if not inst.endswith("-USDT-SWAP"):
+                    continue
+                base = inst.split("-")[0]
+                if not _is_valid_crypto_base(base):
+                    continue
+                last_p = _safe_float(r.get("last"))
+                if last_p is None or last_p <= 0:
+                    continue
+                open_p = _safe_float(r.get("open24h"))
+                chg = round((last_p - open_p) / open_p * 100.0, 2) if (open_p and open_p > 0) else None
+                vol_ccy = _safe_float(r.get("volCcy24h")) or 0.0
+                dollar_vol = round(vol_ccy * last_p, 2)
+                out.append({
+                    "symbol": f"{base}USDT",
+                    "base_asset": base,
+                    "last_price": last_p,
+                    "open": open_p,
+                    "prev_close": open_p,
+                    "high": _safe_float(r.get("high24h")),
+                    "low": _safe_float(r.get("low24h")),
+                    "change_pct": chg,
+                    "volume": vol_ccy,
+                    "dollar_volume": dollar_vol,
+                    "source": "okx_swap",
+                })
+            if out:
+                return out, "okx_swap"
+    except Exception as exc:
+        logger.debug("OKX SWAP crypto movers fetch failed: %s", exc)
+
+    return [], "offline_fallback"
+
+
+def scan_crypto_movers(
+    *,
+    universe: str = "top60",
+    sort_by: str = "gainers",
+    limit: int = 30,
+    raw_tickers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """扫描加密货币 USDT 永续合约 24h 异动（暴涨/暴跌/高振幅/巨量活跃）。
+
+    Args:
+        universe: ``top60`` (24h 成交额前 60 活跃永续), ``majors`` (24 主流币), ``all`` (全市场 >=2M USDT)
+        sort_by: ``gainers`` / ``losers`` / ``volatility`` (别名 ``gap_up``) / ``abs_move`` (别名 ``gap_down``) / ``active``
+        limit: 返回条数上限 (1..100)
+        raw_tickers: 可选注入原始行情列表（用于离线单测）
+    """
+    from app.binance_crypto.market_data import DEFAULT_CRYPTO_UNIVERSE
+    from app.binance_crypto.quantclass_bridge import _is_valid_crypto_base
+
+    uni = _CRYPTO_PRESET_ALIASES.get(str(universe or "top60").strip().lower(), str(universe or "top60").strip().lower())
+    if uni not in ("top60", "majors", "all"):
+        uni = "top60"
+
+    if raw_tickers is not None:
+        tickers: list[dict[str, Any]] = []
+        source_name = "injected"
+        for item in raw_tickers:
+            sym = str(item.get("symbol", "")).upper().replace("-", "").replace("_", "")
+            if sym.endswith("USDT"):
+                base = str(item.get("base_asset") or sym[:-4]).upper()
+            else:
+                base = str(item.get("base_asset") or sym).upper()
+                sym = f"{base}USDT"
+            if not _is_valid_crypto_base(base):
+                continue
+            last_p = _safe_float(item.get("last_price"))
+            if last_p is None or last_p <= 0:
+                continue
+            tickers.append({
+                "symbol": sym,
+                "base_asset": base,
+                "last_price": last_p,
+                "open": _safe_float(item.get("open")),
+                "prev_close": _safe_float(item.get("prev_close") or item.get("open")),
+                "high": _safe_float(item.get("high")),
+                "low": _safe_float(item.get("low")),
+                "change_pct": _safe_float(item.get("change_pct")),
+                "volume": _safe_float(item.get("volume")) or 0.0,
+                "dollar_volume": _safe_float(item.get("dollar_volume")) or 0.0,
+                "source": str(item.get("source") or "injected"),
+            })
+            source_name = str(item.get("source") or source_name)
+    else:
+        now_ts = time.monotonic()
+        cached = _CRYPTO_MOVERS_CACHE.get("live")
+        if cached and (now_ts - cached[0]) < _CRYPTO_MOVERS_TTL_SEC and cached[1]:
+            tickers, source_name = cached[1], cached[2]
+        else:
+            tickers, source_name = _fetch_live_crypto_tickers()
+            if tickers:
+                _CRYPTO_MOVERS_CACHE["live"] = (now_ts, tickers, source_name)
+
+    # 按标的池过滤
+    major_bases = {s.split("-")[0].upper() for s in DEFAULT_CRYPTO_UNIVERSE}
+    if uni == "majors":
+        pool = [t for t in tickers if t["base_asset"] in major_bases]
+    elif uni == "all":
+        pool = [t for t in tickers if t["dollar_volume"] >= 2_000_000.0]
+        pool.sort(key=lambda r: -r["dollar_volume"])
+        pool = pool[:150]
+    else:  # top60
+        pool = [t for t in tickers if t["dollar_volume"] >= 5_000_000.0]
+        if not pool and tickers:
+            pool = list(tickers)
+        pool.sort(key=lambda r: -r["dollar_volume"])
+        pool = pool[:60]
+
+    rows: list[dict[str, Any]] = []
+    for t in pool:
+        last_p = t["last_price"]
+        high_p = t.get("high")
+        low_p = t.get("low")
+        chg = t.get("change_pct")
+        dvol = float(t.get("dollar_volume") or 0.0)
+
+        range_pct: float | None = None
+        if high_p is not None and low_p is not None and low_p > 0:
+            range_pct = round((high_p - low_p) / low_p * 100.0, 2)
+
+        tags: list[str] = []
+        if chg is not None:
+            if chg >= 12.0:
+                tags.append("暴涨异动")
+            elif chg >= 6.0:
+                tags.append("强势拉升")
+            elif chg <= -12.0:
+                tags.append("暴跌异动")
+            elif chg <= -6.0:
+                tags.append("剧烈回调")
+        if range_pct is not None and range_pct >= 10.0:
+            tags.append("高振幅")
+        if dvol >= 200_000_000.0:
+            tags.append("巨量活跃")
+
+        rows.append({
+            "symbol": t["symbol"],
+            "base_asset": t["base_asset"],
+            "market": "crypto",
+            "last_price": last_p,
+            "prev_close": t.get("prev_close"),
+            "open": t.get("open"),
+            "high_24h": high_p,
+            "low_24h": low_p,
+            "change_pct": round(float(chg), 2) if chg is not None else None,
+            "gap_pct": None,
+            "range_pct": range_pct,
+            "volume": float(t.get("volume") or 0.0),
+            "dollar_volume": round(dvol, 2),
+            "tags": tags,
+            "source": t.get("source", source_name),
+        })
+
+    sb = str(sort_by or "gainers").strip().lower()
+    if sb == "losers":
+        rows.sort(key=lambda r: (r["change_pct"] is None, r["change_pct"] if r["change_pct"] is not None else 9999.0))
+    elif sb in ("volatility", "gap_up"):
+        rows.sort(key=lambda r: (r["range_pct"] is None, -(r["range_pct"] if r["range_pct"] is not None else -9999.0)))
+    elif sb in ("abs_move", "gap_down"):
+        rows.sort(key=lambda r: (r["change_pct"] is None, -abs(r["change_pct"]) if r["change_pct"] is not None else 0.0))
+    elif sb == "active":
+        rows.sort(key=lambda r: -r["dollar_volume"])
+    else:  # gainers
+        rows.sort(key=lambda r: (r["change_pct"] is None, -(r["change_pct"] if r["change_pct"] is not None else -9999.0)))
+
+    now_utc = datetime.now(timezone.utc)
+    warning = None
+    if not rows and source_name == "offline_fallback":
+        warning = "加密货币实时行情源暂不可达（Binance/Gate/OKX 均超时），请检查网络或代理设置。"
+
+    return {
+        "as_of_et": now_utc.strftime("%Y-%m-%d %H:%M UTC"),
+        "session": "CRYPTO_24_7",
+        "market": "crypto",
+        "preset": f"crypto_{uni}",
+        "sort_by": sb,
+        "source": source_name,
+        "total_scanned": len(rows),
+        "abnormal_count": sum(1 for r in rows if r["tags"]),
+        "warning": warning,
+        "rows": rows[: max(1, min(100, int(limit)))],
+    }
+
+
 def scan_us_movers(
     *,
     preset: str = "core",
@@ -27,7 +322,16 @@ def scan_us_movers(
     sort_by: str = "gainers",
     limit: int = 30,
 ) -> dict[str, Any]:
-    """扫描美股池的涨跌幅、跳空缺口 (Gap%)、日内振幅与活跃度。"""
+    """扫描美股池或加密货币永续池的涨跌幅、跳空/振幅与活跃度。"""
+    preset_key = str(preset or "core").strip().lower()
+    if not symbols and preset_key in _CRYPTO_PRESET_ALIASES:
+        res = scan_crypto_movers(
+            universe=_CRYPTO_PRESET_ALIASES[preset_key],
+            sort_by=sort_by,
+            limit=limit,
+        )
+        res["preset"] = preset
+        return res
     provider = USMarketProvider()
     target = (
         [normalize_us_symbol(s) for s in symbols if s and s.strip()]

@@ -298,6 +298,13 @@ export const binanceApi = {
     if (params?.limit) q.set('limit', String(params.limit))
     return binanceFetch<USMoversResponse>(`/api/binance/scanner/movers?${q.toString()}`)
   },
+  getCryptoMovers: (params?: { universe?: string; sort_by?: string; limit?: number }) => {
+    const q = new URLSearchParams()
+    if (params?.universe) q.set('universe', params.universe)
+    if (params?.sort_by) q.set('sort_by', params.sort_by)
+    if (params?.limit) q.set('limit', String(params.limit))
+    return binanceFetch<USMoversResponse>(`/api/binance/scanner/crypto-movers?${q.toString()}`)
+  },
   getOptionsRadar: (symbol: string, expiration?: string) => {
     const q = expiration ? `?expiration=${encodeURIComponent(expiration)}` : ''
     return binanceFetch<USOptionsRadarResponse>(`/api/binance/scanner/options/${encodeURIComponent(symbol)}${q}`)
@@ -614,6 +621,10 @@ export interface USMoverRow {
   dollar_volume: number
   tags: string[]
   source: string
+  market?: string
+  base_asset?: string
+  high_24h?: number | null
+  low_24h?: number | null
 }
 
 export interface USMoversResponse {
@@ -622,6 +633,10 @@ export interface USMoversResponse {
   preset: string
   sort_by: string
   total_scanned: number
+  market?: string
+  source?: string
+  abnormal_count?: number
+  warning?: string | null
   rows: USMoverRow[]
 }
 

@@ -19,6 +19,7 @@ import { PageHeader } from '@/components/PageHeader'
 import { USStrategyImportPanel } from '@/components/binance/USStrategyImportPanel'
 import { IntegratedStrategiesPanel } from '@/components/binance/IntegratedStrategiesPanel'
 import { AutoStockSelectorPanel } from '@/components/binance/AutoStockSelectorPanel'
+import { CryptoAbnormalScannerPanel } from '@/components/binance/CryptoAbnormalScannerPanel'
 import { EmptyState } from '@/components/EmptyState'
 import { DatePicker } from '@/components/DatePicker'
 import { StockPreviewDialog } from '@/components/StockPreviewDialog'
@@ -100,6 +101,7 @@ function TradingDayArrow({ direction, date, onChange }: {
 
 export function Screener() {
   const [screenerMode, setScreenerMode] = useState<'integrated' | 'us-python' | 'sql' | 'aura-select'>('integrated')
+  const [builtinScanMarket, setBuiltinScanMarket] = useState<'crypto' | 'stock'>('crypto')
 
   const [assetType, setAssetType] = useState<'stock' | 'etf'>('stock')
   // 周期显示筛选: 全部 / 日线 / 分钟 — 只过滤卡片显示, 不影响池和执行;
@@ -1345,7 +1347,7 @@ export function Screener() {
                 : 'text-secondary hover:text-foreground'
             }`}
           >
-            内置异动扫描
+            内置异动扫描（含加密货币）
           </button>
           <button
             type="button"
@@ -1374,7 +1376,39 @@ export function Screener() {
         </div>
       ) : (
         <>
+          <div className="px-3 pt-3 lg:px-5">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface p-1">
+              <button
+                type="button"
+                onClick={() => setBuiltinScanMarket('crypto')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  builtinScanMarket === 'crypto'
+                    ? 'bg-amber-500 text-black font-semibold'
+                    : 'text-secondary hover:text-foreground'
+                }`}
+              >
+                加密货币异动 (24/7 永续)
+              </button>
+              <button
+                type="button"
+                onClick={() => setBuiltinScanMarket('stock')}
+                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                  builtinScanMarket === 'stock'
+                    ? 'bg-elevated text-foreground font-semibold'
+                    : 'text-secondary hover:text-foreground'
+                }`}
+              >
+                股票策略池扫描
+              </button>
+            </div>
+          </div>
 
+      {builtinScanMarket === 'crypto' ? (
+        <div className="p-3 lg:p-5">
+          <CryptoAbnormalScannerPanel />
+        </div>
+      ) : (
+        <>
       <div className="px-8 py-4 space-y-3">
         {/* 策略卡片 */}
         {cardSize !== 'hidden' && (
@@ -1791,6 +1825,8 @@ export function Screener() {
         open={showStore}
         onClose={() => setShowStore(false)}
       />
+        </>
+      )}
         </>
       )}
     </>
