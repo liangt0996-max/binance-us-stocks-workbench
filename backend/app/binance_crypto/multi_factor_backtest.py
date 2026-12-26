@@ -115,6 +115,114 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         ],
         "filter_list_post": [],
     },
+    "crypto_97340_four_dragons_dip": {
+        "id": "crypto_97340_four_dragons_dip",
+        "name": "97340 大饼暴跌抄底四龙（24H 跌≥15% · 入区续期 24H · 1x）",
+        "source_package": "strategy_97340_btc_crash_dip",
+        "description": (
+            "复现论坛精华帖 97340（羽昕）：每小时检测 BTC 过去 24H 跌幅，当跌幅 <= -15% 时触发做多四龙"
+            "（BTC/ETH/BNB/SOL 等权）并持有 24H，持有期间若再次触发 <= -15% 则自动顺延 24H（入区续期）；"
+            "其余时间 100% 空仓持现金（默认 1x 安全杠杆，回测时可自行调至 2x~4x 测压）。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 4,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0005,
+        "symbols": ["BTC-USDT", "ETH-USDT", "BNB-USDT", "SOL-USDT"],
+        "factor_list": [
+            {"name": "BtcCrashExtendHold", "param": [24, -15.0, 24, True], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcCrashExtendHold", "param": [24, -15.0, 24, True], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_97340_sol_pyramid_dip": {
+        "id": "crypto_97340_sol_pyramid_dip",
+        "name": "97340 羽昕实盘版 · 大饼暴跌抄底 SOL（24H 跌≥12% · 续期 24H · 1x）",
+        "source_package": "strategy_97340_btc_crash_dip",
+        "description": (
+            "复现论坛帖 97340 作者评论区实盘部署方案（#286924）：以 BTC 24H 暴跌作为全市场恐慌插针信号，"
+            "触发 <= -12% 时 1 倍杠杆做多 SOL 永续并入区续期持有 24H，其余时间空仓等待。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 1,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0005,
+        "symbols": ["SOL-USDT"],
+        "factor_list": [
+            {"name": "BtcCrashExtendHold", "param": [24, -12.0, 24, True], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcCrashExtendHold", "param": [24, -12.0, 24, True], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_97067_bubble_fixed": {
+        "id": "crypto_97067_bubble_fixed",
+        "name": "97067 气泡水 · 固定回撤阈值纯空（12H 多偏移 + 5% 单币上限）",
+        "source_package": "strategy_97067_bubble_water",
+        "description": (
+            "复现论坛帖 97067（羽昕）气泡水固定回撤阈值组：在现货∩合约域（HoursSinceSpotAndSwap>0）中，"
+            "做空相对近 168H 小时均价高点回撤 >= 20% 的币种；当触发币数占比超过全池 4% 时自动空仓择时，"
+            "叠加 12 偏移覆盖与 5% 单币持仓上限防妖币穿仓。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "short_only",
+        "leverage": 1.0,
+        "max_single_weight": 0.05,
+        "select_coin_num": 999,
+        "hold_period_bars": 12,
+        "offset_count": 12,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BubbleWaterFixed", "param": [168, -0.20, 0.04], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
+            {"name": "BubbleWaterFixed", "param": [168, -0.20, 0.04], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_97067_bubble_dynamic": {
+        "id": "crypto_97067_bubble_dynamic",
+        "name": "97067 气泡水 · 动态回撤 Z-Score 纯空（5% 单币上限 + 3H 防 V 反）",
+        "source_package": "strategy_97067_bubble_water",
+        "description": (
+            "复现论坛帖 97067（羽昕）气泡水动态阈值优化版：在现货∩合约域中计算单币 168H/336H 回撤相对全市场均值的标准差偏离度，"
+            "做空超跌 <= -2.5σ 的弱势币，叠加 3H 最大单根涨幅 <= 5% 防 V 反熔断、12 偏移覆盖与 5% 单币持仓上限。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "short_only",
+        "leverage": 1.0,
+        "max_single_weight": 0.05,
+        "select_coin_num": 999,
+        "hold_period_bars": 12,
+        "offset_count": 12,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BubbleWaterDynamic", "param": [168, -2.5], "is_sort_asc": True, "weight": 1.0},
+            {"name": "BubbleWaterDynamic", "param": [336, -2.5], "is_sort_asc": True, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "HoursSinceSpotAndSwap", "param": 1, "expr": "val:>0", "ascending": True},
+            {"name": "BubbleWaterDynamic", "param": [168, -2.5], "expr": "val:<=-2.5", "ascending": True},
+            {"name": "RecentMaxBarGain", "param": 3, "expr": "val:<=0.05", "ascending": True},
+        ],
+        "filter_list_post": [],
+    },
     "crypto_93514_unlock_short": {
         "id": "crypto_93514_unlock_short",
         "name": "93514 代币解锁长空 · 现货合约域（720H 永续纯空）",
@@ -345,6 +453,7 @@ def run_crypto_multi_factor_backtest(
     offline_data_dir: Optional[str] = None,
     initial_capital: float = 10000.0,
     equity_ma_window: int = 0,
+    max_single_weight: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run a full Quantclass multi-factor Binance crypto backtest."""
     preset = CRYPTO_PRESETS.get(preset_id or "", {})
@@ -361,6 +470,8 @@ def run_crypto_multi_factor_backtest(
     eff_hold = max(1, int(hold_period_bars if hold_period_bars is not None else preset.get("hold_period_bars", 1)))
     eff_offsets = max(1, min(eff_hold, int(offset_count if offset_count is not None else preset.get("offset_count", 1))))
     eff_fee = float(fee_rate if fee_rate is not None else preset.get("fee_rate", 0.0005))
+    raw_cap = max_single_weight if max_single_weight is not None else preset.get("max_single_weight")
+    eff_max_single_weight = float(raw_cap) if (raw_cap is not None and float(raw_cap) > 0) else None
 
     eff_symbols = [normalize_crypto_symbol(s) for s in (symbols or preset.get("symbols") or DEFAULT_CRYPTO_UNIVERSE)]
     eff_symbols = [s for s in eff_symbols if s]
@@ -570,6 +681,14 @@ def run_crypto_multi_factor_backtest(
         for off_w in offset_weights:
             for sym, w in off_w.items():
                 combined[sym] = combined.get(sym, 0.0) + w / eff_offsets
+
+        # Optional per-coin position cap (e.g. 5% cap from #97067 Section 10.2)
+        if eff_max_single_weight is not None:
+            for s in list(combined.keys()):
+                if combined[s] > eff_max_single_weight:
+                    combined[s] = eff_max_single_weight
+                elif combined[s] < -eff_max_single_weight:
+                    combined[s] = -eff_max_single_weight
 
         # Optional equity-curve moving-average timing (沧浪亭资金曲线再择时)
         if equity_ma_window > 1 and len(nav_history) >= equity_ma_window:

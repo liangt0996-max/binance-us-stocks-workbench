@@ -131,6 +131,10 @@ _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
     "本所现货标记": 1,
     "流通量增加事件": 0.01,
     "TokenUnlockEvent": [720, 0.001, 10.0],
+    "BubbleWaterFixed": [168, -0.20, 0.04],
+    "BubbleWaterDynamic": [168, -3.0],
+    "RecentMaxBarGain": 3,
+    "BtcCrashExtendHold": [24, -15.0, 24, True],
 }
 
 _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
@@ -146,6 +150,10 @@ _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
     "本所现货标记": "币安现货合约域标记：1=币安同时上线现货与永续合约，0=仅合约域（07_93514 原版因子）",
     "流通量增加事件": "流通量日环比增幅超过阈值（默认 1%）后触发 720H 事件窗口（07_93514 原版因子，接入 CoinGecko 流通量日度快照）",
     "TokenUnlockEvent": "公开代币解锁事件因子（DefiLlama 公开解锁日历）：参数 [窗口小时数, 最小解锁占比, 最大解锁占比]，解锁后窗口内输出 解锁量÷流通量，窗口外为 NaN",
+    "BubbleWaterFixed": "气泡水固定回撤阈值因子（97067）：参数 [回看小时N, 回撤阈值(如-0.20), 触发币数占比上限(如0.04)]；超跌且市场触发占比<=上限时输出1，否则0（含空仓择时）",
+    "BubbleWaterDynamic": "气泡水动态回撤 Z-Score 因子（97067）：参数 [回看小时N, 阈值(仅参考)]；输出 (单币当前回撤 - 全截面均值) / 全截面标准差，越小越超跌",
+    "RecentMaxBarGain": "防 V 型反转熔断因子（97067 第10.5节）：过去 N 小时最大单根 K 线涨幅 (close-open)/open，配合 val:<=0.05 剔除近 3H 暴拉妖币",
+    "BtcCrashExtendHold": "大饼暴跌入区续期持有因子（97340）：参数 [回看小时N, 跌幅百分比阈值(如-15), 持仓小时H, 是否续期True/False]；BTC 过去 N 小时跌幅超阈值触发持仓信号=1，期间再次触发自动顺延 H 小时",
 }
 
 
@@ -356,6 +364,54 @@ def discover_all_factors(force_refresh: bool = False) -> Dict[str, FactorSpec]:
         default_param=24,
         description="主动买入成交占比滚动均值（优先使用 K 线 taker_buy_volume / volume，缺失时回退 CLV 代理；可用于做空防轧空过滤）",
     )
+    registry["BubbleWaterFixed"] = FactorSpec(
+        name="BubbleWaterFixed",
+        file_path=Path(__file__),
+        category="strategy_97067",
+        category_label="97067 气泡水顺势空头因子",
+        source_package="strategy_97067_bubble_water",
+        is_cross=True,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=[168, -0.20, 0.04],
+        description=_CUSTOM_DESCRIPTIONS["BubbleWaterFixed"],
+    )
+    registry["BubbleWaterDynamic"] = FactorSpec(
+        name="BubbleWaterDynamic",
+        file_path=Path(__file__),
+        category="strategy_97067",
+        category_label="97067 气泡水顺势空头因子",
+        source_package="strategy_97067_bubble_water",
+        is_cross=True,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=[168, -3.0],
+        description=_CUSTOM_DESCRIPTIONS["BubbleWaterDynamic"],
+    )
+    registry["RecentMaxBarGain"] = FactorSpec(
+        name="RecentMaxBarGain",
+        file_path=Path(__file__),
+        category="strategy_97067",
+        category_label="97067 气泡水顺势空头因子",
+        source_package="strategy_97067_bubble_water",
+        is_cross=False,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=3,
+        description=_CUSTOM_DESCRIPTIONS["RecentMaxBarGain"],
+    )
+    registry["BtcCrashExtendHold"] = FactorSpec(
+        name="BtcCrashExtendHold",
+        file_path=Path(__file__),
+        category="strategy_97340",
+        category_label="97340 大饼暴跌抄底四龙事件因子",
+        source_package="strategy_97340_btc_crash_dip",
+        is_cross=True,
+        needs_btc=True,
+        needs_eth=False,
+        default_param=[24, -15.0, 24, True],
+        description=_CUSTOM_DESCRIPTIONS["BtcCrashExtendHold"],
+    )
     _REGISTRY_CACHE = registry
     return registry
 
@@ -541,6 +597,218 @@ def compute_factor_matrix(
     Handles both time-series factors (``is_cross=False``) and cross-sectional panel factors
     (``is_cross=True``, e.g. ``ClassicTwoRiskResidual``). Never applies ``bfill()``.
     """
+    if factor_name in ("BubbleWaterFixed", "BubbleWaterDynamic", "RecentMaxBarGain"):
+        idx_parts = []
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is not None and not df_s.empty:
+                idx_parts.append(pd.DatetimeIndex(df_s["candle_begin_time"]))
+        if not idx_parts:
+            return pd.DataFrame(columns=symbols), {
+                "name": factor_name,
+                "param": param,
+                "category": "strategy_97067",
+                "is_cross": factor_name != "RecentMaxBarGain",
+                "valid_ratio_pct": 0.0,
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+
+        if factor_name == "RecentMaxBarGain":
+            win_h = int(param) if isinstance(param, (int, float)) else 3
+            win_bars = max(1, int(round(win_h / bar_hours)))
+            out_cols: Dict[str, pd.Series] = {}
+            for sym in symbols:
+                df_s = panel.get(sym)
+                if df_s is None or df_s.empty:
+                    out_cols[sym] = pd.Series(np.nan, index=all_idx)
+                    continue
+                dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+                op = pd.to_numeric(dedup["open"], errors="coerce").reindex(all_idx)
+                cl = pd.to_numeric(dedup["close"], errors="coerce").reindex(all_idx)
+                bar_gain = (cl - op) / op.replace(0.0, np.nan)
+                out_cols[sym] = bar_gain.rolling(win_bars, min_periods=1).max()
+            mat = pd.DataFrame(out_cols, index=all_idx)
+            valid_ratio = float(mat.notna().sum().sum()) / max(1, mat.size) * 100.0
+            return mat, {
+                "name": "RecentMaxBarGain",
+                "param": win_h,
+                "category": "strategy_97067",
+                "is_cross": False,
+                "valid_ratio_pct": round(valid_ratio, 2),
+            }
+
+        # BubbleWaterFixed / BubbleWaterDynamic: hourly avg_price drawdown
+        if factor_name == "BubbleWaterFixed":
+            if isinstance(param, (list, tuple)) and len(param) >= 3:
+                lookback_h, dd_thresh, max_ratio = float(param[0]), float(param[1]), float(param[2])
+            elif isinstance(param, (list, tuple)) and len(param) == 2:
+                lookback_h, dd_thresh, max_ratio = float(param[0]), float(param[1]), 0.04
+            else:
+                lookback_h, dd_thresh, max_ratio = 168.0, -0.20, 0.04
+            if dd_thresh > 0:
+                dd_thresh = -dd_thresh
+        else:
+            if isinstance(param, (list, tuple)) and len(param) >= 1:
+                lookback_h = float(param[0])
+            elif isinstance(param, (int, float)):
+                lookback_h = float(param)
+            else:
+                lookback_h = 168.0
+
+        lookback_bars = max(2, int(round(lookback_h / bar_hours)))
+        dd_cols: Dict[str, pd.Series] = {}
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                dd_cols[sym] = pd.Series(np.nan, index=all_idx)
+                continue
+            dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+            cl = pd.to_numeric(dedup["close"], errors="coerce").reindex(all_idx)
+            vol = pd.to_numeric(dedup["volume"], errors="coerce").reindex(all_idx) if "volume" in dedup.columns else None
+            qvol = pd.to_numeric(dedup["quote_volume"], errors="coerce").reindex(all_idx) if "quote_volume" in dedup.columns else None
+            if vol is not None and qvol is not None:
+                vwap = qvol / vol.replace(0.0, np.nan)
+                avg_px = vwap.where(np.isfinite(vwap) & (vwap > 0), cl)
+            else:
+                avg_px = cl
+            roll_max = avg_px.rolling(lookback_bars, min_periods=max(2, min(12, lookback_bars))).max()
+            dd_cols[sym] = avg_px / roll_max.replace(0.0, np.nan) - 1.0
+
+        dd_df = pd.DataFrame(dd_cols, index=all_idx)
+
+        if factor_name == "BubbleWaterFixed":
+            valid_mask = dd_df.notna()
+            hit_mask = dd_df <= dd_thresh
+            n_valid = valid_mask.sum(axis=1).replace(0, np.nan)
+            hit_ratio = hit_mask.sum(axis=1) / n_valid
+            allow_open = hit_ratio <= max_ratio
+            sig = (hit_mask.mul(allow_open, axis=0)).astype(float)
+            sig = sig.where(valid_mask, np.nan)
+            valid_ratio = float(sig.notna().sum().sum()) / max(1, sig.size) * 100.0
+            return sig, {
+                "name": "BubbleWaterFixed",
+                "param": [int(lookback_h), dd_thresh, max_ratio],
+                "category": "strategy_97067",
+                "is_cross": True,
+                "valid_ratio_pct": round(valid_ratio, 2),
+            }
+        else:
+            row_mean = dd_df.mean(axis=1)
+            row_std = dd_df.std(axis=1, ddof=1).replace(0.0, np.nan)
+            z_df = dd_df.sub(row_mean, axis=0).div(row_std, axis=0)
+            valid_ratio = float(z_df.notna().sum().sum()) / max(1, z_df.size) * 100.0
+            return z_df, {
+                "name": "BubbleWaterDynamic",
+                "param": param if param is not None else [int(lookback_h), -3.0],
+                "category": "strategy_97067",
+                "is_cross": True,
+                "valid_ratio_pct": round(valid_ratio, 2),
+            }
+
+    if factor_name == "BtcCrashExtendHold":
+        # Parse [lookback_h, drop_pct_thresh, hold_hours, renew_on_retrigger]
+        lookback_h, drop_pct, hold_h, renew = 24.0, -15.0, 24.0, True
+        if isinstance(param, (list, tuple)):
+            if len(param) >= 1:
+                lookback_h = float(param[0])
+            if len(param) >= 2:
+                drop_pct = -abs(float(param[1]))
+            if len(param) >= 3:
+                hold_h = float(param[2])
+            if len(param) >= 4:
+                renew = bool(param[3])
+        elif isinstance(param, (int, float)):
+            drop_pct = -abs(float(param))
+
+        idx_parts = []
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is not None and not df_s.empty:
+                idx_parts.append(pd.DatetimeIndex(df_s["candle_begin_time"]))
+        btc_df = panel.get("BTC-USDT")
+        if btc_df is not None and not btc_df.empty:
+            idx_parts.append(pd.DatetimeIndex(btc_df["candle_begin_time"]))
+        if not idx_parts:
+            return pd.DataFrame(columns=symbols), {
+                "name": "BtcCrashExtendHold",
+                "param": [int(lookback_h), drop_pct, int(hold_h), renew],
+                "category": "strategy_97340",
+                "is_cross": True,
+                "needs_btc": True,
+                "valid_ratio_pct": 0.0,
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+
+        lb_bars = max(1, int(round(lookback_h / bar_hours)))
+        hold_bars = max(1, int(round(hold_h / bar_hours)))
+        thresh_ratio = drop_pct / 100.0  # e.g. -15.0 -> -0.15
+
+        n_t = len(all_idx)
+        gate = np.zeros(n_t, dtype=float)
+        if btc_df is not None and not btc_df.empty:
+            btc_close = (
+                btc_df.drop_duplicates("candle_begin_time", keep="last")
+                .set_index("candle_begin_time")["close"]
+                .astype(float)
+                .reindex(all_idx)
+            )
+            btc_ret = (btc_close / btc_close.shift(lb_bars) - 1.0).to_numpy(float)
+            hit = np.isfinite(btc_ret) & (btc_ret <= thresh_ratio)
+            if renew:
+                # 2.3 入区续期持有：每次触发重置倒计时为 hold_bars
+                ix = np.arange(n_t, dtype=np.int64)
+                latest = np.maximum.accumulate(np.where(hit, ix, -10**12))
+                gate = ((ix - latest) < hold_bars).astype(float)
+            else:
+                # 2.2 首次触发定时持有：持有期间忽略再次触发
+                rem = 0
+                for k in range(n_t):
+                    if rem > 0:
+                        gate[k] = 1.0
+                        rem -= 1
+                    elif hit[k]:
+                        gate[k] = 1.0
+                        rem = hold_bars - 1
+
+        mat = pd.DataFrame({sym: gate for sym in symbols}, index=all_idx)
+        return mat, {
+            "name": "BtcCrashExtendHold",
+            "param": [int(lookback_h), drop_pct, int(hold_h), renew],
+            "category": "strategy_97340",
+            "is_cross": True,
+            "needs_btc": True,
+            "active_bars": int(gate.sum()),
+            "valid_ratio_pct": 100.0,
+        }
+
     if factor_name == "BtcRollingSmallCap":
         threshold, hold_hours, fraction = _parse_btc_rolling_param(param)
         # Collect unified sorted timestamp index across symbols + BTC

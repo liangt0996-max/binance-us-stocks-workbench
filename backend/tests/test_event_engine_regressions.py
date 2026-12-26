@@ -1429,5 +1429,140 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertEqual(routed["market"], "crypto")
 
 
+    def test_phase11_bubble_water_97067_reproduction(self):
+        """Phase 11 (v37): #97067 BubbleWaterFixed (4% timing gate), BubbleWaterDynamic (Z-Score), RecentMaxBarGain, and 5% single-coin cap."""
+        import numpy as np
+        import pandas as pd
+        from app.binance_crypto.factor_runner import compute_factor_matrix, discover_all_factors
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+
+        reg = discover_all_factors(force_refresh=True)
+        for fname in ("BubbleWaterFixed", "BubbleWaterDynamic", "RecentMaxBarGain"):
+            self.assertIn(fname, reg)
+        self.assertIn("crypto_97067_bubble_fixed", CRYPTO_PRESETS)
+        self.assertIn("crypto_97067_bubble_dynamic", CRYPTO_PRESETS)
+
+        # Build synthetic 30-symbol x 60-hour panel:
+        # - COIN0 drops 30% at bar 30 (only 1/30 = 3.33% <= 4% -> triggers Fixed & Dynamic!)
+        # - At bar 45, 5 coins drop 30% (5/30 = 16.7% > 4% -> Fixed timing gate forces 0/cash!)
+        # - COIN1 surges +8% in a single bar at bar 50 -> RecentMaxBarGain(3) > 0.05 blocks it
+        idx = pd.date_range("2026-10-01 00:00:00", periods=60, freq="1h", tz="UTC")
+        syms = [f"COIN{i}-USDT" for i in range(30)]
+        panel = {}
+        for j, sym in enumerate(syms):
+            px = np.full(60, 100.0, dtype=float)
+            op = np.full(60, 100.0, dtype=float)
+            if j == 0:
+                px[25:40] = 70.0   # -30% drawdown alone (1/30 = 3.33% <= 4%)
+                op[25:40] = 70.0
+            if j in (0, 1, 2, 3, 4):
+                px[45:] = 68.0     # 5/30 = 16.7% > 4% -> market-wide crash
+                op[45:] = 68.0
+            if j == 1:
+                op[50] = 68.0
+                px[50] = 74.0      # +8.82% single-bar V-reversal spike
+            panel[sym] = pd.DataFrame({
+                "candle_begin_time": idx,
+                "open": op,
+                "high": np.maximum(op, px) * 1.01,
+                "low": np.minimum(op, px) * 0.99,
+                "close": px,
+                "volume": np.full(60, 1000.0),
+                "quote_volume": px * 1000.0,
+            })
+
+        # 1. Fixed threshold with 4% trigger cap
+        fixed_mat, _ = compute_factor_matrix(panel, syms, "BubbleWaterFixed", [24, -0.20, 0.04])
+        self.assertEqual(float(fixed_mat.iloc[30]["COIN0-USDT"]), 1.0)
+        self.assertEqual(float(fixed_mat.iloc[30]["COIN1-USDT"]), 0.0)
+        # At bar 46, 5/30 = 16.7% > 4% -> entire cross-section gated to 0.0 (empty cash)
+        self.assertEqual(float(fixed_mat.iloc[46].max()), 0.0)
+
+        # 2. Dynamic Z-Score: COIN0 alone at bar 30 is deeply negative (< -3 sigma)
+        dyn_mat, _ = compute_factor_matrix(panel, syms, "BubbleWaterDynamic", [24, -3.0])
+        self.assertLess(float(dyn_mat.iloc[30]["COIN0-USDT"]), -3.0)
+
+        # 3. Anti-V-reversal RecentMaxBarGain(3) catches COIN1's +8.82% bar at bar 50..52
+        gain_mat, _ = compute_factor_matrix(panel, syms, "RecentMaxBarGain", 3)
+        self.assertGreater(float(gain_mat.iloc[51]["COIN1-USDT"]), 0.05)
+        self.assertLessEqual(float(gain_mat.iloc[51]["COIN0-USDT"]), 0.05)
+
+        # 4. End-to-end backtest with max_single_weight=0.05 caps single-coin exposure at 5%
+        from unittest.mock import patch
+        with patch("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", return_value=(panel, {"source": "test"})):
+            res = run_crypto_multi_factor_backtest(
+                preset_id="crypto_97067_bubble_fixed",
+                symbols=syms,
+                hold_period_bars=4,
+                offset_count=1,
+                enable_funding_rate=False,
+                filter_list=[{"name": "BubbleWaterFixed", "param": [24, -0.20, 0.04], "expr": "val:==1", "ascending": False}],
+                factor_list=[{"name": "BubbleWaterFixed", "param": [24, -0.20, 0.04], "is_sort_asc": False, "weight": 1.0}],
+                max_single_weight=0.05,
+            )
+            max_exp = max(pt["gross_exposure"] for pt in res["equity_curve"])
+            self.assertGreater(max_exp, 0.0)
+            self.assertLessEqual(max_exp, 0.051)
+
+
+    def test_phase12_btc_crash_four_dragons_97340(self):
+        """Phase 12 (v38): #97340 BtcCrashExtendHold renew vs fixed-window semantics and Four Dragons dip preset."""
+        import numpy as np
+        import pandas as pd
+        from app.binance_crypto.factor_runner import compute_factor_matrix, discover_all_factors
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+        from unittest.mock import patch
+
+        reg = discover_all_factors(force_refresh=True)
+        self.assertIn("BtcCrashExtendHold", reg)
+        self.assertIn("crypto_97340_four_dragons_dip", CRYPTO_PRESETS)
+        self.assertIn("crypto_97340_sol_pyramid_dip", CRYPTO_PRESETS)
+
+        # Synthetic 100-hour BTC + SOL series:
+        # - bar 0..29: 100.0
+        # - bar 30: drops to 84.0 (-16% vs bar 6 -> triggers <= -15%!)
+        # - bar 40: drops further to 82.0 (-18% vs bar 16 -> re-triggers!)
+        # - bar 41..99: rebounds to 98.0
+        idx = pd.date_range("2026-11-01 00:00:00", periods=100, freq="1h", tz="UTC")
+        btc_px = np.full(100, 100.0, dtype=float)
+        btc_px[30:40] = 84.0
+        btc_px[40] = 82.0
+        btc_px[41:] = 98.0
+        panel = {}
+        for sym in ("BTC-USDT", "ETH-USDT", "BNB-USDT", "SOL-USDT"):
+            panel[sym] = pd.DataFrame({
+                "candle_begin_time": idx,
+                "open": btc_px,
+                "high": btc_px * 1.01,
+                "low": btc_px * 0.99,
+                "close": btc_px,
+                "volume": np.full(100, 1000.0),
+                "quote_volume": btc_px * 1000.0,
+            })
+
+        # 1. Fixed window (renew=False): triggers at bar 30, holds 24 bars (30..53), ends at bar 54
+        mat_fixed, _ = compute_factor_matrix(panel, ["BTC-USDT", "SOL-USDT"], "BtcCrashExtendHold", [24, -15.0, 24, False])
+        self.assertEqual(float(mat_fixed.iloc[29]["SOL-USDT"]), 0.0)
+        self.assertEqual(float(mat_fixed.iloc[30]["SOL-USDT"]), 1.0)
+        self.assertEqual(float(mat_fixed.iloc[53]["SOL-USDT"]), 1.0)
+        self.assertEqual(float(mat_fixed.iloc[54]["SOL-USDT"]), 0.0)
+
+        # 2. Renew on retrigger (renew=True): re-triggers at bar 40 -> extends to bar 63, ends at bar 64
+        mat_renew, _ = compute_factor_matrix(panel, ["BTC-USDT", "SOL-USDT"], "BtcCrashExtendHold", [24, -15.0, 24, True])
+        self.assertEqual(float(mat_renew.iloc[54]["SOL-USDT"]), 1.0)
+        self.assertEqual(float(mat_renew.iloc[63]["SOL-USDT"]), 1.0)
+        self.assertEqual(float(mat_renew.iloc[64]["SOL-USDT"]), 0.0)
+
+        # 3. End-to-end backtest earns positive rebound profit and stays 0 exposure outside window
+        with patch("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", return_value=(panel, {"source": "test"})):
+            res = run_crypto_multi_factor_backtest(
+                preset_id="crypto_97340_four_dragons_dip",
+                enable_funding_rate=False,
+            )
+            self.assertGreater(res["metrics"]["total_return_pct"], 10.0)
+            self.assertEqual(res["equity_curve"][0]["gross_exposure"], 0.0)
+            self.assertEqual(res["equity_curve"][-1]["gross_exposure"], 0.0)
+
+
 if __name__ == "__main__":
     unittest.main()
