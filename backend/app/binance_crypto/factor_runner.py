@@ -135,6 +135,9 @@ _CUSTOM_DEFAULT_PARAMS: Dict[str, Any] = {
     "BubbleWaterDynamic": [168, -3.0],
     "RecentMaxBarGain": 3,
     "BtcCrashExtendHold": [24, -15.0, 24, True],
+    "BtcExcessQuantileGate": [168, 144, 0.99, 0.0, 720],
+    "QuoteVolumeMean": 168,
+    "BtcSoloRallyEvent": [48, 0, 1.5, 1.0, 0.0, 72, 1, 720],
 }
 
 _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
@@ -154,6 +157,9 @@ _CUSTOM_DESCRIPTIONS: Dict[str, str] = {
     "BubbleWaterDynamic": "气泡水动态回撤 Z-Score 因子（97067）：参数 [回看小时N, 阈值(仅参考)]；输出 (单币当前回撤 - 全截面均值) / 全截面标准差，越小越超跌",
     "RecentMaxBarGain": "防 V 型反转熔断因子（97067 第10.5节）：过去 N 小时最大单根 K 线涨幅 (close-open)/open，配合 val:<=0.05 剔除近 3H 暴拉妖币",
     "BtcCrashExtendHold": "大饼暴跌入区续期持有因子（97340）：参数 [回看小时N, 跌幅百分比阈值(如-15), 持仓小时H, 是否续期True/False]；BTC 过去 N 小时跌幅超阈值触发持仓信号=1，期间再次触发自动顺延 H 小时",
+    "BtcExcessQuantileGate": "大饼相对全市场超额因果分位门因子（90204）：参数 [回看小时N, 延续小时H, 扩张分位Q, 横盘缩波阈值(0=关闭,0.8=启用std5/std20<0.8), 最小预热小时W]；无未来函数 expanding quantile 触发全市场等权做多门控",
+    "QuoteVolumeMean": "过去 N 小时滚动平均成交额（quote_volume.rolling(N).mean()，用于 89921 流动性前 50% 山寨筛选）",
+    "BtcSoloRallyEvent": "大饼先拉山寨后补截面事件因子（89921）：参数 [L拉升窗, F横盘窗, ZB大饼Z门槛, ZS相对强度Z门槛, ZF横盘带宽, HOLD持有小时, SIDE(1=山寨/-1=BTC), VOL_WIN波动率窗]；首小时=2、持仓期=1、其余=0",
 }
 
 
@@ -411,6 +417,42 @@ def discover_all_factors(force_refresh: bool = False) -> Dict[str, FactorSpec]:
         needs_eth=False,
         default_param=[24, -15.0, 24, True],
         description=_CUSTOM_DESCRIPTIONS["BtcCrashExtendHold"],
+    )
+    registry["BtcExcessQuantileGate"] = FactorSpec(
+        name="BtcExcessQuantileGate",
+        file_path=Path(__file__),
+        category="strategy_90204",
+        category_label="90204 大饼先涨全市场跟进事件因子",
+        source_package="strategy_90204_btc_lead_follow",
+        is_cross=True,
+        needs_btc=True,
+        needs_eth=False,
+        default_param=[168, 144, 0.99, 0.0, 720],
+        description=_CUSTOM_DESCRIPTIONS["BtcExcessQuantileGate"],
+    )
+    registry["QuoteVolumeMean"] = FactorSpec(
+        name="QuoteVolumeMean",
+        file_path=Path(__file__),
+        category="strategy_89921",
+        category_label="89921 大饼先拉山寨后补事件因子",
+        source_package="strategy_89921_btc_solo_rally",
+        is_cross=False,
+        needs_btc=False,
+        needs_eth=False,
+        default_param=168,
+        description=_CUSTOM_DESCRIPTIONS["QuoteVolumeMean"],
+    )
+    registry["BtcSoloRallyEvent"] = FactorSpec(
+        name="BtcSoloRallyEvent",
+        file_path=Path(__file__),
+        category="strategy_89921",
+        category_label="89921 大饼先拉山寨后补事件因子",
+        source_package="strategy_89921_btc_solo_rally",
+        is_cross=True,
+        needs_btc=True,
+        needs_eth=False,
+        default_param=[48, 0, 1.5, 1.0, 0.0, 72, 1, 720],
+        description=_CUSTOM_DESCRIPTIONS["BtcSoloRallyEvent"],
     )
     _REGISTRY_CACHE = registry
     return registry
@@ -806,6 +848,331 @@ def compute_factor_matrix(
             "is_cross": True,
             "needs_btc": True,
             "active_bars": int(gate.sum()),
+            "valid_ratio_pct": 100.0,
+        }
+
+    if factor_name == "QuoteVolumeMean":
+        win_h = int(param) if isinstance(param, (int, float)) else 168
+        idx_parts = [pd.DatetimeIndex(panel[s]["candle_begin_time"]) for s in symbols if s in panel and not panel[s].empty]
+        if not idx_parts:
+            return pd.DataFrame(columns=symbols), {
+                "name": "QuoteVolumeMean",
+                "param": win_h,
+                "category": "strategy_89921",
+                "is_cross": False,
+                "valid_ratio_pct": 0.0,
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+        win_bars = max(1, int(round(float(win_h) / bar_hours)))
+        out_cols: Dict[str, pd.Series] = {}
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                out_cols[sym] = pd.Series(np.nan, index=all_idx)
+                continue
+            dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+            qv = pd.to_numeric(dedup["quote_volume"], errors="coerce").reindex(all_idx) if "quote_volume" in dedup.columns else (
+                pd.to_numeric(dedup["close"], errors="coerce").reindex(all_idx) * pd.to_numeric(dedup["volume"], errors="coerce").reindex(all_idx)
+            )
+            out_cols[sym] = qv.rolling(win_bars, min_periods=max(1, min(12, win_bars))).mean()
+        mat = pd.DataFrame(out_cols, index=all_idx)
+        valid_ratio = float(mat.notna().sum().sum()) / max(1, mat.size) * 100.0
+        return mat, {
+            "name": "QuoteVolumeMean",
+            "param": win_h,
+            "category": "strategy_89921",
+            "is_cross": False,
+            "valid_ratio_pct": round(valid_ratio, 2),
+        }
+
+    if factor_name == "BtcSoloRallyEvent":
+        # Parse [L, F, ZB, ZS, ZF, HOLD, SIDE, VOL_WINDOW]
+        L_h, F_h, ZB, ZS, ZF, HOLD_h, SIDE, VOL_h = 48.0, 0.0, 1.5, 1.0, 0.0, 72.0, 1, 720.0
+        if isinstance(param, (list, tuple)):
+            if len(param) >= 1:
+                L_h = float(param[0])
+            if len(param) >= 2:
+                F_h = float(param[1])
+            if len(param) >= 3:
+                ZB = float(param[2])
+            if len(param) >= 4:
+                ZS = float(param[3])
+            if len(param) >= 5:
+                ZF = float(param[4])
+            if len(param) >= 6:
+                HOLD_h = float(param[5])
+            if len(param) >= 7:
+                SIDE = int(round(float(param[6])))
+            if len(param) >= 8:
+                VOL_h = float(param[7])
+
+        idx_parts = []
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is not None and not df_s.empty:
+                idx_parts.append(pd.DatetimeIndex(df_s["candle_begin_time"]))
+        btc_df = panel.get("BTC-USDT")
+        if btc_df is not None and not btc_df.empty:
+            idx_parts.append(pd.DatetimeIndex(btc_df["candle_begin_time"]))
+        if not idx_parts or btc_df is None or btc_df.empty:
+            return pd.DataFrame(columns=symbols), {
+                "name": "BtcSoloRallyEvent",
+                "param": [int(L_h), int(F_h), ZB, ZS, ZF, int(HOLD_h), SIDE, int(VOL_h)],
+                "category": "strategy_89921",
+                "is_cross": True,
+                "needs_btc": True,
+                "active_bars": 0,
+                "trigger_events": 0,
+                "valid_ratio_pct": 0.0,
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+
+        l_bars = max(1, int(round(L_h / bar_hours)))
+        f_bars = max(0, int(round(F_h / bar_hours)))
+        hold_bars = max(1, int(round(HOLD_h / bar_hours)))
+        vol_bars = max(10, int(round(VOL_h / bar_hours)))
+        liq_bars = max(1, int(round(168.0 / bar_hours)))
+
+        btc_close = (
+            btc_df.drop_duplicates("candle_begin_time", keep="last")
+            .set_index("candle_begin_time")["close"]
+            .astype(float)
+            .reindex(all_idx)
+        )
+
+        # Build top-50% liquidity altcoin equal-weight index (strictly causal: liq.shift(1))
+        alt_close_cols: Dict[str, pd.Series] = {}
+        alt_qvm_cols: Dict[str, pd.Series] = {}
+        for sym in symbols:
+            if sym == "BTC-USDT":
+                continue
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                continue
+            dedup = df_s.drop_duplicates("candle_begin_time", keep="last").set_index("candle_begin_time")
+            cl = pd.to_numeric(dedup["close"], errors="coerce").reindex(all_idx)
+            qv = pd.to_numeric(dedup["quote_volume"], errors="coerce").reindex(all_idx) if "quote_volume" in dedup.columns else (
+                cl * pd.to_numeric(dedup["volume"], errors="coerce").reindex(all_idx)
+            )
+            alt_close_cols[sym] = cl
+            alt_qvm_cols[sym] = qv.rolling(liq_bars, min_periods=max(1, min(12, liq_bars))).mean()
+
+        if alt_close_cols:
+            alt_close_df = pd.DataFrame(alt_close_cols, index=all_idx)
+            alt_qvm_df = pd.DataFrame(alt_qvm_cols, index=all_idx)
+            liq_mask = alt_qvm_df.rank(axis=1, ascending=False, pct=True) <= 0.5
+            alt_ret = (alt_close_df / alt_close_df.shift(1).replace(0.0, np.nan) - 1.0).where(
+                liq_mask.shift(1, fill_value=False)
+            ).mean(axis=1)
+        else:
+            alt_ret = pd.Series(0.0, index=all_idx)
+        alt_idx = (1.0 + alt_ret.fillna(0.0)).cumprod()
+
+        # Volatility-standardized Z-score conditions (exact #89921 formula)
+        btc_ret = btc_close.pct_change()
+        min_vol_p = max(5, vol_bars // 2)
+        sig_b = btc_ret.rolling(vol_bars, min_periods=min_vol_p).std().replace(0.0, np.nan)
+        sig_rel = (btc_ret - alt_ret).rolling(vol_bars, min_periods=min_vol_p).std().replace(0.0, np.nan)
+
+        btc_leg = btc_close.shift(f_bars) / btc_close.shift(f_bars + l_bars).replace(0.0, np.nan) - 1.0
+        alt_leg = alt_idx.shift(f_bars) / alt_idx.shift(f_bars + l_bars).replace(0.0, np.nan) - 1.0
+
+        z_btc = btc_leg / (sig_b.shift(f_bars) * np.sqrt(l_bars))
+        z_rel = (btc_leg - alt_leg) / (sig_rel.shift(f_bars) * np.sqrt(l_bars))
+        trigger = (z_btc >= ZB) & (z_rel >= ZS)
+        if f_bars > 0:
+            z_flat = (btc_close / btc_close.shift(f_bars).replace(0.0, np.nan) - 1.0).abs() / (sig_b * np.sqrt(f_bars))
+            trigger = trigger & (z_flat <= ZF)
+
+        trig_arr = trigger.fillna(False).to_numpy(bool)
+        state = np.zeros(len(all_idx), dtype=float)
+        last = -hold_bars
+        trigger_events = 0
+        for i in np.flatnonzero(trig_arr):
+            if i - last >= hold_bars:
+                state[i : i + hold_bars] = 1.0
+                state[i] = 2.0
+                last = int(i)
+                trigger_events += 1
+
+        zero_arr = np.zeros(len(all_idx), dtype=float)
+        if SIDE == -1:
+            mat = pd.DataFrame({sym: (state if sym == "BTC-USDT" else zero_arr) for sym in symbols}, index=all_idx)
+        else:
+            mat = pd.DataFrame({sym: (zero_arr if sym == "BTC-USDT" else state) for sym in symbols}, index=all_idx)
+
+        return mat, {
+            "name": "BtcSoloRallyEvent",
+            "param": [int(L_h), int(F_h), ZB, ZS, ZF, int(HOLD_h), SIDE, int(VOL_h)],
+            "category": "strategy_89921",
+            "is_cross": True,
+            "needs_btc": True,
+            "active_bars": int((state >= 1.0).sum()),
+            "trigger_events": int(trigger_events),
+            "valid_ratio_pct": 100.0,
+        }
+
+    if factor_name == "BtcExcessQuantileGate":
+        # Parse [lookback_h, hold_h, quantile, shrink_thr, min_warmup_h]
+        lookback_h, hold_h, quantile, shrink_thr, min_warmup_h = 168.0, 144.0, 0.99, 0.0, 720.0
+        if isinstance(param, (list, tuple)):
+            if len(param) >= 1:
+                lookback_h = float(param[0])
+            if len(param) >= 2:
+                hold_h = float(param[1])
+            if len(param) >= 3:
+                quantile = float(param[2])
+            if len(param) >= 4:
+                shrink_thr = float(param[3])
+            if len(param) >= 5:
+                min_warmup_h = float(param[4])
+        elif isinstance(param, (int, float)):
+            lookback_h = float(param)
+        quantile = min(0.9999, max(0.5, quantile))
+
+        idx_parts = []
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is not None and not df_s.empty:
+                idx_parts.append(pd.DatetimeIndex(df_s["candle_begin_time"]))
+        btc_df = panel.get("BTC-USDT")
+        if btc_df is not None and not btc_df.empty:
+            idx_parts.append(pd.DatetimeIndex(btc_df["candle_begin_time"]))
+        if not idx_parts or btc_df is None or btc_df.empty:
+            return pd.DataFrame(columns=symbols), {
+                "name": "BtcExcessQuantileGate",
+                "param": [int(lookback_h), int(hold_h), quantile, shrink_thr, int(min_warmup_h)],
+                "category": "strategy_90204",
+                "is_cross": True,
+                "needs_btc": True,
+                "active_bars": 0,
+                "trigger_events": 0,
+                "valid_ratio_pct": 0.0,
+            }
+        all_idx = idx_parts[0]
+        for part in idx_parts[1:]:
+            all_idx = all_idx.union(part)
+        all_idx = all_idx.sort_values().unique()
+
+        bar_hours = 1.0
+        if len(all_idx) >= 2:
+            diffs_h = np.diff(all_idx.asi8) / 3_600_000_000_000.0
+            pos_diffs = diffs_h[diffs_h > 0]
+            if len(pos_diffs) > 0:
+                med_h = float(np.median(pos_diffs))
+                if med_h >= 20.0:
+                    bar_hours = 24.0
+                elif med_h >= 3.5:
+                    bar_hours = 4.0
+
+        lb_bars = max(1, int(round(lookback_h / bar_hours)))
+        hold_bars = max(1, int(round(hold_h / bar_hours)))
+        warmup_bars = max(10, int(round(min_warmup_h / bar_hours)))
+
+        # Equal-weight market return across all symbols in panel
+        ret_cols: Dict[str, pd.Series] = {}
+        for sym in symbols:
+            df_s = panel.get(sym)
+            if df_s is None or df_s.empty:
+                continue
+            cl = (
+                df_s.drop_duplicates("candle_begin_time", keep="last")
+                .set_index("candle_begin_time")["close"]
+                .astype(float)
+                .reindex(all_idx)
+            )
+            ret_cols[sym] = cl / cl.shift(lb_bars).replace(0.0, np.nan) - 1.0
+
+        btc_close = (
+            btc_df.drop_duplicates("candle_begin_time", keep="last")
+            .set_index("candle_begin_time")["close"]
+            .astype(float)
+            .reindex(all_idx)
+        )
+        btc_ret = btc_close / btc_close.shift(lb_bars).replace(0.0, np.nan) - 1.0
+        if ret_cols:
+            mkt_ret = pd.DataFrame(ret_cols, index=all_idx).mean(axis=1)
+        else:
+            mkt_ret = btc_ret
+
+        excess = (btc_ret - mkt_ret).sort_index()
+        # Causal expanding quantile (zero lookahead)
+        q_thr = excess.expanding(min_periods=warmup_bars).quantile(quantile)
+        over = (excess > q_thr) & excess.notna() & q_thr.notna()
+
+        n_t = len(all_idx)
+        trigger_events = 0
+        if shrink_thr > 0.0:
+            btc_ret1 = btc_close.pct_change()
+            w5 = max(2, int(round(5.0 / bar_hours)))
+            w20 = max(4, int(round(20.0 / bar_hours)))
+            std5 = btc_ret1.rolling(w5, min_periods=2).std()
+            std20 = btc_ret1.rolling(w20, min_periods=4).std()
+            shrink_ok = ((std20 > 0) & ((std5 / std20.replace(0.0, np.nan)) < shrink_thr)).fillna(False).to_numpy(bool)
+            over_arr = over.fillna(False).to_numpy(bool)
+            trig_arr = np.zeros(n_t, dtype=float)
+            last_over_start = -10**9
+            prev_over = False
+            armed = False
+            for k in range(n_t):
+                if over_arr[k] and not prev_over:
+                    if (k - last_over_start) >= hold_bars:
+                        last_over_start = k
+                        armed = True
+                prev_over = bool(over_arr[k])
+                if armed and shrink_ok[k]:
+                    trig_arr[k] = 1.0
+                    trigger_events += 1
+                    armed = False
+            gate = pd.Series(trig_arr, index=all_idx).rolling(hold_bars, min_periods=1).max().fillna(0.0).to_numpy(float)
+        else:
+            over_arr = over.fillna(False).to_numpy(bool)
+            # Count deduplicated trigger events (cooldown = hold_bars)
+            last_start = -10**9
+            prev_o = False
+            for k in range(n_t):
+                if over_arr[k] and not prev_o and (k - last_start) >= hold_bars:
+                    last_start = k
+                    trigger_events += 1
+                prev_o = bool(over_arr[k])
+            gate = over.astype(float).rolling(hold_bars, min_periods=1).max().fillna(0.0).to_numpy(float)
+
+        mat = pd.DataFrame({sym: gate for sym in symbols}, index=all_idx)
+        return mat, {
+            "name": "BtcExcessQuantileGate",
+            "param": [int(lookback_h), int(hold_h), quantile, shrink_thr, int(min_warmup_h)],
+            "category": "strategy_90204",
+            "is_cross": True,
+            "needs_btc": True,
+            "active_bars": int(gate.sum()),
+            "trigger_events": int(trigger_events),
             "valid_ratio_pct": 100.0,
         }
 

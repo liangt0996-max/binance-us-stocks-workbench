@@ -17,6 +17,46 @@ import pandas as pd
 
 from .multi_factor_backtest import CRYPTO_PRESETS, _bars_per_year, run_crypto_multi_factor_backtest
 
+PORTFOLIO_COMBO_TEMPLATES: List[Dict[str, Any]] = [
+    {
+        "id": "event_long_trifecta_c1",
+        "name": "三腿低频事件纯多 C1（#89921 C1 + #90204 95分位 + #97340 四龙）",
+        "description": (
+            "涨市领涨轮动（#89921 C1）+ 跌市抗跌超跌（#90204 95分位主流币池）+ 暴跌插针抄底（#97340 四龙）；"
+            "三腿重叠率 <2%，共享保证金总敞口上限 1.0x，全年约 76% 时间空仓。"
+        ),
+        "preset_ids": [
+            "crypto_89921_btc_solo_rally_c1",
+            "crypto_90204_btc_lead_follow_q95",
+            "crypto_97340_four_dragons_dip",
+        ],
+        "allocation_mode": "shared_margin",
+        "max_gross_leverage": 1.0,
+        "interval": "1h",
+        "hold_period": "1H",
+        "v241_position_strategy": "FixedRatioStrategy",
+    },
+    {
+        "id": "event_long_trifecta_c4",
+        "name": "三腿低频事件稳健 C4（#89921 C4横盘 + #90204 95分位 + #97340 四龙）",
+        "description": (
+            "将领涨腿切换为等 12H 横盘确认版（#89921 C4，单腿最大回撤仅 -3.9%），搭配 #90204 95分位与 #97340 四龙，"
+            "共享保证金总敞口上限 1.0x。"
+        ),
+        "preset_ids": [
+            "crypto_89921_btc_solo_rally_c4",
+            "crypto_90204_btc_lead_follow_q95",
+            "crypto_97340_four_dragons_dip",
+        ],
+        "allocation_mode": "shared_margin",
+        "max_gross_leverage": 1.0,
+        "interval": "1h",
+        "hold_period": "1H",
+        "v241_position_strategy": "FixedRatioStrategy",
+    },
+]
+
+
 
 def run_crypto_portfolio_backtest(
     preset_ids: List[str],
@@ -31,6 +71,7 @@ def run_crypto_portfolio_backtest(
     initial_capital: float = 10000.0,
     slippage_bps: float = 2.0,
     enable_funding_rate: bool = True,
+    max_gross_leverage: float = 1.0,
 ) -> Dict[str, Any]:
     """Run a multi-strategy Binance crypto portfolio backtest (position-mgmt v2.3.0 layer)."""
     clean_ids = [pid for pid in preset_ids if pid in CRYPTO_PRESETS]
@@ -38,8 +79,8 @@ def run_crypto_portfolio_backtest(
         raise ValueError("多子策略组合至少需要选择 2 个有效的加密货币策略预设")
 
     mode = allocation_mode.lower()
-    if mode not in ("fixed_ratio", "rotation"):
-        raise ValueError("allocation_mode 仅支持 fixed_ratio 或 rotation")
+    if mode not in ("fixed_ratio", "rotation", "shared_margin"):
+        raise ValueError("allocation_mode 仅支持 fixed_ratio、rotation 或 shared_margin")
 
     # Normalize fixed weights
     if weights and len(weights) == len(clean_ids):
@@ -51,6 +92,7 @@ def run_crypto_portfolio_backtest(
 
     sub_results: List[Dict[str, Any]] = []
     nav_series_map: Dict[str, pd.Series] = {}
+    exp_series_map: Dict[str, pd.Series] = {}
 
     for pid in clean_ids:
         preset = CRYPTO_PRESETS[pid]
@@ -72,12 +114,16 @@ def run_crypto_portfolio_backtest(
             dtype=float,
         ).sort_index()
         nav_series_map[pid] = ser
+        exp_ser = pd.Series({pt["date"]: float(pt.get("gross_exposure", 0.0)) for pt in eq}, dtype=float).sort_index()
+        exp_series_map[pid] = exp_ser
 
     nav_df = pd.DataFrame(nav_series_map).sort_index().ffill().dropna(how="all")
     if len(nav_df) < 3:
         raise ValueError("各子策略重叠的有效交易日不足 3 天，无法合成多策略组合")
 
     ret_df = nav_df.pct_change().fillna(0.0)
+    exp_df = pd.DataFrame(exp_series_map).reindex(nav_df.index).fillna(0.0)
+    max_gross_cap = max(0.1, float(max_gross_leverage or 1.0))
     dates = nav_df.index.tolist()
     n_bars = len(dates)
 
@@ -100,6 +146,14 @@ def run_crypto_portfolio_backtest(
     for i in range(n_bars):
         if mode == "fixed_ratio":
             cur_sub_w = {pid: norm_w[idx] for idx, pid in enumerate(clean_ids)}
+        elif mode == "shared_margin":
+            row_e = exp_df.iloc[i]
+            raw_sum = float(sum(max(0.0, float(row_e.get(pid, 0.0))) for pid in clean_ids))
+            scale = (max_gross_cap / raw_sum) if raw_sum > max_gross_cap else 1.0
+            cur_sub_w = {
+                pid: (scale if float(row_e.get(pid, 0.0)) > 1e-4 else 0.0)
+                for pid in clean_ids
+            }
         else:
             if i < lb:
                 cur_sub_w = {pid: 1.0 / len(clean_ids) for pid in clean_ids}
@@ -206,4 +260,111 @@ def run_crypto_portfolio_backtest(
         "sub_strategies": sub_summary,
         "correlation_matrix": corr_matrix,
         "combined_target_weights": combined_weights,
+    }
+
+
+def export_v241_portfolio_config(
+    preset_ids: List[str],
+    allocation_mode: str = "shared_margin",
+    leverage: float = 1.0,
+    hold_period: str = "1H",
+    combo_name: str = "event_long_trifecta_v241",
+    max_gross_leverage: float = 1.0,
+) -> Dict[str, Any]:
+    """Generate a ready-to-run position-mgmt-trading v2.4.1 multi-strategy pool config.py."""
+    clean_ids = [pid for pid in (preset_ids or []) if pid in CRYPTO_PRESETS]
+    if not clean_ids:
+        raise ValueError("请至少选择一个有效的策略预设")
+
+    mode = (allocation_mode or "shared_margin").lower()
+    pool_entries: List[Dict[str, Any]] = []
+    for pid in clean_ids:
+        pr = CRYPTO_PRESETS[pid]
+        direction = pr["direction"]
+        long_cap = 0.0 if direction == "short_only" else (0.5 if direction == "long_short" else 1.0)
+        short_cap = 0.0 if direction == "long_only" else (0.5 if direction == "long_short" else 1.0)
+        offsets = list(range(max(1, int(pr.get("offset_count", 1)))))
+        f_tuples = [
+            (f["name"], bool(f.get("is_sort_asc", False)), f.get("param", 14), float(f.get("weight", 1.0)))
+            for f in pr.get("factor_list", [])
+        ]
+        pre_tuples = [
+            (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+            for f in pr.get("filter_list", [])
+        ]
+        post_tuples = [
+            (f["name"], f.get("param", 20), f.get("expr", "val:>0"), bool(f.get("ascending", True)))
+            for f in pr.get("filter_list_post", [])
+        ]
+        pool_entries.append(
+            {
+                "name": pid,
+                "strategy_list": [
+                    {
+                        "strategy": pid,
+                        "offset_list": offsets,
+                        "hold_period": hold_period,
+                        "is_use_spot": pr.get("market_type") == "spot",
+                        "cap_weight": 1,
+                        "long_cap_weight": long_cap,
+                        "short_cap_weight": short_cap,
+                        "long_select_coin_num": pr["select_coin_num"] if long_cap > 0 else 0,
+                        "short_select_coin_num": pr["select_coin_num"] if short_cap > 0 else 0,
+                        "factor_list": f_tuples,
+                        "filter_list": pre_tuples,
+                        "filter_list_post": post_tuples,
+                    }
+                ],
+            }
+        )
+
+    n = len(pool_entries)
+    if mode == "shared_margin":
+        # Shared-margin overlay: each low-frequency event leg requests 1.0x when triggered;
+        # real total exposure is capped by leverage_cap (<= max_gross_leverage) at account level.
+        cap_ratios = [1.0 for _ in range(n)]
+        mode_note = (
+            f"共享保证金叠加模式：各低频事件腿触发时申请 1.0x 仓位，偶发重叠由账户总杠杆上限 "
+            f"max_gross_leverage={max_gross_leverage:.2f}x 约束。"
+        )
+    else:
+        cap_ratios = [round(1.0 / n, 6) for _ in range(n)]
+        mode_note = f"固定等权配比模式：每条子策略分配固定资金占比 {cap_ratios[0]:.2%}。"
+
+    strategy_config = {
+        "name": "FixedRatioStrategy",
+        "hold_period": hold_period,
+        "params": {"cap_ratios": cap_ratios},
+    }
+
+    safe_name = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in combo_name).strip("_") or "event_combo_v241"
+    lines = [
+        '"""Quantclass position-mgmt-trading v2.4.1 Multi-Strategy Event Pool Config.',
+        "",
+        f"组合名称: {safe_name}",
+        f"包含子策略 ({n} 腿): {', '.join(clean_ids)}",
+        f"仓位模式: {mode_note}",
+        "注意: 实盘请确认对应自定义截面因子（BtcSoloRallyEvent / BtcExcessQuantileGate / BtcCrashExtendHold / QuoteVolumeMean）已同步至工作台或 v2.4.1 factors/sections 目录。",
+        '"""',
+        "",
+        f"leverage = {float(leverage):.2f}",
+        f"max_gross_leverage_cap = {float(max_gross_leverage):.2f}",
+        f'allocation_mode = "{mode}"',
+        "",
+        f"strategy_config = {strategy_config!r}",
+        "",
+        "strategy_pool = [",
+    ]
+    for entry in pool_entries:
+        lines.append(f"    {entry!r},")
+    lines.append("]")
+    lines.append("")
+
+    return {
+        "filename": f"{safe_name}_v241_config.py",
+        "combo_name": safe_name,
+        "preset_ids": clean_ids,
+        "allocation_mode": mode,
+        "cap_ratios": cap_ratios,
+        "code": "\n".join(lines),
     }

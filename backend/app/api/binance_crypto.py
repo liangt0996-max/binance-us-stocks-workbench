@@ -96,6 +96,7 @@ class CryptoBacktestRequest(BaseModel):
     fee_rate: Optional[float] = None
     slippage_bps: float = 2.0
     enable_funding_rate: bool = True
+    max_gross_leverage: float = 1.0
     fallback_funding_rate_8h: float = 0.0001
     offline_data_dir: Optional[str] = None
     initial_capital: float = 10000.0
@@ -662,11 +663,43 @@ def post_crypto_portfolio_backtest(req: CryptoPortfolioRequest) -> Dict[str, Any
             initial_capital=req.initial_capital,
             slippage_bps=req.slippage_bps,
             enable_funding_rate=req.enable_funding_rate,
+            max_gross_leverage=req.max_gross_leverage,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"加密货币多子策略组合回测失败: {exc}")
+
+
+class CryptoPortfolioExportV241Request(BaseModel):
+    preset_ids: List[str]
+    allocation_mode: str = "shared_margin"
+    leverage: float = 1.0
+    hold_period: str = "1H"
+    combo_name: str = "event_long_trifecta_v241"
+    max_gross_leverage: float = 1.0
+
+
+@router.get("/portfolio/templates")
+def get_crypto_portfolio_templates() -> Dict[str, Any]:
+    """Return curated multi-strategy event portfolio templates (ready for backtest & v2.4.1 export)."""
+    return {"templates": PORTFOLIO_COMBO_TEMPLATES}
+
+
+@router.post("/portfolio/export-v241")
+def post_crypto_portfolio_export_v241(req: CryptoPortfolioExportV241Request) -> Dict[str, Any]:
+    """Export a multi-strategy v2.4.1 position-mgmt-trading config.py for the selected presets."""
+    try:
+        return export_v241_portfolio_config(
+            preset_ids=req.preset_ids,
+            allocation_mode=req.allocation_mode,
+            leverage=req.leverage,
+            hold_period=req.hold_period,
+            combo_name=req.combo_name,
+            max_gross_leverage=req.max_gross_leverage,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @router.get("/scheduler/status")

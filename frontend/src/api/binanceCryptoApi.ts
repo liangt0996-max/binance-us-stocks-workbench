@@ -767,7 +767,7 @@ export const binanceCryptoApi = {
     }),
   runPortfolioBacktest: (payload: {
     preset_ids: string[]
-    allocation_mode: 'fixed_ratio' | 'rotation'
+    allocation_mode: 'fixed_ratio' | 'rotation' | 'shared_margin'
     weights?: number[]
     top_k?: number
     rotation_lookback_bars?: number
@@ -778,11 +778,27 @@ export const binanceCryptoApi = {
     initial_capital?: number
     slippage_bps?: number
     enable_funding_rate?: boolean
+    max_gross_leverage?: number
   }) =>
     fetchJson<CryptoPortfolioResult>('/api/binance/crypto/portfolio/backtest', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  exportPortfolioV241: (payload: {
+    preset_ids: string[]
+    allocation_mode?: 'fixed_ratio' | 'rotation' | 'shared_margin'
+    leverage?: number
+    hold_period?: string
+    combo_name?: string
+    max_gross_leverage?: number
+  }) =>
+    fetchJson<{ filename: string; combo_name: string; preset_ids: string[]; allocation_mode: string; cap_ratios: number[]; code: string }>(
+      '/api/binance/crypto/portfolio/export-v241',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+    ),
   getSchedulerStatus: (accountId = 'default') =>
     fetchJson<CryptoSchedulerStatus>(
       `/api/binance/crypto/scheduler/status?account_id=${encodeURIComponent(accountId)}`,

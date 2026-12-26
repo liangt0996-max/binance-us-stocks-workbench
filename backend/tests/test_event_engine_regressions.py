@@ -1564,5 +1564,251 @@ class TestEventEnginePastBugRegressions(unittest.TestCase):
             self.assertEqual(res["equity_curve"][-1]["gross_exposure"], 0.0)
 
 
+    def test_phase13_btc_lead_market_follow_90204(self):
+        """Phase 13 (v39): #90204 BtcExcessQuantileGate causal expanding quantile, 144H hold, and std5/std20<0.8 sideways gate."""
+        import numpy as np
+        import pandas as pd
+        from app.binance_crypto.factor_runner import compute_factor_matrix, discover_all_factors
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+        from unittest.mock import patch
+
+        reg = discover_all_factors(force_refresh=True)
+        self.assertIn("BtcExcessQuantileGate", reg)
+        self.assertIn("crypto_90204_btc_lead_follow", CRYPTO_PRESETS)
+        self.assertIn("crypto_90204_btc_lead_sideways", CRYPTO_PRESETS)
+
+        # Synthetic 140-hour panel: BTC + 3 alts
+        # Bars 0..69: calm alternating noise, BTC and alts move together (excess ~ 0)
+        # Bar 70: BTC spikes +18% while alts stay flat -> excess jumps above causal 95% quantile!
+        # Bars 71..74: BTC whipsaws (high std5 vs std20 -> shrink_ok False)
+        # Bars 75..85: BTC goes flat/sideways (std5 drops sharply -> shrink_ok True!) while alts catch up +15%
+        idx = pd.date_range("2026-10-01 00:00:00", periods=140, freq="1h", tz="UTC")
+        rng = np.random.default_rng(90204)
+        btc_px = np.full(140, 100.0, dtype=float)
+        for i in range(1, 70):
+            btc_px[i] = 100.0 * (1.0 + 0.005 * np.sin(i * 0.7))
+        btc_px[70] = 118.0
+        btc_px[71] = 111.0
+        btc_px[72] = 121.0
+        btc_px[73] = 112.0
+        btc_px[74] = 120.0
+        btc_px[75:] = 118.0  # flat sideways -> std5 collapses to 0
+
+        alt_px = np.full(140, 100.0, dtype=float)
+        for i in range(1, 70):
+            alt_px[i] = 100.0 * (1.0 + 0.005 * np.sin(i * 0.7))
+        alt_px[70:76] = 100.0
+        alt_px[76:90] = np.linspace(102.0, 118.0, 14)
+        alt_px[90:] = 118.0
+
+        panel = {}
+        for sym, arr in [("BTC-USDT", btc_px), ("ETH-USDT", alt_px), ("SOL-USDT", alt_px * 0.99), ("DOGE-USDT", alt_px * 1.01)]:
+            panel[sym] = pd.DataFrame({
+                "candle_begin_time": idx,
+                "open": arr,
+                "high": arr * 1.01,
+                "low": arr * 0.99,
+                "close": arr,
+                "volume": np.full(140, 1000.0),
+                "quote_volume": arr * 1000.0,
+            })
+
+        syms = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "DOGE-USDT"]
+
+        # 1. Causal expanding quantile gate (4.2): triggers at bar 70, holds 12 bars
+        mat_42, meta_42 = compute_factor_matrix(panel, syms, "BtcExcessQuantileGate", [12, 12, 0.95, 0.0, 30])
+        self.assertEqual(float(mat_42.iloc[69]["ETH-USDT"]), 0.0)
+        self.assertEqual(float(mat_42.iloc[70]["ETH-USDT"]), 1.0)
+        self.assertGreaterEqual(meta_42["trigger_events"], 1)
+
+        # 2. Causality check: modifying future bars (>75) MUST NOT change gate at bars <= 75
+        panel_future_shock = {k: v.copy() for k, v in panel.items()}
+        panel_future_shock["BTC-USDT"].loc[panel_future_shock["BTC-USDT"].index >= 90, "close"] = 500.0
+        mat_42_shock, _ = compute_factor_matrix(panel_future_shock, syms, "BtcExcessQuantileGate", [12, 12, 0.95, 0.0, 30])
+        self.assertTrue(np.allclose(mat_42.iloc[:76]["ETH-USDT"].to_numpy(), mat_42_shock.iloc[:76]["ETH-USDT"].to_numpy()))
+
+        # 3. Sideways volatility-shrink gate (4.3): armed at bar 70, waits past high-vol bars 71..74, triggers when BTC goes flat
+        mat_43, meta_43 = compute_factor_matrix(panel, syms, "BtcExcessQuantileGate", [12, 12, 0.95, 0.8, 30])
+        self.assertEqual(float(mat_43.iloc[70]["ETH-USDT"]), 0.0)  # spike bar itself has high std5/std20
+        self.assertGreater(float(mat_43.iloc[75:82]["ETH-USDT"].max()), 0.5)
+        self.assertGreaterEqual(meta_43["trigger_events"], 1)
+
+        # 4. End-to-end backtest runs cleanly and captures alt catch-up return
+        with patch("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", return_value=(panel, {"source": "test"})):
+            res = run_crypto_multi_factor_backtest(
+                preset_id="crypto_90204_btc_lead_sideways",
+                symbols=syms,
+                hold_period_bars=4,
+                offset_count=4,
+                enable_funding_rate=False,
+                factor_list=[{"name": "BtcExcessQuantileGate", "param": [12, 12, 0.95, 0.8, 30], "is_sort_asc": False, "weight": 1.0}],
+                filter_list=[{"name": "BtcExcessQuantileGate", "param": [12, 12, 0.95, 0.8, 30], "expr": "val:==1", "ascending": False}],
+            )
+            self.assertGreater(res["metrics"]["total_return_pct"], 0.0)
+            self.assertEqual(res["equity_curve"][0]["gross_exposure"], 0.0)
+
+
+    def test_phase14_btc_solo_rally_89921(self):
+        """Phase 14 (v40): #89921 BtcSoloRallyEvent ZB+ZS dual-gate, SIDE=1/-1 routing, C4 12h flat confirm, and causality."""
+        import numpy as np
+        import pandas as pd
+        from app.binance_crypto.factor_runner import compute_factor_matrix, discover_all_factors
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS, run_crypto_multi_factor_backtest
+        from unittest.mock import patch
+
+        reg = discover_all_factors(force_refresh=True)
+        self.assertIn("QuoteVolumeMean", reg)
+        self.assertIn("BtcSoloRallyEvent", reg)
+        self.assertIn("crypto_89921_btc_solo_rally_c1", CRYPTO_PRESETS)
+        self.assertIn("crypto_89921_btc_solo_rally_c4", CRYPTO_PRESETS)
+
+        # Synthetic 140-hour panel: BTC + 4 alts (2 high-liq, 2 low-liq)
+        # Bars 0..59: calm small oscillation (~0.3% hourly std)
+        # Bars 60..71 (L=12): BTC rallies +10%, alts stay flat (+0.5%) -> triggers C1 at bar 71!
+        # Bars 72..77 (F=6): BTC stays flat (+0.1%) -> triggers C4 at bar 77!
+        # Bars 78..95: alts catch up +12% while BTC stays flat
+        idx = pd.date_range("2026-08-01 00:00:00", periods=140, freq="1h", tz="UTC")
+        btc_px = np.full(140, 100.0, dtype=float)
+        for i in range(1, 60):
+            btc_px[i] = 100.0 * (1.0 + 0.004 * np.sin(i * 0.9))
+        btc_px[60:72] = np.linspace(100.5, 110.5, 12)
+        btc_px[72:] = 110.5
+
+        alt_px = np.full(140, 100.0, dtype=float)
+        for i in range(1, 60):
+            alt_px[i] = 100.0 * (1.0 + 0.004 * np.sin(i * 0.9))
+        alt_px[60:78] = 100.5
+        alt_px[78:96] = np.linspace(101.0, 113.0, 18)
+        alt_px[96:] = 113.0
+
+        panel = {}
+        for sym, arr, qv in [
+            ("BTC-USDT", btc_px, 1e8),
+            ("ETH-USDT", alt_px, 5e7),
+            ("SOL-USDT", alt_px * 1.01, 4e7),
+            ("DOGE-USDT", alt_px * 0.99, 5e6),
+            ("XRP-USDT", alt_px * 1.00, 4e6),
+        ]:
+            panel[sym] = pd.DataFrame({
+                "candle_begin_time": idx,
+                "open": arr,
+                "high": arr * 1.005,
+                "low": arr * 0.995,
+                "close": arr,
+                "volume": np.full(140, qv / 100.0),
+                "quote_volume": np.full(140, qv),
+            })
+
+        syms = ["BTC-USDT", "ETH-USDT", "SOL-USDT", "DOGE-USDT", "XRP-USDT"]
+
+        # 1. C1 (L=12, F=0, ZB=1.5, ZS=1.0, ZF=0, HOLD=18, SIDE=1, VOL=40): triggers on alts, BTC stays 0
+        mat_c1, meta_c1 = compute_factor_matrix(panel, syms, "BtcSoloRallyEvent", [12, 0, 1.5, 1.0, 0.0, 18, 1, 40])
+        self.assertGreaterEqual(meta_c1["trigger_events"], 1)
+        self.assertEqual(float(mat_c1["BTC-USDT"].max()), 0.0)
+        self.assertEqual(float(mat_c1["ETH-USDT"].max()), 2.0)  # event start bar = 2
+
+        # 2. SIDE=-1 routes signal ONLY to BTC-USDT (for C2 hedge short leg)
+        mat_hedge, _ = compute_factor_matrix(panel, syms, "BtcSoloRallyEvent", [12, 0, 1.5, 1.0, 0.0, 18, -1, 40])
+        self.assertEqual(float(mat_hedge["BTC-USDT"].max()), 2.0)
+        self.assertEqual(float(mat_hedge["ETH-USDT"].max()), 0.0)
+
+        # 3. C4 (F=6, ZF=0.5): triggers after 6h flat BTC confirmation
+        mat_c4, meta_c4 = compute_factor_matrix(panel, syms, "BtcSoloRallyEvent", [12, 6, 1.5, 1.0, 0.5, 18, 1, 40])
+        self.assertGreaterEqual(meta_c4["trigger_events"], 1)
+        first_c1 = int(np.flatnonzero(mat_c1["ETH-USDT"].to_numpy() == 2.0)[0])
+        first_c4 = int(np.flatnonzero(mat_c4["ETH-USDT"].to_numpy() == 2.0)[0])
+        self.assertGreater(first_c4, first_c1)
+
+        # 4. Strict causality check: modifying future bars after bar 85 MUST NOT change signal <= 85
+        panel_shock = {k: v.copy() for k, v in panel.items()}
+        panel_shock["BTC-USDT"].loc[panel_shock["BTC-USDT"].index >= 90, "close"] = 500.0
+        mat_c4_shock, _ = compute_factor_matrix(panel_shock, syms, "BtcSoloRallyEvent", [12, 6, 1.5, 1.0, 0.5, 18, 1, 40])
+        self.assertTrue(np.allclose(mat_c4.iloc[:86]["ETH-USDT"].to_numpy(), mat_c4_shock.iloc[:86]["ETH-USDT"].to_numpy()))
+
+        # 5. End-to-end backtest runs cleanly and captures alt catch-up return
+        with patch("app.binance_crypto.multi_factor_backtest.fetch_crypto_ohlcv_bundle", return_value=(panel, {"source": "test"})):
+            res = run_crypto_multi_factor_backtest(
+                preset_id="crypto_89921_btc_solo_rally_c1",
+                symbols=syms,
+                enable_funding_rate=False,
+                factor_list=[{"name": "QuoteVolumeMean", "param": 24, "is_sort_asc": False, "weight": 1.0}],
+                filter_list=[{"name": "BtcSoloRallyEvent", "param": [12, 0, 1.5, 1.0, 0.0, 24, 1, 40], "expr": "val:>=1", "ascending": False}],
+            )
+            self.assertGreater(res["metrics"]["total_return_pct"], 0.0)
+            self.assertEqual(res["equity_curve"][0]["gross_exposure"], 0.0)
+
+
+    def test_phase15_shared_margin_trifecta_v241_combo(self):
+        """Phase 15 (v41): 3-leg event long trifecta (#89921+#90204_q95+#97340), shared_margin <=1x overlay, and v2.4.1 export."""
+        import ast
+        from unittest.mock import patch
+        from app.binance_crypto.multi_factor_backtest import CRYPTO_PRESETS
+        from app.binance_crypto.portfolio_combiner import (
+            PORTFOLIO_COMBO_TEMPLATES,
+            export_v241_portfolio_config,
+            run_crypto_portfolio_backtest,
+        )
+
+        self.assertIn("crypto_90204_btc_lead_follow_q95", CRYPTO_PRESETS)
+        tpl_ids = {t["id"] for t in PORTFOLIO_COMBO_TEMPLATES}
+        self.assertIn("event_long_trifecta_c1", tpl_ids)
+        self.assertIn("event_long_trifecta_c4", tpl_ids)
+
+        trifecta = [
+            "crypto_89921_btc_solo_rally_c1",
+            "crypto_90204_btc_lead_follow_q95",
+            "crypto_97340_four_dragons_dip",
+        ]
+
+        # 1. v2.4.1 multi-strategy pool export produces valid Python with all 3 legs & cap_ratios=[1.0, 1.0, 1.0]
+        exp = export_v241_portfolio_config(
+            preset_ids=trifecta,
+            allocation_mode="shared_margin",
+            leverage=1.0,
+            hold_period="1H",
+            combo_name="event_long_trifecta_c1",
+            max_gross_leverage=1.0,
+        )
+        self.assertEqual(exp["cap_ratios"], [1.0, 1.0, 1.0])
+        self.assertIn("BtcSoloRallyEvent", exp["code"])
+        self.assertIn("BtcExcessQuantileGate", exp["code"])
+        self.assertIn("BtcCrashExtendHold", exp["code"])
+        ast.parse(exp["code"])  # must be valid Python syntax
+
+        # 2. shared_margin mode gives full 1x return when legs don't overlap, and caps at 1.0x when they overlap
+        def _fake_sub(preset_id, **kwargs):
+            # Bar 0: flat; Bar 1: only C1 active (+10%); Bar 2: only 90204 active (+10%); Bar 3: both overlap (+10% each -> capped to +10%)
+            if preset_id == "crypto_89921_btc_solo_rally_c1":
+                ec = [
+                    {"date": "2026-01-01", "nav": 1.00, "benchmark_nav": 1.0, "gross_exposure": 0.0},
+                    {"date": "2026-01-02", "nav": 1.10, "benchmark_nav": 1.0, "gross_exposure": 1.0},
+                    {"date": "2026-01-03", "nav": 1.10, "benchmark_nav": 1.0, "gross_exposure": 0.0},
+                    {"date": "2026-01-04", "nav": 1.21, "benchmark_nav": 1.0, "gross_exposure": 1.0},
+                ]
+            else:
+                ec = [
+                    {"date": "2026-01-01", "nav": 1.00, "benchmark_nav": 1.0, "gross_exposure": 0.0},
+                    {"date": "2026-01-02", "nav": 1.00, "benchmark_nav": 1.0, "gross_exposure": 0.0},
+                    {"date": "2026-01-03", "nav": 1.10, "benchmark_nav": 1.0, "gross_exposure": 1.0},
+                    {"date": "2026-01-04", "nav": 1.21, "benchmark_nav": 1.0, "gross_exposure": 1.0},
+                ]
+            return {
+                "preset_id": preset_id,
+                "equity_curve": ec,
+                "latest_positions": [],
+                "metrics": {"total_return_pct": 21.0, "max_drawdown_pct": 0.0, "sharpe": 2.0},
+            }
+
+        with patch("app.binance_crypto.portfolio_combiner.run_crypto_multi_factor_backtest", side_effect=_fake_sub):
+            res = run_crypto_portfolio_backtest(
+                preset_ids=["crypto_89921_btc_solo_rally_c1", "crypto_90204_btc_lead_follow_q95"],
+                allocation_mode="shared_margin",
+                max_gross_leverage=1.0,
+                interval="1d",
+            )
+            # 1.0 * 1.10 * 1.10 * 1.10 = 1.331 -> +33.10% (whereas 50/50 fixed_ratio would only be +21.0%)
+            self.assertAlmostEqual(res["metrics"]["total_return_pct"], 33.10, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

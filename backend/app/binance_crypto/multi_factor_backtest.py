@@ -115,6 +115,134 @@ CRYPTO_PRESETS: Dict[str, Dict[str, Any]] = {
         ],
         "filter_list_post": [],
     },
+    "crypto_89921_btc_solo_rally_c1": {
+        "id": "crypto_89921_btc_solo_rally_c1",
+        "name": "89921 大饼先拉山寨后补 · C1 立即入场（48H Z值双门 · 流动性前50%山寨 · 持72H）",
+        "source_package": "strategy_89921_btc_solo_rally",
+        "description": (
+            "复现论坛精华帖 89921（D.C）C1 立即入场版：每小时用 30 天波动率标准化计算两个 Z 值——"
+            "条件 A（BTC 48H 涨幅 Z ≥ 1.5，排除跌市抗跌）与条件 B（BTC 减流动性前 50% 山寨指数 48H 相对强度 Z ≥ 1.0，排除普涨）；"
+            "双门同时触发后立即等权做多流动性前 50% 山寨（QuoteVolumeMean 168H 降序，不含 BTC），固定持有 72H（持仓期不重复触发），1x 纯多 / 1H 单偏移 / 万6手续费。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 0.5,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "QuoteVolumeMean", "param": 168, "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcSoloRallyEvent", "param": [48, 0, 1.5, 1.0, 0.0, 72, 1, 720], "expr": "val:>=1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_89921_btc_solo_rally_c4": {
+        "id": "crypto_89921_btc_solo_rally_c4",
+        "name": "89921 大饼先拉山寨后补 · C4 等12H横盘确认（F=12 · ZF=0.5 · 持72H）",
+        "source_package": "strategy_89921_btc_solo_rally",
+        "description": (
+            "复现论坛精华帖 89921（D.C）C4 横盘确认版：在拉升段 [t-60h, t-12h] 满足 BTC 领涨双 Z 门（ZB≥1.5, ZS≥1.0）的基础上，"
+            "要求最近 12H 横盘观察期 BTC 涨跌 Z 值绝对值 ≤ 0.5（确认大饼走平而非继续狂拉或砸盘）后再做多流动性前 50% 山寨并持有 72H，1x 纯多 / 1H 单偏移。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 0.5,
+        "hold_period_bars": 1,
+        "offset_count": 1,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "QuoteVolumeMean", "param": 168, "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcSoloRallyEvent", "param": [48, 12, 1.5, 1.0, 0.5, 72, 1, 720], "expr": "val:>=1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_90204_btc_lead_follow": {
+        "id": "crypto_90204_btc_lead_follow",
+        "name": "90204 大饼先涨全市场跟进（168H 99分位无未来门 · 144H延续 · 24偏移纯多）",
+        "source_package": "strategy_90204_btc_lead_follow",
+        "description": (
+            "复现论坛精华帖 90204（⅞）4.2 无未来函数版本：每小时计算 BTC 168H 涨幅减全市场等权 168H 涨幅的超额收益，"
+            "当超额收益突破截至当前历史 99% 扩张分位数（720H 预热）时触发门控并延续 144H，叠加 24H 持仓 / 24 偏移滚动全市场等权做多，"
+            "其余时间空仓持现金。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 9999,
+        "hold_period_bars": 24,
+        "offset_count": 24,
+        "fee_rate": 0.0005,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.99, 0.0, 720], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.99, 0.0, 720], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_90204_btc_lead_follow_q95": {
+        "id": "crypto_90204_btc_lead_follow_q95",
+        "name": "90204 大饼抗跌超跌反弹（168H 95分位主流币池 · 144H延续 · 24偏移纯多）",
+        "source_package": "strategy_90204_btc_lead_follow",
+        "description": (
+            "90204 主流高流动性币池实战优化版：因果扩张分位放宽至 95%（720H 预热），专捕 BTC 抗跌、主流山寨极端超跌后的均值回归反弹；"
+            "2025–2026 两年 24 币池 1H 实测与 #89921 领涨策略近乎正交，适合作为低频事件纯多组合的「跌市超跌腿」。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 9999,
+        "hold_period_bars": 24,
+        "offset_count": 24,
+        "fee_rate": 0.0006,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.95, 0.0, 720], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.95, 0.0, 720], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
+    "crypto_90204_btc_lead_sideways": {
+        "id": "crypto_90204_btc_lead_sideways",
+        "name": "90204 大饼先涨+横盘缩波跟进（99分位 + std5/std20<0.8 · 144H延续）",
+        "source_package": "strategy_90204_btc_lead_follow",
+        "description": (
+            "复现论坛精华帖 90204（⅞）4.3 横盘缩波门版本：在 BTC 168H 超额收益突破因果 99% 分位并去重（冷却 144H）后，"
+            "不立即追高，而是等待 BTC 小时收益波动率收缩（std5 / std20 < 0.8）的首根 K 线再入场做多全市场并延续 144H，"
+            "24H 持仓 / 24 偏移滚动 / 1x 纯多。"
+        ),
+        "market_type": "swap",
+        "interval": "1h",
+        "direction": "long_only",
+        "leverage": 1.0,
+        "select_coin_num": 9999,
+        "hold_period_bars": 24,
+        "offset_count": 24,
+        "fee_rate": 0.0005,
+        "symbols": DEFAULT_CRYPTO_UNIVERSE,
+        "factor_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.99, 0.8, 720], "is_sort_asc": False, "weight": 1.0},
+        ],
+        "filter_list": [
+            {"name": "BtcExcessQuantileGate", "param": [168, 144, 0.99, 0.8, 720], "expr": "val:==1", "ascending": False},
+        ],
+        "filter_list_post": [],
+    },
     "crypto_97340_four_dragons_dip": {
         "id": "crypto_97340_four_dragons_dip",
         "name": "97340 大饼暴跌抄底四龙（24H 跌≥15% · 入区续期 24H · 1x）",

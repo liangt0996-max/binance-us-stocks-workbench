@@ -7,6 +7,7 @@ import {
   Coins,
   Filter,
   Layers,
+  Download,
   Play,
   Plus,
   RefreshCw,
@@ -126,7 +127,7 @@ export function CryptoMultiFactorBacktestPanel() {
     'crypto_75107_xiangdongliu',
     'crypto_btc_alpha_long',
   ])
-  const [portMode, setPortMode] = useState<'fixed_ratio' | 'rotation'>('fixed_ratio')
+  const [portMode, setPortMode] = useState<'fixed_ratio' | 'rotation' | 'shared_margin'>('fixed_ratio')
   const [portInterval, setPortInterval] = useState<'1h' | '4h' | '1d'>('1h')
   const [portTopK, setPortTopK] = useState(1)
   const [portLookback, setPortLookback] = useState(20)
@@ -419,6 +420,37 @@ export function CryptoMultiFactorBacktestPanel() {
     }
   }
 
+  const handleExportPortfolioV241 = async () => {
+    if (portPresets.length < 1) {
+      setError('请至少勾选 1 个子策略再导出 v2.4.1 实盘池配置。')
+      return
+    }
+    setError(null)
+    try {
+      const res = await binanceCryptoApi.exportPortfolioV241({
+        preset_ids: portPresets,
+        allocation_mode: portMode,
+        leverage: 1.0,
+        hold_period: portInterval.toUpperCase(),
+        combo_name: portPresets.includes('crypto_89921_btc_solo_rally_c4')
+          ? 'event_long_trifecta_c4'
+          : 'event_long_trifecta_c1',
+        max_gross_leverage: 1.0,
+      })
+      const blob = new Blob([res.code], { type: 'text/x-python;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = res.filename || 'event_long_trifecta_v241_config.py'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
 
   return (
     <div className="space-y-4">
@@ -491,14 +523,59 @@ export function CryptoMultiFactorBacktestPanel() {
                 勾选 2~4 个加密子策略合成组合净值、计算收益相关性矩阵，并输出合并后的实盘/模拟盘目标权重。
               </p>
             </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleExportPortfolioV241}
+                disabled={portPresets.length < 1}
+                className="inline-flex items-center gap-1.5 rounded-btn border border-emerald-500/50 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" />
+                导出 v2.4.1 实盘池 (.py)
+              </button>
+              <button
+                type="button"
+                disabled={portLoading || portPresets.length < 2}
+                onClick={handleRunPortfolio}
+                className="inline-flex items-center gap-1.5 rounded-btn bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              >
+                {portLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                {portLoading ? '正在合成多子策略组合…' : '运行多子策略组合回测'}
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 px-3 py-2">
+            <span className="text-[11px] font-semibold text-emerald-300">低频事件组合一键模板：</span>
             <button
               type="button"
-              disabled={portLoading || portPresets.length < 2}
-              onClick={handleRunPortfolio}
-              className="inline-flex items-center gap-1.5 rounded-btn bg-sky-600 px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+              onClick={() => {
+                setPortPresets([
+                  'crypto_89921_btc_solo_rally_c1',
+                  'crypto_90204_btc_lead_follow_q95',
+                  'crypto_97340_four_dragons_dip',
+                ])
+                setPortMode('shared_margin')
+                setPortInterval('1h')
+              }}
+              className="rounded border border-emerald-500/40 bg-base px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/15"
             >
-              {portLoading ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-              {portLoading ? '正在合成多子策略组合…' : '运行多子策略组合回测'}
+              三腿事件纯多 C1（#89921+#90204+#97340 · 共享保证金≤1x）
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPortPresets([
+                  'crypto_89921_btc_solo_rally_c4',
+                  'crypto_90204_btc_lead_follow_q95',
+                  'crypto_97340_four_dragons_dip',
+                ])
+                setPortMode('shared_margin')
+                setPortInterval('1h')
+              }}
+              className="rounded border border-sky-500/40 bg-base px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/15"
+            >
+              三腿事件稳健 C4（#89921横盘+#90204+#97340）
             </button>
           </div>
 
@@ -550,9 +627,10 @@ export function CryptoMultiFactorBacktestPanel() {
               <span className="text-secondary">仓位分配模式</span>
               <select
                 value={portMode}
-                onChange={e => setPortMode(e.target.value as 'fixed_ratio' | 'rotation')}
+                onChange={e => setPortMode(e.target.value as 'fixed_ratio' | 'rotation' | 'shared_margin')}
                 className="w-full rounded border border-border bg-base px-2 py-1.5 text-foreground"
               >
+                <option value="shared_margin">共享保证金叠加 (SharedMargin ≤1x)</option>
                 <option value="fixed_ratio">固定配比 (FixedRatio)</option>
                 <option value="rotation">资金曲线强弱轮动 (Rotation)</option>
               </select>
